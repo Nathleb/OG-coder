@@ -10,6 +10,7 @@ import {
   type ImageParams,
   type ParamSpec,
   type ParamValue,
+  type Progress,
   type Settings,
   type StepSummary,
   type ExportRefused,
@@ -262,6 +263,7 @@ export default function App() {
   const [generator, setGenerator] = useState<GeneratorChoice>({ id: 'contours', params: {} })
   const [result, setResult] = useState<ProcessResult | null>(null)
   const [busy, setBusy] = useState(false)
+  const [progress, setProgress] = useState<Progress | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [dragging, setDragging] = useState(false)
   const [smallAlert, setSmallAlert] = useState(100)
@@ -337,14 +339,37 @@ export default function App() {
           setRefused(null)
         })
         .catch((e: Error) => {
-          if (e.name !== 'AbortError') setError(e.message)
+          if (e.name !== 'AbortError' && e.message !== 'Calcul annulé.') setError(e.message)
         })
         .finally(() => {
-          if (abort.current === ctrl) setBusy(false)
+          if (abort.current === ctrl) {
+            setBusy(false)
+            setProgress(null)
+          }
         })
     }, 200)
     return () => clearTimeout(timer)
   }, [doc, profileId, cleanup, image, generator, viewStep])
+
+  // Long computations show where they are (ARC-3, GEN-5).
+  useEffect(() => {
+    if (!busy || !doc) return
+    const timer = setInterval(() => {
+      api
+        .progress(doc.doc_id)
+        .then(setProgress)
+        .catch(() => setProgress(null))
+    }, 300)
+    return () => clearInterval(timer)
+  }, [busy, doc])
+
+  const cancelCompute = () => {
+    if (!doc) return
+    abort.current?.abort()
+    void api.cancel(doc.doc_id)
+    setBusy(false)
+    setProgress(null)
+  }
 
   const importFile = useCallback(
     async (file: File) => {
@@ -763,7 +788,11 @@ export default function App() {
         {error && <div className="error">{error}</div>}
         {!result && (
           <div className="empty">
-            <p>Importez une image, un SVG ou un G-code pour voir ses tracés.</p>
+            <p>
+              {busy
+                ? `Calcul en cours${progress ? ` : ${progress.stage}, ${progress.elapsed.toFixed(0)} s` : '…'}`
+                : 'Importez une image, un SVG ou un G-code pour voir ses tracés.'}
+            </p>
           </div>
         )}
         {result && (
@@ -796,7 +825,23 @@ export default function App() {
                 </label>
               )}
               <NumberField label="Trait" unit="mm" step={0.05} hint="Largeur du trait dans l'aperçu : mettez celle de votre stylo pour juger la densité" value={preview.penWidth} onChange={(v) => setPreview((p) => ({ ...p, penWidth: v }))} />
-              {busy && <span className="muted">calcul…</span>}
+              {busy && (
+                <span className="progress">
+                  {progress && progress.elapsed > 0.8 ? (
+                    <>
+                      <span>
+                        {progress.stage}
+                        {progress.fraction !== null && ` ${Math.round(progress.fraction * 100)} %`} ·{' '}
+                        {progress.elapsed.toFixed(0)} s
+                      </span>
+                      {progress.fraction !== null && <progress value={progress.fraction} max={1} />}
+                      <button onClick={cancelCompute}>Annuler</button>
+                    </>
+                  ) : (
+                    <span className="muted">calcul…</span>
+                  )}
+                </span>
+              )}
             </div>
             <Preview result={result} options={{ ...preview, imageOnly: viewStep === 'image' }} onMove={shiftBy} />
             <div className="bottom">

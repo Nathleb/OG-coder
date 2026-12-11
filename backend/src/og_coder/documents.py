@@ -21,6 +21,7 @@ from .cleanup import Frame
 from .generators import GENERATORS, ParamValue
 from .image import ImageParams, preprocess, to_png
 from .model import Drawing, Layer
+from .progress import Tick, no_tick
 
 CACHE_SIZE = 4
 
@@ -85,18 +86,24 @@ class Document:
         return value if isinstance(value, bytes) else None
 
     def source(
-        self, image: ImageParams, generator: GeneratorChoice, sheet: tuple[float, float]
+        self,
+        image: ImageParams,
+        generator: GeneratorChoice,
+        sheet: tuple[float, float],
+        tick: Tick = no_tick,
     ) -> Source:
         if self.drawing is not None:
             return Source(self.drawing, None)
         gen = GENERATORS.get(generator.id)
         if gen is None:
             raise KeyError(f"Générateur inconnu : {generator.id}")
+        tick("Pré-traitement de l'image", None)
         image_key, gray = self.gray(image)
         values = gen.values(generator.params)
         lines_key = _key(image, values, {"generator": generator.id})
         cached = self._lines.get(lines_key)
         if cached is None:
+            tick(gen.spec.name, None)
             cached = gen.run(gray, values)
             self._lines.put(lines_key, cached)
         else:

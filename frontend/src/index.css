@@ -495,3 +495,14 @@ main {
 .joined-text {
   color: #14aa5a;
 }
+
+.progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.progress progress {
+  width: 100px;
+}

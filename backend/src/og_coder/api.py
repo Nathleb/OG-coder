@@ -23,6 +23,7 @@ from .importers import import_gcode, import_svg
 from .lift_target import LiftTargetResult, suggest
 from .model import Layer, Line, line_length
 from .profiles import MachineProfile, ProfileStore
+from .progress import Cancelled, Jobs, Progress, Tick, no_tick
 from .stats import SMALL_LINE_MM, Stats, compute_stats
 from .svg_export import write_svg
 
@@ -144,24 +145,36 @@ def create_app(store: ProfileStore | None = None) -> FastAPI:
     app = FastAPI(title="OG-coder")
     profiles = store or ProfileStore()
     sessions: dict[str, Document] = {}
+    jobs = Jobs()
 
     def session(doc_id: str) -> Document:
         if doc_id not in sessions:
             raise HTTPException(404, "Document inconnu : réimportez le fichier.")
         return sessions[doc_id]
 
-    def source(req: ProcessRequest, profile: MachineProfile) -> Source:
+    def source(req: ProcessRequest, profile: MachineProfile, tick: Tick = no_tick) -> Source:
         try:
             return session(req.doc_id).source(
-                req.image, req.generator, (profile.width, profile.height)
+                req.image, req.generator, (profile.width, profile.height), tick
             )
         except KeyError as exc:
             raise HTTPException(422, str(exc)) from exc
 
-    def clean(req: ProcessRequest, profile: MachineProfile) -> tuple[Source, CleanupResult]:
-        src = source(req, profile)
+    def clean(
+        req: ProcessRequest, profile: MachineProfile, tick: Tick = no_tick
+    ) -> tuple[Source, CleanupResult]:
+        src = source(req, profile, tick)
         sheet = (profile.width, profile.height)
-        return src, run_cleanup(src.drawing, req.cleanup, sheet, src.frame)
+        return src, run_cleanup(src.drawing, req.cleanup, sheet, src.frame, tick)
+
+    @app.get("/api/progress/{doc_id}")
+    def progress(doc_id: str) -> Progress | None:
+        job = jobs.get(doc_id)
+        return job.progress() if job else None
+
+    @app.post("/api/cancel/{doc_id}")
+    def cancel(doc_id: str) -> bool:
+        return jobs.cancel(doc_id)
 
     @app.get("/api/generators")
     def generators() -> list[GeneratorSpec]:
@@ -219,9 +232,20 @@ def create_app(store: ProfileStore | None = None) -> FastAPI:
 
     @app.post("/api/process")
     def process(req: ProcessRequest) -> ProcessResult:
+        session(req.doc_id)
+        job = jobs.start(req.doc_id)  # cancels the previous computation of this document
+        try:
+            return _process(req, job.tick)
+        except Cancelled as exc:
+            raise HTTPException(409, "Calcul annulé.") from exc
+        finally:
+            jobs.finish(req.doc_id, job)
+
+    def _process(req: ProcessRequest, tick: Tick) -> ProcessResult:
         profile = profiles.get(req.profile_id)
         sheet = (profile.width, profile.height)
-        src, result = clean(req, profile)
+        src, result = clean(req, profile, tick)
+        tick("Statistiques", None)
         # "before" is the placed input, on the same scale as "after", so lengths compare
         placed, _ = place(src.drawing, req.cleanup, sheet, src.frame)
         bounds = result.drawing.bounds()

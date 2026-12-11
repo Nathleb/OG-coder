@@ -145,6 +145,12 @@ export interface ProcessResult {
   step: string // the step shown
 }
 
+export interface Progress {
+  stage: string
+  fraction: number | null
+  elapsed: number // s
+}
+
 export interface StepSummary {
   id: string
   label: string
@@ -208,6 +214,8 @@ function post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> 
 export const api = {
   profiles: () => call<MachineProfile[]>('/api/profiles'),
   generators: () => call<GeneratorSpec[]>('/api/generators'),
+  progress: (docId: string) => call<Progress | null>(`/api/progress/${docId}`),
+  cancel: (docId: string) => call<boolean>(`/api/cancel/${docId}`, { method: 'POST' }),
   saveProfile: (p: MachineProfile) =>
     call<MachineProfile[]>('/api/profiles', {
       method: 'PUT',

@@ -23,6 +23,7 @@ from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 
 from .model import Drawing, Layer, Line, line_length
+from .progress import Tick, no_tick
 
 SMOOTH_SIMPLIFY_MM = 0.02  # below what the pen can show
 
@@ -231,7 +232,9 @@ def _to_line(geom: LineString) -> Line:
     return xy[:, 0] + 1j * xy[:, 1]
 
 
-def remove_overlaps(lines: list[Line], tolerance: float) -> tuple[list[Line], list[Line]]:
+def remove_overlaps(
+    lines: list[Line], tolerance: float, tick: Tick = no_tick
+) -> tuple[list[Line], list[Line]]:
     """Drop the parts of each line that run within `tolerance` of an earlier line."""
     if tolerance <= 0:
         return lines, []
@@ -247,7 +250,9 @@ def remove_overlaps(lines: list[Line], tolerance: float) -> tuple[list[Line], li
         i1, j1 = int((x1 + tolerance) // cell), int((y1 + tolerance) // cell)
         return [(i, j) for i in range(i0, i1 + 1) for j in range(j0, j1 + 1)]
 
-    for ln in lines:
+    for n, ln in enumerate(lines):
+        if n % 500 == 0:
+            tick("Superpositions", n / len(lines))
         geom = LineString(np.column_stack([ln.real, ln.imag]))
         near = list({i for c in cells(geom) for i in grid.get(c, ())})
         hits: list[BaseGeometry] = []
@@ -349,26 +354,32 @@ def _joins(lines: list[Line], tolerance: float) -> tuple[list[Line], list[Line]]
 
 
 def clean_lines(
-    lines: list[Line], params: CleanupParams, record: _Recorder | None = None
+    lines: list[Line],
+    params: CleanupParams,
+    record: _Recorder | None = None,
+    tick: Tick = no_tick,
 ) -> tuple[list[Line], list[Line]]:
     """Steps NET-7 to OPT-1 on one layer. Returns kept and removed lines."""
     rec = record or _Recorder()
     rec("input", "Entrée", lines)
     if params.group_tolerance > 0:
+        tick("Regroupement", None)
         lines, joined = _joins(lines, params.group_tolerance)
         rec("group", "Regroupement", lines, joined=joined)
     if params.smooth or params.simplify:
         # each smoothing pass doubles the points: always simplify a little after it
         tolerance = max(params.simplify, SMOOTH_SIMPLIFY_MM) if params.smooth else params.simplify
+        tick("Lissage et simplification", None)
         lines = [simplify(chaikin(ln, params.smooth), tolerance) for ln in lines]
         rec("smooth", "Lissage et simplification", lines)
-    lines, overlapped = remove_overlaps(lines, params.overlap_tolerance)
+    lines, overlapped = remove_overlaps(lines, params.overlap_tolerance, tick)
     if params.overlap_tolerance > 0:
         rec("overlaps", "Superpositions", lines, removed=overlapped)
     lines, short = filter_short(lines, params.min_length)
     if params.min_length > 0:
         rec("min_length", "Longueur minimale", lines, removed=short)
     if params.merge_tolerance > 0:
+        tick("Fusion", None)
         lines, joined = _joins(lines, params.merge_tolerance)
         rec("merge", "Fusion", lines, joined=joined)
     return lines, overlapped + short
@@ -379,6 +390,7 @@ def run_cleanup(
     params: CleanupParams,
     sheet: tuple[float, float],
     frame: Frame | None = None,
+    tick: Tick = no_tick,
 ) -> CleanupResult:
     height = sheet[1]
     drawing, transform = place(drawing, params, sheet, frame)
@@ -386,8 +398,9 @@ def run_cleanup(
     out_layers, removed_layers = [], []
     record = _Recorder()
     for layer in drawing.layers:
-        kept, removed = clean_lines(layer.lines, params, record)
+        kept, removed = clean_lines(layer.lines, params, record, tick)
         if params.sort:
+            tick("Ordre des tracés", None)
             kept, pen = sort_lines(kept, pen, params.reloop)
         record("result", "Résultat", kept)
         out_layers.append(Layer(layer.id, layer.name, kept))
