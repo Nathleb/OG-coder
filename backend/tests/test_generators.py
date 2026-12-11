@@ -5,7 +5,7 @@ import time
 import numpy as np
 from scipy import ndimage
 
-from og_coder.generators import CONTOURS
+from og_coder.generators import CENTERLINE, CONTOURS
 from og_coder.model import line_length
 
 
@@ -47,3 +47,20 @@ def test_contours_at_600_px_under_one_second():  # APE-6
     start = time.perf_counter()
     CONTOURS.run(gray, CONTOURS.values({}))
     assert time.perf_counter() - start < 1.0
+
+
+def test_black_bar_gives_one_centre_line_along_it():
+    gray = np.ones((200, 400), dtype=np.float32)
+    gray[95:106, 50:350] = 0.0  # 300 px long, 11 px thick
+    lines = CENTERLINE.run(gray, CENTERLINE.values({}))
+    assert len(lines) == 1
+    assert abs(lines[0].imag.mean() - 100.5) < 1
+    assert 280 < line_length(lines[0]) <= 300
+
+
+def test_centerline_white_image_and_determinism():
+    assert CENTERLINE.run(np.ones((100, 100), dtype=np.float32), CENTERLINE.values({})) == []
+    gray = blobs(200)
+    a = CENTERLINE.run(gray, CENTERLINE.values({}))
+    b = CENTERLINE.run(gray, CENTERLINE.values({}))
+    assert len(a) == len(b) and all(np.array_equal(x, y) for x, y in zip(a, b, strict=True))

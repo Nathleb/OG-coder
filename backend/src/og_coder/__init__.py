@@ -29,6 +29,9 @@ def main() -> None:
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args()
     url = f"http://localhost:{args.port}"
+    from .generators import warm_up
+
+    threading.Thread(target=warm_up, daemon=True).start()
     if not args.no_browser:
         threading.Timer(1.0, open_browser, [url]).start()
     uvicorn.run(create_app(), host="127.0.0.1", port=args.port)

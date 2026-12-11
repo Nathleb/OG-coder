@@ -13,6 +13,7 @@ from typing import Literal
 
 import numpy as np
 from pydantic import BaseModel
+from skan import Skeleton, summarize
 from skimage import measure, morphology
 
 from .model import Line
@@ -116,4 +117,67 @@ CONTOURS = Generator(
     _contours,
 )
 
-GENERATORS: dict[str, Generator] = {g.spec.id: g for g in (CONTOURS,)}
+SPURS = ParamSpec(
+    name="spurs",
+    label="Branches min",
+    type="float",
+    default=10,
+    min=0,
+    max=200,
+    step=1,
+    unit="px",
+    help="Supprime les petites branches qui partent d'un trait (barbules du squelette) et les "
+    "traits isolés plus courts que cette longueur. Principale source de petits tracés. "
+    "0 : désactivé.",
+)
+PRUNE_PASSES = 3  # removing a spur can turn the branch it hung on into a new spur
+
+
+def _centerline(gray: np.ndarray, v: dict[str, ParamValue]) -> list[Line]:
+    mask = ink_mask(gray, float(v["threshold"]), int(v["specks"]))
+    skel = morphology.skeletonize(mask)
+    if skel.sum() < 2:
+        return []
+    min_len = float(v["spurs"])
+    sk = Skeleton(skel)
+    for _ in range(PRUNE_PASSES if min_len > 0 else 0):
+        summary = summarize(sk, separator="_")
+        # 0: isolated line, 1: line with a free end (spur)
+        short = (summary.branch_type <= 1) & (summary.branch_distance < min_len)
+        if not short.any() or short.all():
+            break
+        sk = sk.prune_paths(summary.index[short])
+    lines = []
+    for i in range(sk.n_paths):
+        rc = sk.path_coordinates(i)
+        if len(rc) >= 2:
+            # pixel (i, j) covers [j, j + 1] x [i, i + 1]: its centre is (j + 0.5, i + 0.5)
+            lines.append((rc[:, 1] + 0.5) + 1j * (rc[:, 0] + 0.5))
+    return lines
+
+
+CENTERLINE = Generator(
+    GeneratorSpec(
+        id="centerline",
+        name="Ligne centrale",
+        description="GEN-10 : axe des traits sombres, pour un dessin au trait ou une gravure "
+        "scannée. Remplace autotrace -centerline.",
+        params=[THRESHOLD, SPECKS, SPURS],
+    ),
+    _centerline,
+)
+
+
+def warm_up() -> None:
+    """skan compiles its graph code on first use (several seconds): do it ahead."""
+    _centerline(
+        np.pad(np.zeros((8, 8), dtype=np.float32), 4, constant_values=1),
+        {
+            "threshold": 50,
+            "specks": 0,
+            "spurs": 1,
+        },
+    )
+
+
+GENERATORS: dict[str, Generator] = {g.spec.id: g for g in (CENTERLINE, CONTOURS)}
