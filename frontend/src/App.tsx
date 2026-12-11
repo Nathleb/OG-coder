@@ -409,7 +409,7 @@ export default function App() {
             onChange={set('min_length')}
             hint="NET-2 : supprime les tracés plus courts"
           />
-          <NumberField label="Lissage" unit="passes" step={1} max={5} value={cleanup.smooth} onChange={set('smooth')} hint="NET-3" />
+          <NumberField label="Lissage" unit="passes" step={1} max={5} value={cleanup.smooth} onChange={set('smooth')} hint="NET-3 : arrondit les angles. Une simplification d'au moins 0,02 mm suit, pour ne pas multiplier les points." />
           <NumberField label="Simplification" unit="mm" step={0.01} value={cleanup.simplify} onChange={set('simplify')} hint="NET-3 : tolérance de simplification" />
           <NumberField
             label="Superpositions"

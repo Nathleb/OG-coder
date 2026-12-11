@@ -24,6 +24,8 @@ from shapely.ops import unary_union
 
 from .model import Drawing, Layer, Line, line_length
 
+SMOOTH_SIMPLIFY_MM = 0.02  # below what the pen can show
+
 
 class CleanupParams(BaseModel):
     fit: bool = Field(False, description="Scale and centre the drawing in the sheet")
@@ -294,7 +296,9 @@ def clean_lines(lines: list[Line], params: CleanupParams) -> tuple[list[Line], l
     """Steps NET-7 to OPT-1 on one layer. Returns kept and removed lines."""
     lines = merge_lines(lines, params.group_tolerance)
     if params.smooth or params.simplify:
-        lines = [simplify(chaikin(ln, params.smooth), params.simplify) for ln in lines]
+        # each smoothing pass doubles the points: always simplify a little after it
+        tolerance = max(params.simplify, SMOOTH_SIMPLIFY_MM) if params.smooth else params.simplify
+        lines = [simplify(chaikin(ln, params.smooth), tolerance) for ln in lines]
     lines, overlapped = remove_overlaps(lines, params.overlap_tolerance)
     lines, short = filter_short(lines, params.min_length)
     lines = merge_lines(lines, params.merge_tolerance)
