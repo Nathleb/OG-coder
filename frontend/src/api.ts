@@ -33,21 +33,37 @@ export const DEFAULT_CLEANUP: CleanupParams = {
 }
 
 export interface ImageParams {
+  crop_left: number // %
+  crop_top: number
+  crop_right: number
+  crop_bottom: number
+  rotate: number // quarter turns clockwise
+  mirror_x: boolean
+  mirror_y: boolean
   resolution: number
   blur: number
   brightness: number
   contrast: number
   gamma: number
   invert: boolean
+  clahe: number // local contrast, 0 is off
 }
 
 export const DEFAULT_IMAGE: ImageParams = {
+  crop_left: 0,
+  crop_top: 0,
+  crop_right: 0,
+  crop_bottom: 0,
+  rotate: 0,
+  mirror_x: false,
+  mirror_y: false,
   resolution: 1500,
   blur: 0,
   brightness: 0,
   contrast: 0,
   gamma: 1,
   invert: false,
+  clahe: 0,
 }
 
 export type ParamValue = number | boolean
@@ -142,7 +158,8 @@ export interface LayerGeometry {
 
 export interface ProcessResult {
   sheet: [number, number]
-  image: { url: string; rect: [number, number, number, number] } | null // rect in mm, page space
+  // processed grey image, the imported one with the same framing, and its rect in mm, page space
+  image: { url: string; original_url: string; rect: [number, number, number, number] } | null
   bounds: [number, number, number, number] | null // x min, y min, x max, y max, machine mm
   before: Stats
   after: Stats

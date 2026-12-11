@@ -55,6 +55,7 @@ class LayerGeometry(BaseModel):
 
 class ImageView(BaseModel):
     url: str  # preprocessed grey image, PNG
+    original_url: str  # the imported image with the same framing, JPEG (PRE-6)
     rect: tuple[float, float, float, float]  # x0, y0, x1, y1 on the page, mm
 
 
@@ -224,6 +225,13 @@ def create_app(
     def generators() -> list[GeneratorSpec]:
         return [g.spec for g in GENERATORS.values()]
 
+    @app.get("/api/original/{doc_id}/{key}.jpg", include_in_schema=False)
+    def original(doc_id: str, key: str) -> Response:
+        jpeg = session(doc_id).original(key)
+        if jpeg is None:
+            raise HTTPException(404, "Image expirée : relancez le calcul.")
+        return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "max-age=3600"})
+
     @app.get("/api/image/{doc_id}/{key}.png", include_in_schema=False)
     def image(doc_id: str, key: str) -> Response:
         png = session(doc_id).png(key)
@@ -325,6 +333,7 @@ def create_app(
         if src.image_key and src.frame:
             view = ImageView(
                 url=f"/api/image/{req.doc_id}/{src.image_key}.png",
+                original_url=f"/api/original/{req.doc_id}/{src.image_key}.jpg",
                 rect=result.transform.frame(src.frame),
             )
         shown = next((st for st in result.steps if st.id == req.step), result.steps[-1])

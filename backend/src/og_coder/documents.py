@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 
 from .cleanup import Frame
 from .generators import GENERATORS, ParamValue, zone_mask
-from .image import ImageParams, preprocess, to_png
+from .image import ImageParams, frame, preprocess, to_jpeg, to_png
 from .model import Drawing, Layer, Line
 from .progress import Tick, no_tick
 
@@ -70,14 +70,16 @@ class Document:
     kind: Literal["svg", "gcode", "image"]
     data: bytes  # the imported file, copied into a project when saved
     drawing: Drawing | None = None  # vector documents
-    image: Image.Image | None = None  # image documents, grey levels
+    image: Image.Image | None = None  # image documents, RGB
     _gray: _Lru = field(default_factory=_Lru)
     _png: _Lru = field(default_factory=_Lru)
+    _params: _Lru = field(default_factory=_Lru)  # image settings by key, for the original view
     _lines: _Lru = field(default_factory=_Lru)
 
     def gray(self, params: ImageParams) -> tuple[str, np.ndarray]:
         assert self.image is not None
         key = _key(params)
+        self._params.put(key, params)
         if key not in self._gray:
             self._gray.put(key, preprocess(self.image, params))
         else:
@@ -85,6 +87,17 @@ class Document:
         value = self._gray[key]
         assert isinstance(value, np.ndarray)
         return key, value
+
+    def original(self, key: str) -> bytes | None:
+        """The image as imported, framed like the processed image `key` (PRE-6)."""
+        params = self._params.get(key)
+        if self.image is None or not isinstance(params, ImageParams):
+            return None
+        cache_key = "original-" + key
+        if cache_key not in self._png:
+            self._png.put(cache_key, to_jpeg(frame(self.image, params)))
+        value = self._png[cache_key]
+        return value if isinstance(value, bytes) else None
 
     def png(self, key: str) -> bytes | None:
         if key not in self._png:

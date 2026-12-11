@@ -190,6 +190,7 @@ export default function App() {
     showRemoved: true,
     imageOpacity: 0.35,
     imageOnly: false,
+    originalImage: false,
   })
   const [viewStep, setViewStep] = useState<string | null>(null) // null: the result
   const [projects, setProjects] = useState<ProjectInfo[]>([])
@@ -565,6 +566,32 @@ export default function App() {
           <>
             <section>
               <h2>Image</h2>
+              <div className="row framing">
+                <button
+                  onClick={() => setImage((c) => ({ ...c, rotate: (c.rotate + 3) % 4 }))}
+                  title="Quart de tour vers la gauche"
+                >
+                  ↺
+                </button>
+                <button
+                  onClick={() => setImage((c) => ({ ...c, rotate: (c.rotate + 1) % 4 }))}
+                  title="Quart de tour vers la droite"
+                >
+                  ↻
+                </button>
+                <Check label="Miroir ↔" checked={image.mirror_x} onChange={setImg('mirror_x')} />
+                <Check label="Miroir ↕" checked={image.mirror_y} onChange={setImg('mirror_y')} />
+              </div>
+              <div className="crop">
+                <NumberField label="Recadrer à gauche" unit="%" step={1} max={95} value={image.crop_left} onChange={setImg('crop_left')} />
+                <NumberField label="à droite" unit="%" step={1} max={95} value={image.crop_right} onChange={setImg('crop_right')} />
+                <NumberField label="en haut" unit="%" step={1} max={95} value={image.crop_top} onChange={setImg('crop_top')} />
+                <NumberField label="en bas" unit="%" step={1} max={95} value={image.crop_bottom} onChange={setImg('crop_bottom')} />
+              </div>
+              <p className="help">
+                ENT-5 : tourne par quart de tour, retourne en miroir et rogne chaque bord de l'image d'un pourcentage,
+                avant tout autre réglage.
+              </p>
               <NumberField
                 label="Résolution"
                 unit="px"
@@ -612,6 +639,14 @@ export default function App() {
                 value={image.gamma}
                 onChange={setImg('gamma')}
                 help="Agit sur les gris moyens seulement : au-dessus de 1 ils s'éclaircissent, en dessous ils s'assombrissent. 1 : sans effet."
+              />
+              <NumberField
+                label="Contraste local"
+                step={5}
+                max={100}
+                value={image.clahe}
+                onChange={setImg('clahe')}
+                help="PRE-2 (CLAHE) : relève le contraste zone par zone, pour une image terne ou mal éclairée. Plus la valeur est haute, plus l'effet est fort. 0 : désactivé."
               />
               <Check
                 label="Inverser"
@@ -814,6 +849,14 @@ export default function App() {
               <Check label="Trajets à vide" hint="Déplacements stylo levé, en pointillés bleus, dans l'ordre de tracé" checked={preview.showTravel} onChange={(v) => setPreview((p) => ({ ...p, showTravel: v }))} />
               <Check label={`Tracés < ${SMALL_LINE_MM} mm`} hint="Petits tracés surlignés en rouge : ce sont eux qui multiplient les levées" checked={preview.showSmall} onChange={(v) => setPreview((p) => ({ ...p, showSmall: v }))} />
               <Check label="Changements" hint="En orange, ce qui a été supprimé (longueur minimale, superpositions) ; en vert, les tracés obtenus en en reliant plusieurs (regroupement, fusion), dans la vue par étape" checked={preview.showRemoved} onChange={(v) => setPreview((p) => ({ ...p, showRemoved: v }))} />
+              {result.image && (
+                <Check
+                  label="Originale"
+                  hint="PRE-6 : montre l'image importée au lieu de l'image traitée"
+                  checked={preview.originalImage}
+                  onChange={(v) => setPreview((p) => ({ ...p, originalImage: v }))}
+                />
+              )}
               {result.image && (
                 <label className="field" title="Transparence de l'image source sous les tracés">
                   <span>Image</span>
