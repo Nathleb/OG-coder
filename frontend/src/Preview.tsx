@@ -13,6 +13,7 @@ export interface PreviewOptions {
   showSmall: boolean
   showRemoved: boolean
   imageOpacity: number // APE-1: source image under the lines, 0 hides it
+  imageOnly: boolean // APE-7: the preprocessed image step, without lines
 }
 
 interface View {
@@ -30,6 +31,8 @@ function buildPaths(result: ProcessResult) {
   const layers = new Map<number, Path2D>()
   const small = new Map<number, Path2D>()
   const removed = new Path2D()
+  const joined = new Path2D()
+  for (const layer of result.joined) for (const flat of layer.lines) addLine(joined, flat)
   const travel = new Map<number, Path2D>()
   const home = { x: 0, y: result.sheet[1] }
   let pen = home
@@ -52,7 +55,7 @@ function buildPaths(result: ProcessResult) {
   back.moveTo(pen.x, pen.y)
   back.lineTo(home.x, home.y)
   for (const layer of result.removed) for (const flat of layer.lines) addLine(removed, flat)
-  return { layers, small, removed, travel, back }
+  return { layers, small, removed, joined, travel, back }
 }
 
 /** Loads an image; keeps the previous one on screen until the next is ready. */
@@ -143,13 +146,18 @@ export function Preview({
     ctx.lineCap = 'round'
     ctx.lineJoin = 'round'
     if (shift) ctx.translate(shift.dx, shift.dy)
-    if (bitmap && result.image && options.imageOpacity > 0) {
+    const opacity = options.imageOnly ? 1 : options.imageOpacity
+    if (bitmap && result.image && opacity > 0) {
       const [ix0, iy0, ix1, iy1] = result.image.rect
-      ctx.globalAlpha = options.imageOpacity
+      ctx.globalAlpha = opacity
       ctx.drawImage(bitmap, ix0, iy0, ix1 - ix0, iy1 - iy0)
       ctx.globalAlpha = 1
     }
 
+    if (options.imageOnly) {
+      if (shift) ctx.translate(-shift.dx, -shift.dy)
+      return
+    }
     if (options.showRemoved) {
       ctx.strokeStyle = 'rgba(255, 140, 0, 0.8)'
       ctx.lineWidth = Math.max(options.penWidth, 2 * px)
@@ -161,6 +169,11 @@ export function Preview({
       ctx.lineWidth = options.penWidth
       ctx.stroke(paths.layers.get(layer.id)!)
     })
+    if (options.showRemoved) {
+      ctx.strokeStyle = 'rgba(20, 170, 90, 0.9)'
+      ctx.lineWidth = Math.max(options.penWidth * 1.5, 2 * px)
+      ctx.stroke(paths.joined)
+    }
     if (options.showSmall) {
       ctx.strokeStyle = 'rgba(230, 0, 60, 0.9)'
       ctx.lineWidth = Math.max(options.penWidth * 2, 4 * px)

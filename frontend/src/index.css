@@ -452,3 +452,46 @@ main {
 .setting .help {
   margin-top: -2px;
 }
+
+.steps {
+  font-size: 12px;
+  margin-top: 10px;
+}
+
+.steps caption {
+  text-align: left;
+  color: var(--muted);
+  padding-bottom: 2px;
+}
+
+.steps th,
+.steps td {
+  padding: 2px 10px 2px 0;
+  text-align: right;
+}
+
+.steps tbody th {
+  text-align: left;
+  font-weight: normal;
+}
+
+.steps tbody tr {
+  cursor: pointer;
+}
+
+.steps tbody tr:hover {
+  background: var(--bg);
+}
+
+.steps tbody tr.shown {
+  background: var(--alert-bg);
+  font-weight: 600;
+}
+
+.removed-text {
+  color: #e07b00;
+}
+
+.joined-text {
+  color: #14aa5a;
+}

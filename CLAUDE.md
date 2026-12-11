@@ -1,6 +1,6 @@
 # OG-coder
 
-Turns an SVG or a G-code file (later an image) into G-code for the CDLC 1035 pen plotter (Grbl 1.1f with servo), with a preview of the result. One user, local, under WSL; the browser on Windows is the interface.
+Turns an image, an SVG or a G-code file into G-code for the CDLC 1035 pen plotter (Grbl 1.1f with servo), with a preview of the result. One user, local, under WSL; the browser on Windows is the interface.
 
 ## Rules reference
 
@@ -39,7 +39,10 @@ CI (`.github/workflows/ci.yml`) runs the same checks.
 - `backend/src/og_coder/`: FastAPI server (Python 3.12, uv).
   - `model.py`: `Drawing` of `Layer`s; lines are complex numpy arrays in mm, page space (origin top-left, Y down).
   - `importers.py`: SVG via vpype (top-level groups become layers), G-code parser (Y flipped with the profile height).
-  - `cleanup.py`: the pipeline fit -> group -> smooth/simplify -> overlaps -> min length -> merge -> sort/reloop. `merge_lines` and `sort_lines` reimplement vpype's linemerge and linesort with one KD-tree, about 100 times faster on large files.
+  - `image.py`: image loading (transparency as white) and preprocessing to a float grey array.
+  - `generators.py`: generators declare their parameters (`ParamSpec`) and turn the grey array into lines in pixels; the UI builds its fields from `/api/generators`. Centreline uses skan, which compiles with numba on first use: the server warms it up at start.
+  - `documents.py`: an imported document and its cached steps (grey image, generator lines), so placement and cleanup changes rerun neither. Image pixels map to mm so the image fills the sheet; placement then fits and scales the whole image frame.
+  - `cleanup.py`: the pipeline placement -> group -> smooth/simplify -> overlaps -> min length -> merge -> sort/reloop, recording each step for the step view. `merge_lines` and `sort_lines` reimplement vpype's linemerge and linesort with one KD-tree, about 100 times faster on large files.
   - `stats.py`, `lift_target.py`, `gcode.py` (writer and validator, shared with the tests), `svg_export.py`, `profiles.py` (JSON in `~/.config/og-coder/`, or `OG_CODER_CONFIG_DIR`).
   - `api.py`: imported documents live in memory; every request recomputes from the import.
 - `frontend/`: Vite, React, TypeScript. `Preview.tsx` draws on a canvas in mm with zoom and pan; `Histogram.tsx`; `api.ts` mirrors the backend models.

@@ -14,16 +14,16 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .cleanup import CleanupParams, CleanupResult, place, run_cleanup
+from .cleanup import CleanupParams, CleanupResult, Step, place, run_cleanup
 from .documents import Document, GeneratorChoice, Source
 from .gcode import GcodeIssue, validate_gcode, write_gcode
 from .generators import GENERATORS, GeneratorSpec
 from .image import IMAGE_SUFFIXES, ImageParams, load_image
 from .importers import import_gcode, import_svg
 from .lift_target import LiftTargetResult, suggest
-from .model import Layer
+from .model import Layer, Line, line_length
 from .profiles import MachineProfile, ProfileStore
-from .stats import Stats, compute_stats
+from .stats import SMALL_LINE_MM, Stats, compute_stats
 from .svg_export import write_svg
 
 FRONTEND_DIST = Path(__file__).resolve().parents[3] / "frontend" / "dist"
@@ -45,6 +45,7 @@ class ProcessRequest(BaseModel):
     cleanup: CleanupParams = Field(default_factory=CleanupParams)
     image: ImageParams = Field(default_factory=ImageParams)
     generator: GeneratorChoice = Field(default_factory=GeneratorChoice)
+    step: str | None = None  # APE-7: show this step instead of the result
 
 
 class LayerGeometry(BaseModel):
@@ -58,6 +59,16 @@ class ImageView(BaseModel):
     rect: tuple[float, float, float, float]  # x0, y0, x1, y1 on the page, mm
 
 
+class StepSummary(BaseModel):
+    id: str
+    label: str
+    traces: int
+    small: int  # lines shorter than SMALL_LINE_MM
+    draw_length: float
+    removed: int  # lines or pieces this step deleted
+    joined: int  # output lines this step made by joining others
+
+
 class ProcessResult(BaseModel):
     sheet: tuple[float, float]
     image: ImageView | None
@@ -66,6 +77,9 @@ class ProcessResult(BaseModel):
     after: Stats
     layers: list[LayerGeometry]
     removed: list[LayerGeometry]
+    joined: list[LayerGeometry]  # lines the shown step made by joining others
+    steps: list[StepSummary]
+    step: str  # the step shown
 
 
 class LiftTargetRequest(ProcessRequest):
@@ -95,6 +109,23 @@ def _geometry(layers: list[Layer]) -> list[LayerGeometry]:
         )
         for la in layers
     ]
+
+
+def _step_summary(step: Step) -> StepSummary:
+    lengths = [line_length(ln) for lines in step.lines for ln in lines if len(ln) >= 2]
+    return StepSummary(
+        id=step.id,
+        label=step.label,
+        traces=len(lengths),
+        small=sum(v < SMALL_LINE_MM for v in lengths),
+        draw_length=sum(lengths),
+        removed=sum(len(r) for r in step.removed),
+        joined=sum(len(j) for j in step.joined),
+    )
+
+
+def _step_layers(layers: list[Layer], per_layer: list[list[Line]]) -> list[Layer]:
+    return [Layer(la.id, la.name, lines) for la, lines in zip(layers, per_layer, strict=True)]
 
 
 def _machine_bounds(
@@ -200,14 +231,25 @@ def create_app(store: ProfileStore | None = None) -> FastAPI:
                 url=f"/api/image/{req.doc_id}/{src.image_key}.png",
                 rect=result.transform.frame(src.frame),
             )
+        shown = next((st for st in result.steps if st.id == req.step), result.steps[-1])
+        out_layers = result.drawing.layers
+        if shown.id == "result":
+            layers, removed, joined = out_layers, result.removed.layers, []
+        else:
+            layers = _step_layers(out_layers, shown.lines)
+            removed = _step_layers(out_layers, shown.removed)
+            joined = _step_layers(out_layers, shown.joined)
         return ProcessResult(
             sheet=sheet,
             image=view,
             bounds=None if bounds is None else _machine_bounds(bounds, profile.height),
             before=compute_stats(placed, profile),
             after=compute_stats(result.drawing, profile),
-            layers=_geometry(result.drawing.layers),
-            removed=_geometry(result.removed.layers),
+            layers=_geometry(layers),
+            removed=_geometry(removed),
+            joined=_geometry(joined),
+            steps=[_step_summary(st) for st in result.steps],
+            step=shown.id,
         )
 
     @app.post("/api/lift-target")

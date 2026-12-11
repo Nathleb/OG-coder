@@ -11,6 +11,7 @@ import {
   type ParamSpec,
   type ParamValue,
   type Settings,
+  type StepSummary,
   type ExportRefused,
   type ImportResult,
   type LiftTargetResult,
@@ -196,6 +197,56 @@ function GeneratorFields(props: {
   return <>{props.spec.params.map(field)}</>
 }
 
+/** One row per pipeline step, with what it changed; a click shows that step (APE-7). */
+function StepsTable(props: {
+  steps: StepSummary[]
+  shown: string
+  hasImage: boolean
+  onShow: (id: string) => void
+}) {
+  return (
+    <table className="steps">
+      <caption>Étapes : cliquez pour afficher la sortie d'une étape</caption>
+      <thead>
+        <tr>
+          <th>Étape</th>
+          <th>Tracés</th>
+          <th>&lt; {SMALL_LINE_MM} mm</th>
+          <th>Longueur</th>
+          <th>Changement</th>
+        </tr>
+      </thead>
+      <tbody>
+        {props.hasImage && (
+          <tr className={props.shown === 'image' ? 'shown' : ''} onClick={() => props.onShow('image')}>
+            <th>Image pré-traitée</th>
+            <td colSpan={4} className="muted">
+              niveaux de gris après les réglages d'image
+            </td>
+          </tr>
+        )}
+        {props.steps.map((st, i) => {
+          const prev = props.steps[i - 1]
+          const delta = prev ? st.traces - prev.traces : 0
+          return (
+            <tr key={st.id} className={props.shown === st.id ? 'shown' : ''} onClick={() => props.onShow(st.id)}>
+              <th>{st.label}</th>
+              <td>{st.traces}</td>
+              <td>{st.small}</td>
+              <td>{mm(st.draw_length)}</td>
+              <td>
+                {st.removed > 0 && <span className="removed-text">−{st.removed} supprimés </span>}
+                {st.joined > 0 && <span className="joined-text">{st.joined} reliés </span>}
+                {prev && delta !== 0 && <span className="muted">({delta > 0 ? '+' : ''}{delta})</span>}
+              </td>
+            </tr>
+          )
+        })}
+      </tbody>
+    </table>
+  )
+}
+
 export default function App() {
   const [profiles, setProfiles] = useState<MachineProfile[]>([])
   const [profileId, setProfileId] = useState<string>('')
@@ -217,7 +268,9 @@ export default function App() {
     showSmall: true,
     showRemoved: true,
     imageOpacity: 0.35,
+    imageOnly: false,
   })
+  const [viewStep, setViewStep] = useState<string | null>(null) // null: the result
   const [target, setTarget] = useState(500)
   const [lift, setLift] = useState<LiftTargetResult | null>(null)
   const [liftBusy, setLiftBusy] = useState(false)
@@ -268,7 +321,12 @@ export default function App() {
       abort.current = ctrl
       setBusy(true)
       api
-        .process(doc.doc_id, { profile_id: profileId, cleanup, image, generator }, ctrl.signal)
+        .process(
+          doc.doc_id,
+          { profile_id: profileId, cleanup, image, generator },
+          viewStep === 'image' ? null : viewStep,
+          ctrl.signal,
+        )
         .then((r) => {
           setResult(r)
           setError(null)
@@ -282,7 +340,7 @@ export default function App() {
         })
     }, 200)
     return () => clearTimeout(timer)
-  }, [doc, profileId, cleanup, image, generator])
+  }, [doc, profileId, cleanup, image, generator, viewStep])
 
   const importFile = useCallback(
     async (file: File) => {
@@ -297,6 +355,7 @@ export default function App() {
         const outside = b !== null && (b[0] < 0 || b[1] < 0 || b[2] > sheet.width || b[3] > sheet.height)
         setCleanup((c) => ({ ...c, fit: res.kind === 'image' || (res.kind === 'svg' && outside) }))
         setPreview((p) => ({ ...p, visible: {} }))
+        setViewStep(null)
         setDoc(res)
       } catch (e) {
         setError((e as Error).message)
@@ -718,7 +777,7 @@ export default function App() {
               <span className="sep" />
               <Check label="Trajets à vide" hint="Déplacements stylo levé, en pointillés bleus, dans l'ordre de tracé" checked={preview.showTravel} onChange={(v) => setPreview((p) => ({ ...p, showTravel: v }))} />
               <Check label={`Tracés < ${SMALL_LINE_MM} mm`} hint="Petits tracés surlignés en rouge : ce sont eux qui multiplient les levées" checked={preview.showSmall} onChange={(v) => setPreview((p) => ({ ...p, showSmall: v }))} />
-              <Check label="Supprimés" hint="Tracés et morceaux retirés par la longueur minimale et les superpositions, en orange" checked={preview.showRemoved} onChange={(v) => setPreview((p) => ({ ...p, showRemoved: v }))} />
+              <Check label="Changements" hint="En orange, ce qui a été supprimé (longueur minimale, superpositions) ; en vert, les tracés obtenus en en reliant plusieurs (regroupement, fusion), dans la vue par étape" checked={preview.showRemoved} onChange={(v) => setPreview((p) => ({ ...p, showRemoved: v }))} />
               {result.image && (
                 <label className="field" title="Transparence de l'image source sous les tracés">
                   <span>Image</span>
@@ -735,7 +794,7 @@ export default function App() {
               <NumberField label="Trait" unit="mm" step={0.05} hint="Largeur du trait dans l'aperçu : mettez celle de votre stylo pour juger la densité" value={preview.penWidth} onChange={(v) => setPreview((p) => ({ ...p, penWidth: v }))} />
               {busy && <span className="muted">calcul…</span>}
             </div>
-            <Preview result={result} options={preview} onMove={shiftBy} />
+            <Preview result={result} options={{ ...preview, imageOnly: viewStep === 'image' }} onMove={shiftBy} />
             <div className="bottom">
               <div>
                 <div className={`small-counter${result.after.total.small > smallAlert ? ' alert' : ''}`}>
@@ -743,6 +802,12 @@ export default function App() {
                   <NumberField label="alerte au-delà de" step={10} value={smallAlert} onChange={setSmallAlert} />
                 </div>
                 <StatsTable before={result.before} after={result.after} alert={smallAlert} />
+                <StepsTable
+                  steps={result.steps}
+                  shown={viewStep === 'image' ? 'image' : result.step}
+                  hasImage={result.image !== null}
+                  onShow={(id) => setViewStep(id === 'result' ? null : id)}
+                />
               </div>
               <Histogram before={result.before.lengths} after={result.after.lengths} minLength={cleanup.min_length} />
             </div>

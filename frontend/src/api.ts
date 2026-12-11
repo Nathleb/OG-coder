@@ -138,6 +138,19 @@ export interface ProcessResult {
   after: Stats
   layers: LayerGeometry[]
   removed: LayerGeometry[]
+  joined: LayerGeometry[] // lines the shown step made by joining others
+  steps: StepSummary[]
+  step: string // the step shown
+}
+
+export interface StepSummary {
+  id: string
+  label: string
+  traces: number
+  small: number
+  draw_length: number
+  removed: number
+  joined: number
 }
 
 export interface LiftCandidate {
@@ -209,8 +222,8 @@ export const api = {
       body: form,
     })
   },
-  process: (docId: string, settings: Settings, signal?: AbortSignal) =>
-    post<ProcessResult>('/api/process', { doc_id: docId, ...settings }, signal),
+  process: (docId: string, settings: Settings, step: string | null, signal?: AbortSignal) =>
+    post<ProcessResult>('/api/process', { doc_id: docId, ...settings, step }, signal),
   liftTarget: (docId: string, settings: Settings, target: number) =>
     post<LiftTargetResult>('/api/lift-target', { doc_id: docId, ...settings, target }),
 }

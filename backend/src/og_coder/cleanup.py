@@ -12,7 +12,7 @@ output line is shorter than it.
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import shapely
@@ -48,6 +48,7 @@ class CleanupResult:
     drawing: Drawing
     removed: Drawing  # lines and pieces deleted by NET-2 and NET-4, for display
     transform: Transform  # placement applied to the input
+    steps: list[Step]  # APE-7: output of each step, in order, ending with "result"
 
 
 Frame = tuple[float, float, float, float]  # x0, y0, x1, y1 in mm
@@ -117,6 +118,10 @@ def place(
 
 
 def merge_lines(lines: list[Line], tolerance: float) -> list[Line]:
+    return merge_lines_marked(lines, tolerance)[0]
+
+
+def merge_lines_marked(lines: list[Line], tolerance: float) -> tuple[list[Line], list[bool]]:
     """Join lines whose ends are within `tolerance`, flipping them when needed.
 
     Same result as vpype's linemerge, but the closest pairs of ends are joined
@@ -126,12 +131,12 @@ def merge_lines(lines: list[Line], tolerance: float) -> list[Line]:
     lines = [ln for ln in lines if len(ln) >= 1]
     n = len(lines)
     if tolerance <= 0 or n < 2:
-        return lines
+        return lines, [False] * n
     ends = _endpoints(lines)
     pairs = cKDTree(ends).query_pairs(tolerance, output_type="ndarray")
     pairs = pairs[pairs[:, 0] // 2 != pairs[:, 1] // 2]
     if not len(pairs):
-        return lines
+        return lines, [False] * n
     gaps = np.hypot(*(ends[pairs[:, 0]] - ends[pairs[:, 1]]).T)
     link = np.full(2 * n, -1)
     parent = np.arange(n)
@@ -152,6 +157,7 @@ def merge_lines(lines: list[Line], tolerance: float) -> list[Line]:
         parent[ra] = rb
 
     out: list[Line] = []
+    joined: list[bool] = []
     visited = np.zeros(n, dtype=bool)
     for i in range(n):
         if visited[i] or (link[2 * i] >= 0 and link[2 * i + 1] >= 0):
@@ -166,7 +172,8 @@ def merge_lines(lines: list[Line], tolerance: float) -> list[Line]:
                 break
             e = int(nxt)
         out.append(_concat(parts))
-    return out
+        joined.append(len(parts) > 1)
+    return out, joined
 
 
 def filter_short(lines: list[Line], min_length: float) -> tuple[list[Line], list[Line]]:
@@ -307,16 +314,63 @@ def sort_lines(lines: list[Line], start: complex, reloop: bool) -> tuple[list[Li
     return out, pos
 
 
-def clean_lines(lines: list[Line], params: CleanupParams) -> tuple[list[Line], list[Line]]:
+@dataclass
+class Step:
+    """Output of one pipeline step, per layer, with what the step changed (APE-7)."""
+
+    id: str
+    label: str
+    lines: list[list[Line]] = field(default_factory=list)
+    removed: list[list[Line]] = field(default_factory=list)  # deleted by this step
+    joined: list[list[Line]] = field(default_factory=list)  # output lines made by joining
+
+
+class _Recorder:
+    def __init__(self) -> None:
+        self.steps: dict[str, Step] = {}
+
+    def __call__(
+        self,
+        step_id: str,
+        label: str,
+        lines: list[Line],
+        removed: list[Line] | None = None,
+        joined: list[Line] | None = None,
+    ) -> None:
+        step = self.steps.setdefault(step_id, Step(step_id, label))
+        step.lines.append(lines)
+        step.removed.append(removed or [])
+        step.joined.append(joined or [])
+
+
+def _joins(lines: list[Line], tolerance: float) -> tuple[list[Line], list[Line]]:
+    out, joined = merge_lines_marked(lines, tolerance)
+    return out, [ln for ln, j in zip(out, joined, strict=True) if j]
+
+
+def clean_lines(
+    lines: list[Line], params: CleanupParams, record: _Recorder | None = None
+) -> tuple[list[Line], list[Line]]:
     """Steps NET-7 to OPT-1 on one layer. Returns kept and removed lines."""
-    lines = merge_lines(lines, params.group_tolerance)
+    rec = record or _Recorder()
+    rec("input", "Entrée", lines)
+    if params.group_tolerance > 0:
+        lines, joined = _joins(lines, params.group_tolerance)
+        rec("group", "Regroupement", lines, joined=joined)
     if params.smooth or params.simplify:
         # each smoothing pass doubles the points: always simplify a little after it
         tolerance = max(params.simplify, SMOOTH_SIMPLIFY_MM) if params.smooth else params.simplify
         lines = [simplify(chaikin(ln, params.smooth), tolerance) for ln in lines]
+        rec("smooth", "Lissage et simplification", lines)
     lines, overlapped = remove_overlaps(lines, params.overlap_tolerance)
+    if params.overlap_tolerance > 0:
+        rec("overlaps", "Superpositions", lines, removed=overlapped)
     lines, short = filter_short(lines, params.min_length)
-    lines = merge_lines(lines, params.merge_tolerance)
+    if params.min_length > 0:
+        rec("min_length", "Longueur minimale", lines, removed=short)
+    if params.merge_tolerance > 0:
+        lines, joined = _joins(lines, params.merge_tolerance)
+        rec("merge", "Fusion", lines, joined=joined)
     return lines, overlapped + short
 
 
@@ -330,10 +384,14 @@ def run_cleanup(
     drawing, transform = place(drawing, params, sheet, frame)
     pen = complex(0, height)  # machine origin, bottom-left of the sheet
     out_layers, removed_layers = [], []
+    record = _Recorder()
     for layer in drawing.layers:
-        kept, removed = clean_lines(layer.lines, params)
+        kept, removed = clean_lines(layer.lines, params, record)
         if params.sort:
             kept, pen = sort_lines(kept, pen, params.reloop)
+        record("result", "Résultat", kept)
         out_layers.append(Layer(layer.id, layer.name, kept))
         removed_layers.append(Layer(layer.id, layer.name, removed))
-    return CleanupResult(Drawing(out_layers), Drawing(removed_layers), transform)
+    return CleanupResult(
+        Drawing(out_layers), Drawing(removed_layers), transform, list(record.steps.values())
+    )
