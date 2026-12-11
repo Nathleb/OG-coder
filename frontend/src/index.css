@@ -1,0 +1,431 @@
+:root {
+  --bg: #f4f4f1;
+  --panel: #ffffff;
+  --text: #1f2328;
+  --muted: #6b7078;
+  --border: #d8d8d2;
+  --accent: #1d3557;
+  --accent-text: #ffffff;
+  --alert: #c1121f;
+  --alert-bg: #fde8ea;
+  --ok: #2a7d4f;
+  --canvas-bg: #d9d9d4;
+  --bar-before: #c9ccd1;
+  --bar-after: #1d3557;
+  color-scheme: light dark;
+  font-family: system-ui, 'Segoe UI', sans-serif;
+  font-size: 14px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #17191c;
+    --panel: #202328;
+    --text: #e6e6e3;
+    --muted: #9aa0a8;
+    --border: #353a41;
+    --accent: #8ab4f8;
+    --accent-text: #10151c;
+    --alert: #ff6b6b;
+    --alert-bg: #3a1d20;
+    --ok: #6fcf97;
+    --canvas-bg: #2b2e33;
+    --bar-before: #4a4f57;
+    --bar-after: #8ab4f8;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+}
+
+h1 {
+  font-size: 18px;
+  margin: 0;
+}
+
+h2 {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  margin: 0 0 8px;
+}
+
+button,
+select,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+button.primary {
+  background: var(--accent);
+  color: var(--accent-text);
+  border-color: var(--accent);
+}
+
+button.danger {
+  color: var(--alert);
+}
+
+button.link {
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+select,
+input:not([type='checkbox']) {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 3px 6px;
+  min-width: 0;
+}
+
+.app {
+  display: grid;
+  grid-template-columns: 330px 1fr;
+  height: 100vh;
+}
+
+.app.dragging main {
+  outline: 3px dashed var(--accent);
+  outline-offset: -8px;
+}
+
+.sidebar {
+  background: var(--panel);
+  border-right: 1px solid var(--border);
+  overflow-y: auto;
+  padding: 14px 16px 40px;
+}
+
+.sidebar header {
+  margin-bottom: 12px;
+}
+
+.sidebar section {
+  border-top: 1px solid var(--border);
+  padding: 12px 0;
+}
+
+.field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 4px 0;
+}
+
+.field input[type='number'] {
+  width: 80px;
+  text-align: right;
+}
+
+.input-unit {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.input-unit small {
+  color: var(--muted);
+  min-width: 2.5em;
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0;
+  white-space: nowrap;
+}
+
+.row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.row select {
+  flex: 1;
+}
+
+.file-button {
+  display: inline-block;
+  background: var(--accent);
+  color: var(--accent-text);
+  padding: 6px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.file-button input {
+  display: none;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.small {
+  font-size: 12px;
+}
+
+.ok-text {
+  color: var(--ok);
+}
+
+.profile-editor {
+  margin-top: 8px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.profile-editor .field input:not([type='number']) {
+  width: 160px;
+}
+
+table {
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.candidates {
+  width: 100%;
+  font-size: 12px;
+  margin-top: 6px;
+}
+
+.candidates th,
+.candidates td {
+  text-align: right;
+  padding: 2px 4px;
+  white-space: nowrap;
+}
+
+.candidates tr.best {
+  background: var(--alert-bg);
+  font-weight: 600;
+}
+
+.refused {
+  margin-top: 8px;
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--alert-bg);
+  color: var(--alert);
+  font-size: 12px;
+}
+
+.refused ul {
+  margin: 4px 0 0;
+  padding-left: 16px;
+}
+
+main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 10px 14px;
+  gap: 8px;
+}
+
+.error {
+  background: var(--alert-bg);
+  color: var(--alert);
+  padding: 8px 12px;
+  border-radius: 6px;
+}
+
+.empty {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  border: 2px dashed var(--border);
+  border-radius: 10px;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  align-items: center;
+}
+
+.toolbar .field input[type='number'] {
+  width: 60px;
+}
+
+.sep {
+  width: 1px;
+  height: 18px;
+  background: var(--border);
+}
+
+.preview {
+  flex: 1;
+  min-height: 200px;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.preview-toolbar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 4px 8px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.preview-canvas {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+}
+
+.preview-canvas canvas {
+  position: absolute;
+  inset: 0;
+  cursor: grab;
+  touch-action: none;
+}
+
+.bottom {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 560px);
+  gap: 16px;
+  align-items: start;
+}
+
+.small-counter {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.small-counter.alert strong {
+  color: var(--alert);
+}
+
+.small-counter .field input[type='number'] {
+  width: 60px;
+}
+
+.stats {
+  font-size: 12px;
+}
+
+.stats th,
+.stats td {
+  padding: 2px 10px 2px 0;
+  text-align: right;
+}
+
+.stats tbody th {
+  text-align: left;
+  font-weight: normal;
+  color: var(--muted);
+}
+
+.stats td.alert {
+  color: var(--alert);
+  font-weight: 600;
+}
+
+.histogram {
+  margin: 0;
+}
+
+.histogram figcaption {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.histogram svg {
+  width: 100%;
+  height: auto;
+}
+
+.swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  vertical-align: middle;
+}
+
+.swatch.before,
+.bar-before {
+  background: var(--bar-before);
+  fill: var(--bar-before);
+}
+
+.swatch.after,
+.bar-after {
+  background: var(--bar-after);
+  fill: var(--bar-after);
+}
+
+.histogram .axis {
+  stroke: var(--border);
+}
+
+.histogram .tick {
+  font-size: 10px;
+  fill: var(--muted);
+}
+
+.histogram .min-line {
+  stroke: var(--alert);
+  stroke-width: 2;
+  stroke-dasharray: 4 3;
+}
+
+@media (max-width: 900px) {
+  .app {
+    grid-template-columns: 1fr;
+    height: auto;
+  }
+
+  .preview {
+    min-height: 60vh;
+  }
+
+  .bottom {
+    grid-template-columns: 1fr;
+  }
+}
