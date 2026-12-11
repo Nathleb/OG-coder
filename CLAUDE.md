@@ -41,7 +41,8 @@ CI (`.github/workflows/ci.yml`) runs the same checks.
   - `importers.py`: SVG via vpype (top-level groups become layers), G-code parser (Y flipped with the profile height).
   - `image.py`: image loading (transparency as white) and preprocessing to a float grey array.
   - `generators.py`: generators declare their parameters (`ParamSpec`) and turn the grey array into lines in pixels; the UI builds its fields from `/api/generators`. Centreline uses skan, which compiles with numba on first use: the server warms it up at start.
-  - `documents.py`: an imported document and its cached steps (grey image, generator lines), so placement and cleanup changes rerun neither. Image pixels map to mm so the image fills the sheet; placement then fits and scales the whole image frame.
+  - `documents.py`: an imported document and its cached steps (grey image, generator lines per layer, zone and technique), so placement and cleanup changes rerun neither. An image document has layers, each with a grey zone and one or more techniques. Image pixels map to mm so the image fills the sheet; placement then fits and scales the whole image frame.
+  - Saved settings that predate layers (a single `generator`) are converted to one layer when read (`projects.py`).
   - `cleanup.py`: the pipeline placement -> group -> smooth/simplify -> overlaps -> min length -> merge -> sort/reloop, recording each step for the step view. `merge_lines` and `sort_lines` reimplement vpype's linemerge and linesort with one KD-tree, about 100 times faster on large files.
   - `stats.py`, `lift_target.py`, `gcode.py` (writer and validator, shared with the tests), `svg_export.py`, `profiles.py` (JSON in `~/.config/og-coder/`, or `OG_CODER_CONFIG_DIR`).
   - `progress.py`: one job per document; the pipeline ticks between steps, and a newer computation or the cancel button stops the older one at its next tick.

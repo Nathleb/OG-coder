@@ -552,3 +552,25 @@ main {
   justify-content: center;
   gap: 8px;
 }
+
+.layer {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px;
+  margin-bottom: 8px;
+}
+
+.layer-head input {
+  flex: 1;
+  font-weight: 600;
+}
+
+.layer-head button {
+  padding: 2px 8px;
+}
+
+.technique {
+  border-left: 3px solid var(--border);
+  padding-left: 8px;
+  margin: 8px 0;
+}

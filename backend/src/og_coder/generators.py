@@ -1,8 +1,9 @@
 """Generators: modules that declare their parameters and return polylines (GEN-1, GEN-2).
 
 A generator works on the preprocessed image (float array, 0 is black) and
-returns lines in pixel units, x right and y down, the image covering
-[0, width] x [0, height]. The interface builds its settings from `spec`.
+the zone of its layer (GEN-4, boolean array), and returns lines in pixel
+units, x right and y down, the image covering [0, width] x [0, height]. The
+interface builds its settings from `spec`.
 """
 
 from __future__ import annotations
@@ -43,7 +44,16 @@ class GeneratorSpec(BaseModel):
 @dataclass(frozen=True)
 class Generator:
     spec: GeneratorSpec
-    run: Callable[[np.ndarray, dict[str, ParamValue]], list[Line]]
+    run: Callable[[np.ndarray, np.ndarray, dict[str, ParamValue]], list[Line]]
+
+    def generate(
+        self,
+        gray: np.ndarray,
+        given: dict[str, ParamValue] | None = None,
+        zone: np.ndarray | None = None,
+    ) -> list[Line]:
+        zone = np.ones(gray.shape, dtype=bool) if zone is None else zone
+        return self.run(gray, zone, self.values(given or {}))
 
     def values(self, given: dict[str, ParamValue]) -> dict[str, ParamValue]:
         """Declared parameters only, defaults filled in, numbers clamped to their bounds."""
@@ -87,17 +97,22 @@ SPECKS = ParamSpec(
 )
 
 
-def ink_mask(gray: np.ndarray, threshold: float, specks: int) -> np.ndarray:
-    """Dark pixels, without specks and holes smaller than `specks` px² (NET-1)."""
-    mask = gray < threshold / 100
+def zone_mask(gray: np.ndarray, darker_than: float, lighter_than: float) -> np.ndarray:
+    """GEN-4: pixels darker than A % and lighter than B %."""
+    return (gray < darker_than / 100) & (gray > lighter_than / 100)
+
+
+def ink_mask(gray: np.ndarray, zone: np.ndarray, threshold: float, specks: int) -> np.ndarray:
+    """Dark pixels of the zone, without specks and holes smaller than `specks` px² (NET-1)."""
+    mask = (gray < threshold / 100) & zone
     if specks > 0:
         mask = morphology.remove_small_objects(mask, max_size=specks - 1)
         mask = morphology.remove_small_holes(mask, max_size=specks - 1)
-    return mask
+    return np.asarray(mask, dtype=bool)
 
 
-def _contours(gray: np.ndarray, v: dict[str, ParamValue]) -> list[Line]:
-    mask = ink_mask(gray, float(v["threshold"]), int(v["specks"]))
+def _contours(gray: np.ndarray, zone: np.ndarray, v: dict[str, ParamValue]) -> list[Line]:
+    mask = ink_mask(gray, zone, float(v["threshold"]), int(v["specks"]))
     padded = np.pad(mask, 1).astype(np.float32)  # closes the shapes that touch the border
     lines = []
     for c in measure.find_contours(padded, 0.5):
@@ -133,8 +148,8 @@ SPURS = ParamSpec(
 PRUNE_PASSES = 3  # removing a spur can turn the branch it hung on into a new spur
 
 
-def _centerline(gray: np.ndarray, v: dict[str, ParamValue]) -> list[Line]:
-    mask = ink_mask(gray, float(v["threshold"]), int(v["specks"]))
+def _centerline(gray: np.ndarray, zone: np.ndarray, v: dict[str, ParamValue]) -> list[Line]:
+    mask = ink_mask(gray, zone, float(v["threshold"]), int(v["specks"]))
     skel = morphology.skeletonize(mask)
     if skel.sum() < 2:
         return []
@@ -170,14 +185,177 @@ CENTERLINE = Generator(
 
 def warm_up() -> None:
     """skan compiles its graph code on first use (several seconds): do it ahead."""
-    _centerline(
-        np.pad(np.zeros((8, 8), dtype=np.float32), 4, constant_values=1),
-        {
-            "threshold": 50,
-            "specks": 0,
-            "spurs": 1,
-        },
+    CENTERLINE.generate(
+        np.pad(np.zeros((8, 8), dtype=np.float32), 4, constant_values=1), {"spurs": 1}
     )
 
 
-GENERATORS: dict[str, Generator] = {g.spec.id: g for g in (CENTERLINE, CONTOURS)}
+def _runs(inside: np.ndarray) -> list[tuple[int, int]]:
+    """(start, end) index pairs of the True runs, end exclusive."""
+    edges = np.diff(np.concatenate([[0], inside.astype(np.int8), [0]]))
+    return list(zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1), strict=True))
+
+
+GOLDEN = (5**0.5 - 1) / 2
+
+
+def _hatch_pass(
+    gray: np.ndarray, zone: np.ndarray, angle: float, spacing: float, follow: bool
+) -> list[Line]:
+    h, w = gray.shape
+    a = np.deg2rad(angle)
+    u = complex(np.cos(a), np.sin(a))  # along the lines
+    n = u * 1j  # across the lines
+    centre = complex(w / 2, h / 2)
+    half = float(np.hypot(w, h)) / 2
+    t = np.arange(-half, half, 0.5)
+    lines: list[Line] = []
+    for k in range(int(-half // spacing), int(half // spacing) + 1):
+        pts = centre + n * (k * spacing) + u * t
+        col, row = np.floor(pts.real).astype(int), np.floor(pts.imag).astype(int)
+        inside = (col >= 0) & (col < w) & (row >= 0) & (row < h)
+        if not inside.any():
+            continue
+        r, c = row[inside], col[inside]
+        draw = zone[r, c]
+        if follow:
+            # line k is drawn where the grey is darker than its own level, levels spread
+            # evenly over [0, 1): in a grey g a share 1 - g of the lines is drawn
+            draw &= gray[r, c] < (k * GOLDEN) % 1.0
+        ok = np.zeros(len(pts), dtype=bool)
+        ok[inside] = draw
+        for start, end in _runs(ok):
+            if end - start >= 2:
+                lines.append(np.array([pts[start], pts[end - 1]]))
+    return lines
+
+
+def _hatching(gray: np.ndarray, zone: np.ndarray, v: dict[str, ParamValue]) -> list[Line]:
+    angle, spacing, follow = float(v["angle"]), float(v["spacing"]), bool(v["follow"])
+    lines = _hatch_pass(gray, zone, angle, spacing, follow)
+    if v["crossed"]:
+        lines += _hatch_pass(gray, zone, angle + 90, spacing, follow)
+    return lines
+
+
+HATCHING = Generator(
+    GeneratorSpec(
+        id="hatching",
+        name="Hachures",
+        description="GEN-7 : lignes parallèles dans la zone du calque, plus serrées dans les "
+        "sombres quand la densité suit le gris.",
+        params=[
+            ParamSpec(
+                name="angle",
+                label="Angle",
+                type="float",
+                default=45,
+                min=-180,
+                max=180,
+                step=5,
+                unit="°",
+                help="Direction des lignes : 0 horizontal, 90 vertical.",
+            ),
+            ParamSpec(
+                name="spacing",
+                label="Espacement",
+                type="float",
+                default=6,
+                min=1,
+                max=100,
+                step=0.5,
+                unit="px",
+                help="Écart entre deux lignes voisines, au plus serré (dans le noir).",
+            ),
+            ParamSpec(
+                name="follow",
+                label="Densité selon le gris",
+                type="bool",
+                default=True,
+                help="Plus de lignes dans les sombres, moins dans les clairs. Décoché : un "
+                "aplat régulier sur toute la zone.",
+            ),
+            ParamSpec(
+                name="crossed",
+                label="Croisées",
+                type="bool",
+                default=False,
+                help="Ajoute une seconde série de lignes à angle droit.",
+            ),
+        ],
+    ),
+    _hatching,
+)
+
+
+def clip_to_mask(lines: list[Line], mask: np.ndarray) -> list[Line]:
+    """Keep the parts of the lines whose points fall in the mask."""
+    if mask.all():
+        return lines
+    h, w = mask.shape
+    out: list[Line] = []
+    for ln in lines:
+        col = np.clip(np.floor(ln.real).astype(int), 0, w - 1)
+        row = np.clip(np.floor(ln.imag).astype(int), 0, h - 1)
+        for start, end in _runs(mask[row, col]):
+            if end - start >= 2:
+                out.append(ln[start:end])
+    return out
+
+
+def _levels(gray: np.ndarray, zone: np.ndarray, v: dict[str, ParamValue]) -> list[Line]:
+    n = int(v["levels"])
+    low, high = sorted((float(v["low"]) / 100, float(v["high"]) / 100))
+    lines: list[Line] = []
+    for level in np.linspace(low, high, n) if n > 1 else [(low + high) / 2]:
+        for c in measure.find_contours(gray, float(level)):
+            if len(c) >= 2:
+                lines.append((c[:, 1] + 0.5) + 1j * (c[:, 0] + 0.5))
+    return clip_to_mask(lines, zone)
+
+
+LEVELS = Generator(
+    GeneratorSpec(
+        id="levels",
+        name="Courbes de niveau",
+        description="GEN-8 : N contours réguliers du gris, comme une carte topographique. "
+        "Un léger flou de l'image les adoucit.",
+        params=[
+            ParamSpec(
+                name="levels",
+                label="Niveaux",
+                type="int",
+                default=8,
+                min=1,
+                max=50,
+                step=1,
+                help="Nombre de courbes, réparties régulièrement dans la plage de gris.",
+            ),
+            ParamSpec(
+                name="low",
+                label="Gris le plus sombre",
+                type="float",
+                default=10,
+                min=0,
+                max=100,
+                step=1,
+                unit="%",
+                help="Première courbe, côté sombre.",
+            ),
+            ParamSpec(
+                name="high",
+                label="Gris le plus clair",
+                type="float",
+                default=90,
+                min=0,
+                max=100,
+                step=1,
+                unit="%",
+                help="Dernière courbe, côté clair.",
+            ),
+        ],
+    ),
+    _levels,
+)
+
+GENERATORS: dict[str, Generator] = {g.spec.id: g for g in (CENTERLINE, CONTOURS, HATCHING, LEVELS)}

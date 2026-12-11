@@ -18,17 +18,26 @@ from PIL import Image
 from pydantic import BaseModel, Field
 
 from .cleanup import Frame
-from .generators import GENERATORS, ParamValue
+from .generators import GENERATORS, ParamValue, zone_mask
 from .image import ImageParams, preprocess, to_png
-from .model import Drawing, Layer
+from .model import Drawing, Layer, Line
 from .progress import Tick, no_tick
 
-CACHE_SIZE = 4
+CACHE_SIZE = 16  # generator results: several layers and techniques at once
 
 
 class GeneratorChoice(BaseModel):
-    id: str = "contours"
+    id: str = "centerline"
     params: dict[str, ParamValue] = Field(default_factory=dict)
+
+
+class LayerSettings(BaseModel):
+    """A layer of an image document: a zone of grey and its techniques (GEN-3, GEN-4)."""
+
+    name: str = "Calque 1"
+    darker_than: float = Field(100.0, ge=0, le=100, description="GEN-4: A, %")
+    lighter_than: float = Field(0.0, ge=0, le=100, description="GEN-4: B, %")
+    generators: list[GeneratorChoice] = Field(default_factory=lambda: [GeneratorChoice()])
 
 
 @dataclass
@@ -89,29 +98,49 @@ class Document:
     def source(
         self,
         image: ImageParams,
-        generator: GeneratorChoice,
+        layers: list[LayerSettings],
         sheet: tuple[float, float],
         tick: Tick = no_tick,
     ) -> Source:
         if self.drawing is not None:
             return Source(self.drawing, None)
-        gen = GENERATORS.get(generator.id)
-        if gen is None:
-            raise KeyError(f"Générateur inconnu : {generator.id}")
         tick("Pré-traitement de l'image", None)
         image_key, gray = self.gray(image)
-        values = gen.values(generator.params)
-        lines_key = _key(image, values, {"generator": generator.id})
-        cached = self._lines.get(lines_key)
-        if cached is None:
-            tick(gen.spec.name, None)
-            cached = gen.run(gray, values)
-            self._lines.put(lines_key, cached)
-        else:
-            self._lines.move_to_end(lines_key)
-        assert isinstance(cached, list)
         # pixels to mm: the image fills the sheet before placement
         h, w = gray.shape
         mm_per_px = min(sheet[0] / w, sheet[1] / h)
-        layer = Layer(1, gen.spec.name, [ln * mm_per_px for ln in cached])
-        return Source(Drawing([layer]), (0.0, 0.0, w * mm_per_px, h * mm_per_px), image_key)
+        out = []
+        for index, layer in enumerate(layers, start=1):
+            lines: list[Line] = []
+            for choice in layer.generators:
+                lines += self._generate(image, image_key, gray, layer, choice, tick)
+            out.append(Layer(index, layer.name, [ln * mm_per_px for ln in lines]))
+        return Source(Drawing(out), (0.0, 0.0, w * mm_per_px, h * mm_per_px), image_key)
+
+    def _generate(
+        self,
+        image: ImageParams,
+        image_key: str,
+        gray: np.ndarray,
+        layer: LayerSettings,
+        choice: GeneratorChoice,
+        tick: Tick,
+    ) -> list[Line]:
+        gen = GENERATORS.get(choice.id)
+        if gen is None:
+            raise KeyError(f"Générateur inconnu : {choice.id}")
+        values = gen.values(choice.params)
+        zone = (layer.darker_than, layer.lighter_than)
+        key = _key(image, values, {"generator": choice.id, "zone": list(zone)})
+        cached = self._lines.get(key)
+        if cached is None:
+            tick(f"{layer.name} : {gen.spec.name}", None)
+            mask = (
+                zone_mask(gray, *zone) if zone != (100.0, 0.0) else np.ones(gray.shape, dtype=bool)
+            )
+            cached = gen.run(gray, mask, values)
+            self._lines.put(key, cached)
+        else:
+            self._lines.move_to_end(key)
+        assert isinstance(cached, list)
+        return cached

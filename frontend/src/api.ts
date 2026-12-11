@@ -77,12 +77,20 @@ export interface GeneratorChoice {
   params: Record<string, ParamValue>
 }
 
+/** A layer of an image document: a zone of grey and its techniques (GEN-3, GEN-4). */
+export interface LayerSettings {
+  name: string
+  darker_than: number // %
+  lighter_than: number // %
+  generators: GeneratorChoice[]
+}
+
 /** Everything the backend needs to recompute a document. */
 export interface Settings {
   profile_id: string
   cleanup: CleanupParams
   image: ImageParams
-  generator: GeneratorChoice
+  layers: LayerSettings[]
 }
 
 export interface MachineProfile {
@@ -164,7 +172,7 @@ export interface Preset {
   builtin: boolean
   cleanup: CleanupParams
   image: ImageParams
-  generator: GeneratorChoice
+  layers: LayerSettings[]
 }
 
 export interface Progress {

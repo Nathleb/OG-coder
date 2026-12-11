@@ -199,7 +199,7 @@ def create_app(
     def source(req: ProcessRequest, profile: MachineProfile, tick: Tick = no_tick) -> Source:
         try:
             return session(req.doc_id).source(
-                req.image, req.generator, (profile.width, profile.height), tick
+                req.image, req.layers, (profile.width, profile.height), tick
             )
         except KeyError as exc:
             raise HTTPException(422, str(exc)) from exc

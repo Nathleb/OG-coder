@@ -13,16 +13,25 @@ import os
 import re
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from .cleanup import CleanupParams
-from .documents import GeneratorChoice
+from .documents import GeneratorChoice, LayerSettings
 from .image import ImageParams
 from .profiles import config_dir
 
 PROJECT_FILE = "project.json"
 THUMBNAIL = "apercu.png"
+
+
+def _layers_from_generator(data: Any) -> Any:
+    """Settings saved before layers held a single `generator`: it becomes one layer."""
+    if isinstance(data, dict) and "generator" in data and "layers" not in data:
+        data = dict(data)
+        data["layers"] = [{"generators": [data.pop("generator")]}]
+    return data
 
 
 class Settings(BaseModel):
@@ -31,7 +40,12 @@ class Settings(BaseModel):
     profile_id: str | None = None
     cleanup: CleanupParams = Field(default_factory=CleanupParams)
     image: ImageParams = Field(default_factory=ImageParams)
-    generator: GeneratorChoice = Field(default_factory=GeneratorChoice)
+    layers: list[LayerSettings] = Field(default_factory=lambda: [LayerSettings()])
+
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy(cls, data: Any) -> Any:
+        return _layers_from_generator(data)
 
 
 class ProjectFile(BaseModel):
@@ -147,25 +161,34 @@ class Preset(BaseModel):
     builtin: bool = False
     cleanup: CleanupParams
     image: ImageParams
-    generator: GeneratorChoice
+    layers: list[LayerSettings]
+
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy(cls, data: Any) -> Any:
+        return _layers_from_generator(data)
 
 
 def _builtin(
-    name: str, generator: GeneratorChoice, image: ImageParams, cleanup: CleanupParams
+    name: str,
+    generators: list[GeneratorChoice],
+    image: ImageParams,
+    cleanup: CleanupParams,
 ) -> Preset:
-    return Preset(name=name, builtin=True, cleanup=cleanup, image=image, generator=generator)
+    layers = [LayerSettings(generators=generators)]
+    return Preset(name=name, builtin=True, cleanup=cleanup, image=image, layers=layers)
 
 
 BUILTIN_PRESETS = [
     _builtin(
         "Ancienne chaîne (magick, autotrace, vpype)",
-        GeneratorChoice(id="centerline", params={"threshold": 55, "specks": 0, "spurs": 0}),
+        [GeneratorChoice(id="centerline", params={"threshold": 55, "specks": 0, "spurs": 0})],
         ImageParams(resolution=1500),
         CleanupParams(fit=True, margin=15, min_length=0.5, merge_tolerance=0.2),
     ),
     _builtin(
         "Ligne centrale nettoyée",
-        GeneratorChoice(id="centerline", params={"threshold": 55, "specks": 20, "spurs": 20}),
+        [GeneratorChoice(id="centerline", params={"threshold": 55, "specks": 20, "spurs": 20})],
         ImageParams(resolution=1500, blur=1),
         CleanupParams(
             fit=True, margin=15, group_tolerance=0.3, min_length=0.5, merge_tolerance=0.2
@@ -173,7 +196,7 @@ BUILTIN_PRESETS = [
     ),
     _builtin(
         "Contours de silhouette",
-        GeneratorChoice(id="contours", params={"threshold": 50, "specks": 50}),
+        [GeneratorChoice(id="contours", params={"threshold": 50, "specks": 50})],
         ImageParams(resolution=1000, blur=2),
         CleanupParams(fit=True, margin=15, smooth=1, simplify=0.05, min_length=1),
     ),

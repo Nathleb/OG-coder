@@ -5,11 +5,9 @@ import {
   DEFAULT_IMAGE,
   exportFile,
   type CleanupParams,
-  type GeneratorChoice,
   type GeneratorSpec,
   type ImageParams,
-  type ParamSpec,
-  type ParamValue,
+  type LayerSettings,
   type Preset,
   type ProjectInfo,
   type Progress,
@@ -22,7 +20,10 @@ import {
   type ProcessResult,
   type Stats,
 } from './api'
+import { Check, NumberField } from './fields'
 import { Histogram } from './Histogram'
+import { newLayer } from './layerDefaults'
+import { LayersEditor } from './layers'
 import { LAYER_COLORS, SMALL_LINE_MM } from './geometry'
 import { Preview, type PreviewOptions } from './Preview'
 import { PresetPanel, ProjectPanel, RecentProjects } from './projects'
@@ -39,65 +40,6 @@ function duration(s: number): string {
   const h = Math.floor(s / 3600)
   const m = Math.round((s % 3600) / 60)
   return h ? `${h} h ${m.toString().padStart(2, '0')}` : `${m} min`
-}
-
-function NumberField(props: {
-  label: string
-  value: number
-  onChange: (v: number) => void
-  step?: number
-  min?: number
-  max?: number
-  unit?: string
-  hint?: string
-  help?: string
-}) {
-  const field = (
-    <label className="field" title={props.hint}>
-      <span>{props.label}</span>
-      <span className="input-unit">
-        <input
-          type="number"
-          value={props.value}
-          step={props.step ?? 0.1}
-          min={props.min ?? 0}
-          max={props.max}
-          onChange={(e) => {
-            const v = e.target.valueAsNumber
-            if (!Number.isNaN(v)) props.onChange(v)
-          }}
-        />
-        {props.unit && <small>{props.unit}</small>}
-      </span>
-    </label>
-  )
-  return props.help ? <Help text={props.help}>{field}</Help> : field
-}
-
-/** A setting with its description shown underneath. */
-function Help({ text, children }: { text: string; children: React.ReactNode }) {
-  return (
-    <div className="setting">
-      {children}
-      <p className="help">{text}</p>
-    </div>
-  )
-}
-
-function Check(props: {
-  label: string
-  checked: boolean
-  onChange: (v: boolean) => void
-  hint?: string
-  help?: string
-}) {
-  const check = (
-    <label className="check" title={props.hint}>
-      <input type="checkbox" checked={props.checked} onChange={(e) => props.onChange(e.target.checked)} />
-      {props.label}
-    </label>
-  )
-  return props.help ? <Help text={props.help}>{check}</Help> : check
 }
 
 function StatsTable({ before, after, alert, feed }: { before: Stats; after: Stats; alert: number; feed: number }) {
@@ -175,38 +117,6 @@ function Placement(props: {
   )
 }
 
-function defaults(spec: GeneratorSpec): GeneratorChoice {
-  return { id: spec.id, params: Object.fromEntries(spec.params.map((p) => [p.name, p.default])) }
-}
-
-/** Settings built from the parameters a generator declares (GEN-1). */
-function GeneratorFields(props: {
-  spec: GeneratorSpec
-  values: Record<string, ParamValue>
-  onChange: (name: string, v: ParamValue) => void
-}) {
-  const field = (p: ParamSpec) => {
-    const value = props.values[p.name] ?? p.default
-    if (p.type === 'bool') {
-      return <Check key={p.name} label={p.label} checked={Boolean(value)} onChange={(v) => props.onChange(p.name, v)} help={p.help} />
-    }
-    return (
-      <NumberField
-        key={p.name}
-        label={p.label}
-        unit={p.unit}
-        value={Number(value)}
-        step={p.step ?? (p.type === 'int' ? 1 : 0.1)}
-        min={p.min ?? undefined}
-        max={p.max ?? undefined}
-        onChange={(v) => props.onChange(p.name, v)}
-        help={p.help}
-      />
-    )
-  }
-  return <>{props.spec.params.map(field)}</>
-}
-
 /** One row per pipeline step, with what it changed; a click shows that step (APE-7). */
 function StepsTable(props: {
   steps: StepSummary[]
@@ -265,7 +175,7 @@ export default function App() {
   const [cleanup, setCleanup] = useState<CleanupParams>(DEFAULT_CLEANUP)
   const [image, setImage] = useState<ImageParams>(DEFAULT_IMAGE)
   const [generators, setGenerators] = useState<GeneratorSpec[]>([])
-  const [generator, setGenerator] = useState<GeneratorChoice>({ id: 'contours', params: {} })
+  const [layers, setLayers] = useState<LayerSettings[]>([newLayer(1, undefined)])
   const [result, setResult] = useState<ProcessResult | null>(null)
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState<Progress | null>(null)
@@ -287,11 +197,11 @@ export default function App() {
   const [projectMsg, setProjectMsg] = useState<string | null>(null)
   const [presets, setPresets] = useState<Preset[]>([])
 
-  const snapshot = useMemo(() => ({ cleanup, image, generator }), [cleanup, image, generator])
+  const snapshot = useMemo(() => ({ cleanup, image, layers }), [cleanup, image, layers])
   const restore = useCallback((snap: typeof snapshot) => {
     setCleanup(snap.cleanup)
     setImage(snap.image)
-    setGenerator(snap.generator)
+    setLayers(snap.layers)
   }, [])
   const history = useHistory(snapshot, restore)
   const resetHistory = history.reset
@@ -329,14 +239,19 @@ export default function App() {
       .generators()
       .then((g) => {
         setGenerators(g)
-        if (g[0]) setGenerator(defaults(g[0]))
+        if (g[0]) setLayers([newLayer(1, g[0])])
       })
       .catch((e: Error) => setError(e.message))
   }, [])
 
   const profile = profiles.find((p) => p.id === profileId)
-  const generatorSpec = generators.find((g) => g.id === generator.id)
-  const settings: Settings = { profile_id: profileId, cleanup, image, generator }
+  const settings: Settings = { profile_id: profileId, cleanup, image, layers }
+  // size on the paper of one pixel of the working image, to show px settings in mm
+  const mmPerPx =
+    result?.image && doc?.size
+      ? (result.image.rect[2] - result.image.rect[0]) /
+        ((image.resolution * doc.size[0]) / Math.max(doc.size[0], doc.size[1]))
+      : null
 
   // Every change of a setting recomputes the cleanup, debounced, cancelling the previous call.
   useEffect(() => {
@@ -349,7 +264,7 @@ export default function App() {
       api
         .process(
           doc.doc_id,
-          { profile_id: profileId, cleanup, image, generator },
+          { profile_id: profileId, cleanup, image, layers },
           viewStep === 'image' ? null : viewStep,
           ctrl.signal,
         )
@@ -369,7 +284,7 @@ export default function App() {
         })
     }, 200)
     return () => clearTimeout(timer)
-  }, [doc, profileId, cleanup, image, generator, viewStep])
+  }, [doc, profileId, cleanup, image, layers, viewStep])
 
   // Long computations show where they are (ARC-3, GEN-5).
   useEffect(() => {
@@ -426,7 +341,7 @@ export default function App() {
       if (st.profile_id && profiles.some((p) => p.id === st.profile_id)) setProfileId(st.profile_id)
       setCleanup(st.cleanup)
       setImage(st.image)
-      setGenerator(st.generator)
+      setLayers(st.layers)
       setPreview((p) => ({ ...p, visible: {} }))
       setViewStep(null)
       setProjectName(opened.name)
@@ -453,12 +368,12 @@ export default function App() {
   const applyPreset = (preset: Preset) => {
     setCleanup(preset.cleanup)
     setImage(preset.image)
-    setGenerator(preset.generator)
+    setLayers(preset.layers)
   }
 
   const savePreset = async (name: string) => {
     try {
-      setPresets(await api.savePreset({ name, builtin: false, cleanup, image, generator }))
+      setPresets(await api.savePreset({ name, builtin: false, cleanup, image, layers }))
     } catch (e) {
       setError((e as Error).message)
     }
@@ -707,27 +622,8 @@ export default function App() {
             </section>
 
             <section>
-              <h2>Vectorisation</h2>
-              <select value={generator.id} onChange={(e) => {
-                const spec = generators.find((g) => g.id === e.target.value)
-                if (spec) setGenerator(defaults(spec))
-              }}>
-                {generators.map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.name}
-                  </option>
-                ))}
-              </select>
-              {generatorSpec && (
-                <>
-                  <p className="help">{generatorSpec.description}</p>
-                  <GeneratorFields
-                    spec={generatorSpec}
-                    values={generator.params}
-                    onChange={(name, v) => setGenerator((g) => ({ ...g, params: { ...g.params, [name]: v } }))}
-                  />
-                </>
-              )}
+              <h2>Calques et techniques</h2>
+              <LayersEditor layers={layers} onChange={setLayers} generators={generators} mmPerPx={mmPerPx} />
             </section>
           </>
         )}
