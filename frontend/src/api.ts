@@ -116,6 +116,8 @@ export interface LayerStats {
   duration: number
   small: number
   out_of_sheet: number
+  segments: number // G1 moves
+  gcode_lines: number
 }
 
 export interface Stats {

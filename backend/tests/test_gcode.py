@@ -43,3 +43,13 @@ def test_gcode_round_trip_keeps_the_lines():
     drawing = import_gcode(text, sheet_height=PROFILE.height)
     assert len(drawing.all_lines()) == 1
     np.testing.assert_allclose(drawing.all_lines()[0], SQUARE, atol=1e-3)
+
+
+def test_stats_count_the_gcode_lines():
+    from og_coder.model import Drawing
+    from og_coder.stats import compute_stats
+
+    layers = [Layer(1, "a", [SQUARE, SQUARE + 5])]
+    total = compute_stats(Drawing(layers), PROFILE).total
+    assert total.gcode_lines == write_gcode(layers, PROFILE).count("\n")
+    assert total.segments == 8

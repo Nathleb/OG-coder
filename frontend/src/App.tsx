@@ -94,7 +94,9 @@ function Check(props: {
   return props.help ? <Help text={props.help}>{check}</Help> : check
 }
 
-function StatsTable({ before, after, alert }: { before: Stats; after: Stats; alert: number }) {
+function StatsTable({ before, after, alert, feed }: { before: Stats; after: Stats; alert: number; feed: number }) {
+  // G1 moves the controller must take in per second while drawing: high values strain the link
+  const rate = (s: Stats['total']) => (s.draw_length > 0 ? s.segments / (s.draw_length / (feed / 60)) : 0)
   const rows: [string, (s: Stats['total']) => string, boolean?][] = [
     ['Tracés et levées', (s) => s.lifts.toString()],
     [`Tracés < ${SMALL_LINE_MM} mm`, (s) => s.small.toString(), true],
@@ -102,6 +104,8 @@ function StatsTable({ before, after, alert }: { before: Stats; after: Stats; ale
     ['Longueur à vide', (s) => mm(s.travel_length)],
     ['Durée estimée', (s) => duration(s.duration)],
     ['Tracés hors feuille', (s) => s.out_of_sheet.toString()],
+    ['Lignes G-code', (s) => s.gcode_lines.toLocaleString('fr-FR')],
+    ['Segments G1 par seconde', (s) => Math.round(rate(s)).toString()],
   ]
   const multi = after.layers.length > 1
   return (
@@ -801,7 +805,7 @@ export default function App() {
                   <strong>{result.after.total.small}</strong> tracés de moins de {SMALL_LINE_MM} mm
                   <NumberField label="alerte au-delà de" step={10} value={smallAlert} onChange={setSmallAlert} />
                 </div>
-                <StatsTable before={result.before} after={result.after} alert={smallAlert} />
+                <StatsTable before={result.before} after={result.after} alert={smallAlert} feed={profile?.feed ?? 1500} />
                 <StepsTable
                   steps={result.steps}
                   shown={viewStep === 'image' ? 'image' : result.step}
