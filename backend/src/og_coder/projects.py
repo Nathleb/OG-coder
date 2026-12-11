@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from .cleanup import CleanupParams
 from .documents import GeneratorChoice, LayerSettings
+from .generators import ParamValue
 from .image import ImageParams
 from .profiles import config_dir
 
@@ -171,34 +172,71 @@ class Preset(BaseModel):
 
 def _builtin(
     name: str,
-    generators: list[GeneratorChoice],
+    layers: list[LayerSettings],
     image: ImageParams,
     cleanup: CleanupParams,
 ) -> Preset:
-    layers = [LayerSettings(generators=generators)]
     return Preset(name=name, builtin=True, cleanup=cleanup, image=image, layers=layers)
 
+
+def _layer(name: str, *generators: GeneratorChoice, darker: float = 100) -> LayerSettings:
+    return LayerSettings(name=name, darker_than=darker, generators=list(generators))
+
+
+def _gen(generator_id: str, **params: ParamValue) -> GeneratorChoice:
+    return GeneratorChoice(id=generator_id, params=params)
+
+
+_PLACED = CleanupParams(fit=True, margin=15, min_length=0.5, merge_tolerance=0.2)
 
 BUILTIN_PRESETS = [
     _builtin(
         "Ancienne chaîne (magick, autotrace, vpype)",
-        [GeneratorChoice(id="centerline", params={"threshold": 55, "specks": 0, "spurs": 0})],
+        [_layer("Calque 1", _gen("centerline", threshold=55, specks=0, spurs=0))],
         ImageParams(resolution=1500),
-        CleanupParams(fit=True, margin=15, min_length=0.5, merge_tolerance=0.2),
+        _PLACED,
     ),
     _builtin(
         "Ligne centrale nettoyée",
-        [GeneratorChoice(id="centerline", params={"threshold": 55, "specks": 20, "spurs": 20})],
+        [_layer("Calque 1", _gen("centerline", threshold=55, specks=20, spurs=20))],
         ImageParams(resolution=1500, blur=1),
-        CleanupParams(
-            fit=True, margin=15, group_tolerance=0.3, min_length=0.5, merge_tolerance=0.2
-        ),
+        _PLACED.model_copy(update={"group_tolerance": 0.3}),
     ),
     _builtin(
-        "Contours de silhouette",
-        [GeneratorChoice(id="contours", params={"threshold": 50, "specks": 50})],
+        "Gravure hachurée",
+        [_layer("Hachures", _gen("hatching", angle=45, spacing=4, follow=True, crossed=True))],
+        # a strong blur keeps the hatches from breaking on every grain of the scan
+        ImageParams(resolution=800, blur=4),
+        _PLACED.model_copy(update={"group_tolerance": 0.5, "min_length": 1}),
+    ),
+    _builtin(
+        "Contours sur 3 niveaux",
+        [
+            _layer("Sombre", _gen("contours", threshold=25, specks=30)),
+            _layer("Moyen", _gen("contours", threshold=50, specks=30)),
+            _layer("Clair", _gen("contours", threshold=75, specks=30)),
+        ],
         ImageParams(resolution=1000, blur=2),
-        CleanupParams(fit=True, margin=15, smooth=1, simplify=0.05, min_length=1),
+        _PLACED.model_copy(update={"smooth": 1, "simplify": 0.05, "min_length": 1}),
+    ),
+    _builtin(
+        "Silhouette pleine",
+        [
+            _layer(
+                "Silhouette",
+                _gen("contours", threshold=50, specks=50),
+                _gen("hatching", angle=45, spacing=4, follow=False, crossed=False),
+                darker=50,
+            )
+        ],
+        ImageParams(resolution=1000, blur=2),
+        _PLACED.model_copy(update={"smooth": 1, "simplify": 0.05, "min_length": 1}),
+    ),
+    _builtin(
+        "Courbes de niveau",
+        [_layer("Niveaux", _gen("levels", levels=12, low=10, high=90))],
+        ImageParams(resolution=800, blur=3),
+        _PLACED.model_copy(update={"smooth": 1, "simplify": 0.05, "min_length": 1}),
     ),
 ]
 
