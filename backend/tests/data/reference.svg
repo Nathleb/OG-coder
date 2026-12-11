@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="300mm" height="210mm" viewBox="0 0 300 210">
+  <g id="contours">
+    <circle cx="80" cy="100" r="40" fill="none" stroke="black"/>
+    <path d="M 150 50 L 200 50" fill="none" stroke="black"/>
+    <path d="M 200.1 50 L 250 80" fill="none" stroke="black"/>
+    <path d="M 120 160 Q 160 120 200 160" fill="none" stroke="black"/>
+    <path d="M 30 30 L 30.5 30" fill="none" stroke="black"/>
+    <path d="M 260 190 L 260.4 190.3" fill="none" stroke="black"/>
+  </g>
+  <g id="hachures">
+    <path d="M 150 100 L 250 100 M 150 110 L 250 110 M 150 120 L 250 120" fill="none" stroke="black"/>
+    <path d="M 150 100 L 200 100" fill="none" stroke="black"/>
+  </g>
+</svg>

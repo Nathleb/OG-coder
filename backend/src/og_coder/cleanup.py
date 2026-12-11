@@ -1,0 +1,291 @@
+"""Cleanup (NET-2, NET-3, NET-4, NET-7) and optimisation (OPT-1, OPT-2, OPT-3).
+
+Steps run in this order on every layer:
+fit to sheet -> group (NET-7) -> smooth and simplify (NET-3) -> overlaps (NET-4)
+-> minimum length (NET-2) -> merge (OPT-1) -> sort and reloop (OPT-2, OPT-3).
+
+The fit runs first so that every length below is a length on the paper.
+The minimum length filter runs after the steps that can shorten a line, so no
+output line is shorter than it.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass
+
+import numpy as np
+from pydantic import BaseModel, Field
+from scipy.spatial import cKDTree
+from shapely import LineString, MultiLineString
+from shapely.geometry.base import BaseGeometry
+from shapely.ops import unary_union
+
+from .model import Drawing, Layer, Line, line_length
+
+
+class CleanupParams(BaseModel):
+    fit: bool = Field(False, description="Scale and centre the drawing in the sheet")
+    margin: float = Field(10.0, ge=0, description="Margin used by fit, mm")
+    group_tolerance: float = Field(0.0, ge=0, description="NET-7: join ends closer than this, mm")
+    smooth: int = Field(0, ge=0, le=5, description="NET-3: smoothing passes")
+    simplify: float = Field(0.0, ge=0, description="NET-3: simplification tolerance, mm")
+    overlap_tolerance: float = Field(0.0, ge=0, description="NET-4: 0 disables, mm")
+    min_length: float = Field(0.0, ge=0, description="NET-2: shorter lines are removed, mm")
+    merge_tolerance: float = Field(0.05, ge=0, description="OPT-1: linemerge tolerance, mm")
+    sort: bool = Field(True, description="OPT-2: order lines to reduce travel")
+    reloop: bool = Field(True, description="OPT-3: start closed lines near the pen")
+
+
+@dataclass
+class CleanupResult:
+    drawing: Drawing
+    removed: Drawing  # lines and pieces deleted by NET-2 and NET-4, for display
+
+
+def fit_to_sheet(drawing: Drawing, width: float, height: float, margin: float) -> Drawing:
+    bounds = drawing.bounds()
+    if bounds is None:
+        return drawing
+    x0, y0, x1, y1 = bounds
+    w, h = max(x1 - x0, 1e-9), max(y1 - y0, 1e-9)
+    avail_w, avail_h = max(width - 2 * margin, 1e-9), max(height - 2 * margin, 1e-9)
+    s = min(avail_w / w, avail_h / h)
+    offset = complex((width - w * s) / 2, (height - h * s) / 2)
+    origin = complex(x0, y0)
+    return Drawing(
+        [
+            Layer(la.id, la.name, [(ln - origin) * s + offset for ln in la.lines])
+            for la in drawing.layers
+        ]
+    )
+
+
+def _endpoints(lines: list[Line]) -> np.ndarray:
+    """(2n, 2) array: row 2i is the start of line i, row 2i + 1 its end."""
+    ends = np.empty(2 * len(lines), dtype=complex)
+    ends[0::2] = [ln[0] for ln in lines]
+    ends[1::2] = [ln[-1] for ln in lines]
+    return np.column_stack([ends.real, ends.imag])
+
+
+def _concat(parts: list[Line]) -> Line:
+    out = [parts[0]]
+    for seg in parts[1:]:
+        out.append(seg[1:] if abs(out[-1][-1] - seg[0]) < 1e-9 else seg)
+    return np.concatenate(out)
+
+
+def merge_lines(lines: list[Line], tolerance: float) -> list[Line]:
+    """Join lines whose ends are within `tolerance`, flipping them when needed.
+
+    Same result as vpype's linemerge, but the closest pairs of ends are joined
+    first and all pairs come from one KD-tree query, which keeps it fast on
+    tens of thousands of lines.
+    """
+    lines = [ln for ln in lines if len(ln) >= 1]
+    n = len(lines)
+    if tolerance <= 0 or n < 2:
+        return lines
+    ends = _endpoints(lines)
+    pairs = cKDTree(ends).query_pairs(tolerance, output_type="ndarray")
+    pairs = pairs[pairs[:, 0] // 2 != pairs[:, 1] // 2]
+    if not len(pairs):
+        return lines
+    gaps = np.hypot(*(ends[pairs[:, 0]] - ends[pairs[:, 1]]).T)
+    link = np.full(2 * n, -1)
+    parent = np.arange(n)
+
+    def root(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for a, b in pairs[np.argsort(gaps, kind="stable")].tolist():
+        if link[a] >= 0 or link[b] >= 0:
+            continue
+        ra, rb = root(a // 2), root(b // 2)
+        if ra == rb:  # would close a chain on itself
+            continue
+        link[a], link[b] = b, a
+        parent[ra] = rb
+
+    out: list[Line] = []
+    visited = np.zeros(n, dtype=bool)
+    for i in range(n):
+        if visited[i] or (link[2 * i] >= 0 and link[2 * i + 1] >= 0):
+            continue
+        e = 2 * i if link[2 * i] < 0 else 2 * i + 1  # enter by the free end
+        parts = []
+        while True:
+            visited[e // 2] = True
+            parts.append(lines[e // 2] if e % 2 == 0 else lines[e // 2][::-1])
+            nxt = link[e ^ 1]
+            if nxt < 0:
+                break
+            e = int(nxt)
+        out.append(_concat(parts))
+    return out
+
+
+def filter_short(lines: list[Line], min_length: float) -> tuple[list[Line], list[Line]]:
+    if min_length <= 0:
+        return lines, []
+    kept: list[Line] = []
+    removed: list[Line] = []
+    for ln in lines:
+        (kept if line_length(ln) >= min_length else removed).append(ln)
+    return kept, removed
+
+
+def is_closed(line: Line, tolerance: float = 1e-6) -> bool:
+    return len(line) > 2 and abs(line[0] - line[-1]) <= tolerance
+
+
+def chaikin(line: Line, passes: int) -> Line:
+    closed = is_closed(line)
+    for _ in range(passes):
+        if len(line) < 3:
+            return line
+        a, b = line[:-1], line[1:]
+        q, r = 0.75 * a + 0.25 * b, 0.25 * a + 0.75 * b
+        inner = np.empty(2 * len(a), dtype=complex)
+        inner[0::2], inner[1::2] = q, r
+        if closed:
+            line = np.concatenate([inner, inner[:1]])
+        else:
+            line = np.concatenate([line[:1], inner[1:-1], line[-1:]])
+    return line
+
+
+def simplify(line: Line, tolerance: float) -> Line:
+    if tolerance <= 0 or len(line) < 3:
+        return line
+    geom = LineString(np.column_stack([line.real, line.imag])).simplify(
+        tolerance, preserve_topology=False
+    )
+    xy = np.asarray(geom.coords)
+    return xy[:, 0] + 1j * xy[:, 1] if len(xy) >= 2 else line
+
+
+def _parts(geom: BaseGeometry) -> list[LineString]:
+    if geom.is_empty:
+        return []
+    if isinstance(geom, LineString):
+        return [geom]
+    if isinstance(geom, MultiLineString):
+        return list(geom.geoms)
+    return [g for g in getattr(geom, "geoms", []) if isinstance(g, LineString)]
+
+
+def _to_line(geom: LineString) -> Line:
+    xy = np.asarray(geom.coords)
+    return xy[:, 0] + 1j * xy[:, 1]
+
+
+def remove_overlaps(lines: list[Line], tolerance: float) -> tuple[list[Line], list[Line]]:
+    """Drop the parts of each line that run within `tolerance` of an earlier line."""
+    if tolerance <= 0:
+        return lines, []
+    cell = max(10 * tolerance, 5.0)
+    grid: dict[tuple[int, int], list[int]] = defaultdict(list)
+    buffers: list[BaseGeometry] = []
+    kept: list[Line] = []
+    removed: list[Line] = []
+
+    def cells(bounds: tuple[float, float, float, float]) -> list[tuple[int, int]]:
+        x0, y0, x1, y1 = (int(np.floor(v / cell)) for v in bounds)
+        return [(i, j) for i in range(x0, x1 + 1) for j in range(y0, y1 + 1)]
+
+    for ln in lines:
+        geom = LineString(np.column_stack([ln.real, ln.imag]))
+        near = {i for c in cells(geom.buffer(tolerance).bounds) for i in grid.get(c, [])}
+        hits = [buffers[i] for i in near if buffers[i].intersects(geom)]
+        if hits:
+            cover = unary_union(hits)
+            rest = _parts(geom.difference(cover))
+            removed.extend(_to_line(p) for p in _parts(geom.intersection(cover)))
+        else:
+            rest = [geom]
+        for part in rest:
+            if part.length <= tolerance:
+                removed.append(_to_line(part))
+                continue
+            kept.append(_to_line(part))
+            buf = part.buffer(tolerance)
+            buffers.append(buf)
+            for c in cells(buf.bounds):
+                grid[c].append(len(buffers) - 1)
+    return kept, removed
+
+
+def rotate_to_nearest(line: Line, pos: complex) -> Line:
+    k = int(np.argmin(np.abs(line[:-1] - pos)))
+    if k == 0:
+        return line
+    return np.concatenate([line[k:-1], line[:k], line[k : k + 1]])
+
+
+def sort_lines(lines: list[Line], start: complex, reloop: bool) -> tuple[list[Line], complex]:
+    """Greedy nearest-end ordering, flipping lines when their end is closer (linesort)."""
+    n = len(lines)
+    if not n:
+        return lines, start
+    all_ends = _endpoints(lines)
+    used = np.zeros(n, dtype=bool)
+    pos = start
+    out: list[Line] = []
+    tree_rows = np.arange(2 * n)
+    tree = cKDTree(all_ends)
+    stale = 0
+    while len(out) < n:
+        if stale > len(tree_rows) // 2:  # rebuild without the used lines
+            tree_rows = np.flatnonzero(~used[np.arange(2 * n) // 2])
+            tree = cKDTree(all_ends[tree_rows])
+            stale = 0
+        k = min(8, len(tree_rows))
+        while True:
+            _, hits = tree.query([pos.real, pos.imag], k=k)
+            rows = tree_rows[np.atleast_1d(hits)]
+            free = rows[~used[rows // 2]]
+            if len(free) or k == len(tree_rows):
+                break
+            k = min(4 * k, len(tree_rows))
+        row = int(free[0])
+        used[row // 2] = True
+        stale += 2
+        line = lines[row // 2] if row % 2 == 0 else lines[row // 2][::-1]
+        if reloop and is_closed(line):
+            line = rotate_to_nearest(line, pos)
+        out.append(line)
+        pos = line[-1]
+    return out, pos
+
+
+def clean_lines(lines: list[Line], params: CleanupParams) -> tuple[list[Line], list[Line]]:
+    """Steps NET-7 to OPT-1 on one layer. Returns kept and removed lines."""
+    lines = merge_lines(lines, params.group_tolerance)
+    if params.smooth or params.simplify:
+        lines = [simplify(chaikin(ln, params.smooth), params.simplify) for ln in lines]
+    lines, overlapped = remove_overlaps(lines, params.overlap_tolerance)
+    lines, short = filter_short(lines, params.min_length)
+    lines = merge_lines(lines, params.merge_tolerance)
+    return lines, overlapped + short
+
+
+def run_cleanup(
+    drawing: Drawing, params: CleanupParams, sheet: tuple[float, float]
+) -> CleanupResult:
+    width, height = sheet
+    if params.fit:
+        drawing = fit_to_sheet(drawing, width, height, params.margin)
+    pen = complex(0, height)  # machine origin, bottom-left of the sheet
+    out_layers, removed_layers = [], []
+    for layer in drawing.layers:
+        kept, removed = clean_lines(layer.lines, params)
+        if params.sort:
+            kept, pen = sort_lines(kept, pen, params.reloop)
+        out_layers.append(Layer(layer.id, layer.name, kept))
+        removed_layers.append(Layer(layer.id, layer.name, removed))
+    return CleanupResult(Drawing(out_layers), Drawing(removed_layers))

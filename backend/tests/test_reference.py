@@ -1,0 +1,39 @@
+"""TST-4 reference file, with the TST-3 properties checked on the same output.
+
+Regenerate the expected file on purpose with: OG_CODER_UPDATE_REFERENCE=1 uv run pytest
+"""
+
+import os
+from pathlib import Path
+
+from og_coder.cleanup import CleanupParams, run_cleanup
+from og_coder.gcode import validate_gcode, write_gcode
+from og_coder.importers import import_svg
+from og_coder.model import line_length
+from og_coder.profiles import DEFAULT_PROFILE as PROFILE
+
+DATA = Path(__file__).parent / "data"
+PRESET = CleanupParams(
+    fit=True, margin=15, group_tolerance=0.2, min_length=1.0, overlap_tolerance=0.3
+)
+
+
+def produce() -> tuple[str, list]:
+    drawing = import_svg((DATA / "reference.svg").read_text())
+    result = run_cleanup(drawing, PRESET, (PROFILE.width, PROFILE.height))
+    return write_gcode(result.drawing.layers, PROFILE), result.drawing.all_lines()
+
+
+def test_reference_gcode():
+    text, _ = produce()
+    expected = DATA / "reference.gcode"
+    if os.environ.get("OG_CODER_UPDATE_REFERENCE"):
+        expected.write_text(text)
+    assert text == expected.read_text()
+
+
+def test_output_properties():
+    text, lines = produce()
+    assert validate_gcode(text, PROFILE) == []  # inside the sheet, profile respected
+    assert all(line_length(ln) >= PRESET.min_length for ln in lines)
+    assert produce()[0] == text  # same input, same output

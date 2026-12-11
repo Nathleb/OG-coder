@@ -1,0 +1,49 @@
+"""Drawing model shared by importers, cleanup, stats and export.
+
+Coordinates are millimetres in page space: origin at the top-left corner of the
+sheet, Y pointing down (SVG convention). The G-code writer flips Y to machine
+space (origin bottom-left, Y up).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import numpy as np
+
+PX_PER_MM = 96.0 / 25.4
+
+Line = np.ndarray  # 1-D complex128 array: x + 1j * y, in mm
+
+
+@dataclass
+class Layer:
+    id: int
+    name: str
+    lines: list[Line] = field(default_factory=list)
+
+
+@dataclass
+class Drawing:
+    layers: list[Layer]
+
+    def all_lines(self) -> list[Line]:
+        return [ln for la in self.layers for ln in la.lines]
+
+    def bounds(self) -> tuple[float, float, float, float] | None:
+        lines = self.all_lines()
+        if not lines:
+            return None
+        pts = np.concatenate(lines)
+        return (
+            float(pts.real.min()),
+            float(pts.imag.min()),
+            float(pts.real.max()),
+            float(pts.imag.max()),
+        )
+
+
+def line_length(line: Line) -> float:
+    if len(line) < 2:
+        return 0.0
+    return float(np.abs(np.diff(line)).sum())
