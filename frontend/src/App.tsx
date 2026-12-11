@@ -110,6 +110,34 @@ function StatsTable({ before, after, alert }: { before: Stats; after: Stats; ale
   )
 }
 
+/** Drawing extent on the sheet (PLA-3), with a shortcut to bring it back inside. */
+function Placement(props: {
+  bounds: [number, number, number, number]
+  width: number
+  height: number
+  onShift: (dx: number, dy: number) => void
+}) {
+  const [x0, y0, x1, y1] = props.bounds
+  const { width: w, height: h } = props
+  const outside = x0 < 0 || y0 < 0 || x1 > w || y1 > h
+  const fits = x1 - x0 <= w && y1 - y0 <= h
+  // round away from zero to 0.01 mm, so the rounded shift still lands inside the sheet
+  const up = (v: number) => (Math.sign(v) * Math.ceil(Math.abs(v) * 100)) / 100
+  const into = (lo: number, hi: number, max: number) => up(lo < 0 ? -lo : hi > max ? max - hi : 0)
+  return (
+    <div className={`small placement${outside ? ' alert' : ''}`}>
+      <p>
+        X {x0.toFixed(1)} à {x1.toFixed(1)} mm · Y {y0.toFixed(1)} à {y1.toFixed(1)} mm
+        {outside && ' · hors de la feuille'}
+      </p>
+      {outside && fits && (
+        <button onClick={() => props.onShift(into(x0, x1, w), into(y0, y1, h))}>Ramener dans la feuille</button>
+      )}
+      {outside && !fits && <p>Le dessin est plus grand que la feuille : réduisez la taille ou ajustez à la feuille.</p>}
+    </div>
+  )
+}
+
 export default function App() {
   const [profiles, setProfiles] = useState<MachineProfile[]>([])
   const [profileId, setProfileId] = useState<string>('')
@@ -135,6 +163,13 @@ export default function App() {
   const [refused, setRefused] = useState<ExportRefused | null>(null)
   const [exportMsg, setExportMsg] = useState<string | null>(null)
   const abort = useRef<AbortController | null>(null)
+
+  const shiftBy = (dx: number, dy: number) =>
+    setCleanup((c) => ({
+      ...c,
+      offset_x: Math.round((c.offset_x + dx) * 100) / 100,
+      offset_y: Math.round((c.offset_y + dy) * 100) / 100,
+    }))
 
   const set = <K extends keyof CleanupParams>(key: K) => (v: CleanupParams[K]) =>
     setCleanup((c) => ({ ...c, [key]: v }))
@@ -347,6 +382,13 @@ export default function App() {
           <h2>Placement</h2>
           <Check label="Ajuster à la feuille, centré" checked={cleanup.fit} onChange={set('fit')} />
           {cleanup.fit && <NumberField label="Marge" unit="mm" step={1} value={cleanup.margin} onChange={set('margin')} />}
+          <NumberField label="Taille" unit="%" step={5} min={1} value={cleanup.scale} onChange={set('scale')} hint="PLA-1 : autour du centre du dessin" />
+          <NumberField label="Décalage X (→)" unit="mm" step={1} min={-1000} value={cleanup.offset_x} onChange={set('offset_x')} />
+          <NumberField label="Décalage Y (↑)" unit="mm" step={1} min={-1000} value={cleanup.offset_y} onChange={set('offset_y')} />
+          {result?.bounds && profile && (
+            <Placement bounds={result.bounds} width={profile.width} height={profile.height} onShift={shiftBy} />
+          )}
+          <p className="muted small">Dans l'aperçu : « Déplacer le dessin », ou Maj + glisser.</p>
         </section>
 
         <section>
@@ -501,7 +543,7 @@ export default function App() {
               <NumberField label="Trait" unit="mm" step={0.05} value={preview.penWidth} onChange={(v) => setPreview((p) => ({ ...p, penWidth: v }))} />
               {busy && <span className="muted">calcul…</span>}
             </div>
-            <Preview result={result} options={preview} />
+            <Preview result={result} options={preview} onMove={shiftBy} />
             <div className="bottom">
               <div>
                 <div className={`small-counter${result.after.total.small > smallAlert ? ' alert' : ''}`}>

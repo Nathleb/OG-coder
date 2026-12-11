@@ -54,12 +54,29 @@ function buildPaths(result: ProcessResult) {
   return { layers, small, removed, travel, back }
 }
 
-export function Preview({ result, options }: { result: ProcessResult; options: PreviewOptions }) {
+interface Pending {
+  result: ProcessResult // the shift only applies until the next result arrives
+  dx: number
+  dy: number
+}
+
+export function Preview({
+  result,
+  options,
+  onMove,
+}: {
+  result: ProcessResult
+  options: PreviewOptions
+  onMove: (dx: number, dy: number) => void // mm, machine axes (Y up)
+}) {
   const wrapRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [size, setSize] = useState({ w: 800, h: 600 })
   const [view, setView] = useState<View | null>(null)
-  const drag = useRef<{ x: number; y: number } | null>(null)
+  const drag = useRef<{ x: number; y: number; move: boolean } | null>(null)
+  const [moveMode, setMoveMode] = useState(false)
+  const [pending, setPending] = useState<Pending | null>(null)
+  const shift = pending?.result === result ? pending : null
   const paths = useMemo(() => buildPaths(result), [result])
   const [sheetW, sheetH] = result.sheet
 
@@ -108,6 +125,7 @@ export function Preview({ result, options }: { result: ProcessResult; options: P
     ctx.strokeRect(0, 0, sheetW, sheetH)
     ctx.lineCap = 'round'
     ctx.lineJoin = 'round'
+    if (shift) ctx.translate(shift.dx, shift.dy)
 
     if (options.showRemoved) {
       ctx.strokeStyle = 'rgba(255, 140, 0, 0.8)'
@@ -137,12 +155,13 @@ export function Preview({ result, options }: { result: ProcessResult; options: P
       ctx.stroke(paths.back)
       ctx.setLineDash([])
     }
+    if (shift) ctx.translate(-shift.dx, -shift.dy)
     // machine origin, bottom-left corner
     ctx.fillStyle = '#e63946'
     ctx.beginPath()
     ctx.arc(0, sheetH, 3 * px, 0, Math.PI * 2)
     ctx.fill()
-  }, [current, size, paths, options, result, sheetW, sheetH])
+  }, [current, size, paths, options, result, sheetW, sheetH, shift])
 
   const onWheel = (e: React.WheelEvent) => {
     const rect = canvasRef.current!.getBoundingClientRect()
@@ -154,17 +173,25 @@ export function Preview({ result, options }: { result: ProcessResult; options: P
     setView({ scale, x: cx - (cx - current.x) * k, y: cy - (cy - current.y) * k })
   }
   const onPointerDown = (e: React.PointerEvent) => {
-    drag.current = { x: e.clientX, y: e.clientY }
+    drag.current = { x: e.clientX, y: e.clientY, move: moveMode || e.shiftKey }
     ;(e.target as Element).setPointerCapture(e.pointerId)
   }
   const onPointerMove = (e: React.PointerEvent) => {
     if (!drag.current) return
     const dx = e.clientX - drag.current.x
     const dy = e.clientY - drag.current.y
-    drag.current = { x: e.clientX, y: e.clientY }
-    setView({ ...current, x: current.x + dx, y: current.y + dy })
+    drag.current = { ...drag.current, x: e.clientX, y: e.clientY }
+    if (drag.current.move) {
+      const base = shift ?? { dx: 0, dy: 0 }
+      setPending({ result, dx: base.dx + dx / current.scale, dy: base.dy + dy / current.scale })
+    } else {
+      setView({ ...current, x: current.x + dx, y: current.y + dy })
+    }
   }
   const onPointerUp = () => {
+    if (drag.current?.move && shift && (shift.dx || shift.dy)) {
+      onMove(Math.round(shift.dx * 10) / 10, Math.round(-shift.dy * 10) / 10)
+    }
     drag.current = null
   }
 
@@ -175,6 +202,13 @@ export function Preview({ result, options }: { result: ProcessResult; options: P
         <button onClick={scaleOne} title="1 mm à l'écran vaut 1 mm sur le papier (écran à 96 ppp)">
           Échelle 1
         </button>
+        <button
+          className={moveMode ? 'primary' : ''}
+          onClick={() => setMoveMode((m) => !m)}
+          title="Glisser pour déplacer le dessin sur la feuille (ou Maj + glisser)"
+        >
+          Déplacer le dessin
+        </button>
         <span className="muted">
           {Math.round((current.scale / CSS_PX_PER_MM) * 100)} % · feuille {sheetW} × {sheetH} mm
         </span>
@@ -182,7 +216,7 @@ export function Preview({ result, options }: { result: ProcessResult; options: P
       <div ref={wrapRef} className="preview-canvas">
         <canvas
           ref={canvasRef}
-          style={{ width: size.w, height: size.h }}
+          style={{ width: size.w, height: size.h, cursor: moveMode ? 'move' : undefined }}
           onWheel={onWheel}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}

@@ -3,6 +3,9 @@
 export interface CleanupParams {
   fit: boolean
   margin: number
+  scale: number
+  offset_x: number
+  offset_y: number
   group_tolerance: number
   smooth: number
   simplify: number
@@ -16,6 +19,9 @@ export interface CleanupParams {
 export const DEFAULT_CLEANUP: CleanupParams = {
   fit: false,
   margin: 10,
+  scale: 100,
+  offset_x: 0,
+  offset_y: 0,
   group_tolerance: 0,
   smooth: 0,
   simplify: 0,
@@ -72,6 +78,7 @@ export interface LayerGeometry {
 
 export interface ProcessResult {
   sheet: [number, number]
+  bounds: [number, number, number, number] | null // x min, y min, x max, y max, machine mm
   before: Stats
   after: Stats
   layers: LayerGeometry[]

@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .cleanup import CleanupParams, fit_to_sheet, run_cleanup
+from .cleanup import CleanupParams, place, run_cleanup
 from .gcode import GcodeIssue, validate_gcode, write_gcode
 from .importers import import_gcode, import_svg
 from .lift_target import LiftTargetResult, suggest
@@ -57,6 +57,7 @@ class LayerGeometry(BaseModel):
 
 class ProcessResult(BaseModel):
     sheet: tuple[float, float]
+    bounds: tuple[float, float, float, float] | None  # x min, y min, x max, y max, machine mm
     before: Stats
     after: Stats
     layers: list[LayerGeometry]
@@ -90,6 +91,13 @@ def _geometry(layers: list[Layer]) -> list[LayerGeometry]:
         )
         for la in layers
     ]
+
+
+def _machine_bounds(
+    page: tuple[float, float, float, float], height: float
+) -> tuple[float, float, float, float]:
+    x0, y0, x1, y1 = page
+    return (round(x0, 3), round(height - y1, 3), round(x1, 3), round(height - y0, 3))
 
 
 def _safe_name(name: str) -> str:
@@ -156,11 +164,13 @@ def create_app(store: ProfileStore | None = None) -> FastAPI:
         profile = profiles.get(req.profile_id)
         sheet = (profile.width, profile.height)
         result = run_cleanup(s.drawing, req.cleanup, sheet)
-        # "before" is the input on the same scale as "after", so lengths compare
-        placed = fit_to_sheet(s.drawing, *sheet, req.cleanup.margin) if req.cleanup.fit else None
+        # "before" is the placed input, on the same scale as "after", so lengths compare
+        placed = place(s.drawing, req.cleanup, sheet)
+        bounds = result.drawing.bounds()
         return ProcessResult(
             sheet=sheet,
-            before=compute_stats(placed or s.drawing, profile),
+            bounds=None if bounds is None else _machine_bounds(bounds, profile.height),
+            before=compute_stats(placed, profile),
             after=compute_stats(result.drawing, profile),
             layers=_geometry(result.drawing.layers),
             removed=_geometry(result.removed.layers),

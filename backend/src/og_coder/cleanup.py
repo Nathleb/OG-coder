@@ -1,10 +1,10 @@
 """Cleanup (NET-2, NET-3, NET-4, NET-7) and optimisation (OPT-1, OPT-2, OPT-3).
 
 Steps run in this order on every layer:
-fit to sheet -> group (NET-7) -> smooth and simplify (NET-3) -> overlaps (NET-4)
+placement (fit, scale, offset) -> group (NET-7) -> smooth and simplify (NET-3) -> overlaps (NET-4)
 -> minimum length (NET-2) -> merge (OPT-1) -> sort and reloop (OPT-2, OPT-3).
 
-The fit runs first so that every length below is a length on the paper.
+Placement runs first so that every length below is a length on the paper.
 The minimum length filter runs after the steps that can shorten a line, so no
 output line is shorter than it.
 """
@@ -28,6 +28,9 @@ from .model import Drawing, Layer, Line, line_length
 class CleanupParams(BaseModel):
     fit: bool = Field(False, description="Scale and centre the drawing in the sheet")
     margin: float = Field(10.0, ge=0, description="Margin used by fit, mm")
+    scale: float = Field(100.0, gt=0, description="PLA-1: size in %, around the drawing centre")
+    offset_x: float = Field(0.0, description="PLA-1: shift to the right, mm")
+    offset_y: float = Field(0.0, description="PLA-1: shift upwards (machine Y), mm")
     group_tolerance: float = Field(0.0, ge=0, description="NET-7: join ends closer than this, mm")
     smooth: int = Field(0, ge=0, le=5, description="NET-3: smoothing passes")
     simplify: float = Field(0.0, ge=0, description="NET-3: simplification tolerance, mm")
@@ -75,6 +78,25 @@ def _concat(parts: list[Line]) -> Line:
     for seg in parts[1:]:
         out.append(seg[1:] if abs(out[-1][-1] - seg[0]) < 1e-9 else seg)
     return np.concatenate(out)
+
+
+def place(drawing: Drawing, params: CleanupParams, sheet: tuple[float, float]) -> Drawing:
+    """Fit to the sheet if asked, then scale around the centre, then shift (PLA-1)."""
+    if params.fit:
+        drawing = fit_to_sheet(drawing, *sheet, params.margin)
+    bounds = drawing.bounds()
+    if bounds is None or (params.scale == 100 and params.offset_x == 0 and params.offset_y == 0):
+        return drawing
+    x0, y0, x1, y1 = bounds
+    centre = complex((x0 + x1) / 2, (y0 + y1) / 2)
+    k = params.scale / 100
+    shift = complex(params.offset_x, -params.offset_y)  # page Y points down
+    return Drawing(
+        [
+            Layer(la.id, la.name, [(ln - centre) * k + centre + shift for ln in la.lines])
+            for la in drawing.layers
+        ]
+    )
 
 
 def merge_lines(lines: list[Line], tolerance: float) -> list[Line]:
@@ -282,9 +304,8 @@ def clean_lines(lines: list[Line], params: CleanupParams) -> tuple[list[Line], l
 def run_cleanup(
     drawing: Drawing, params: CleanupParams, sheet: tuple[float, float]
 ) -> CleanupResult:
-    width, height = sheet
-    if params.fit:
-        drawing = fit_to_sheet(drawing, width, height, params.margin)
+    height = sheet[1]
+    drawing = place(drawing, params, sheet)
     pen = complex(0, height)  # machine origin, bottom-left of the sheet
     out_layers, removed_layers = [], []
     for layer in drawing.layers:
