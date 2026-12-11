@@ -32,6 +32,59 @@ export const DEFAULT_CLEANUP: CleanupParams = {
   reloop: true,
 }
 
+export interface ImageParams {
+  resolution: number
+  blur: number
+  brightness: number
+  contrast: number
+  gamma: number
+  invert: boolean
+}
+
+export const DEFAULT_IMAGE: ImageParams = {
+  resolution: 1500,
+  blur: 0,
+  brightness: 0,
+  contrast: 0,
+  gamma: 1,
+  invert: false,
+}
+
+export type ParamValue = number | boolean
+
+/** A generator parameter, as the generator declares it (GEN-1). */
+export interface ParamSpec {
+  name: string
+  label: string
+  type: 'float' | 'int' | 'bool'
+  default: ParamValue
+  min: number | null
+  max: number | null
+  step: number | null
+  unit: string
+  help: string
+}
+
+export interface GeneratorSpec {
+  id: string
+  name: string
+  description: string
+  params: ParamSpec[]
+}
+
+export interface GeneratorChoice {
+  id: string
+  params: Record<string, ParamValue>
+}
+
+/** Everything the backend needs to recompute a document. */
+export interface Settings {
+  profile_id: string
+  cleanup: CleanupParams
+  image: ImageParams
+  generator: GeneratorChoice
+}
+
 export interface MachineProfile {
   id: string
   name: string
@@ -47,9 +100,10 @@ export interface MachineProfile {
 export interface ImportResult {
   doc_id: string
   name: string
-  kind: 'svg' | 'gcode'
+  kind: 'svg' | 'gcode' | 'image'
   layers: number
   bounds: [number, number, number, number] | null
+  size: [number, number] | null
 }
 
 export interface LayerStats {
@@ -78,6 +132,7 @@ export interface LayerGeometry {
 
 export interface ProcessResult {
   sheet: [number, number]
+  image: { url: string; rect: [number, number, number, number] } | null // rect in mm, page space
   bounds: [number, number, number, number] | null // x min, y min, x max, y max, machine mm
   before: Stats
   after: Stats
@@ -137,6 +192,7 @@ function post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> 
 
 export const api = {
   profiles: () => call<MachineProfile[]>('/api/profiles'),
+  generators: () => call<GeneratorSpec[]>('/api/generators'),
   saveProfile: (p: MachineProfile) =>
     call<MachineProfile[]>('/api/profiles', {
       method: 'PUT',
@@ -153,15 +209,10 @@ export const api = {
       body: form,
     })
   },
-  process: (docId: string, profileId: string, cleanup: CleanupParams, signal?: AbortSignal) =>
-    post<ProcessResult>('/api/process', { doc_id: docId, profile_id: profileId, cleanup }, signal),
-  liftTarget: (docId: string, profileId: string, cleanup: CleanupParams, target: number) =>
-    post<LiftTargetResult>('/api/lift-target', {
-      doc_id: docId,
-      profile_id: profileId,
-      cleanup,
-      target,
-    }),
+  process: (docId: string, settings: Settings, signal?: AbortSignal) =>
+    post<ProcessResult>('/api/process', { doc_id: docId, ...settings }, signal),
+  liftTarget: (docId: string, settings: Settings, target: number) =>
+    post<LiftTargetResult>('/api/lift-target', { doc_id: docId, ...settings, target }),
 }
 
 export type ExportOutcome = { ok: true } | { ok: false; refused?: ExportRefused; error?: string }

@@ -12,6 +12,7 @@ export interface PreviewOptions {
   showTravel: boolean
   showSmall: boolean
   showRemoved: boolean
+  imageOpacity: number // APE-1: source image under the lines, 0 hides it
 }
 
 interface View {
@@ -54,6 +55,21 @@ function buildPaths(result: ProcessResult) {
   return { layers, small, removed, travel, back }
 }
 
+/** Loads an image; keeps the previous one on screen until the next is ready. */
+function useImage(url: string | undefined): HTMLImageElement | null {
+  const [loaded, setLoaded] = useState<{ url: string; img: HTMLImageElement } | null>(null)
+  useEffect(() => {
+    if (!url) return
+    const img = new Image()
+    img.onload = () => setLoaded({ url, img })
+    img.src = url
+    return () => {
+      img.onload = null
+    }
+  }, [url])
+  return url ? (loaded?.img ?? null) : null
+}
+
 interface Pending {
   result: ProcessResult // the shift only applies until the next result arrives
   dx: number
@@ -78,6 +94,7 @@ export function Preview({
   const [pending, setPending] = useState<Pending | null>(null)
   const shift = pending?.result === result ? pending : null
   const paths = useMemo(() => buildPaths(result), [result])
+  const bitmap = useImage(result.image?.url)
   const [sheetW, sheetH] = result.sheet
 
   useEffect(() => {
@@ -126,6 +143,12 @@ export function Preview({
     ctx.lineCap = 'round'
     ctx.lineJoin = 'round'
     if (shift) ctx.translate(shift.dx, shift.dy)
+    if (bitmap && result.image && options.imageOpacity > 0) {
+      const [ix0, iy0, ix1, iy1] = result.image.rect
+      ctx.globalAlpha = options.imageOpacity
+      ctx.drawImage(bitmap, ix0, iy0, ix1 - ix0, iy1 - iy0)
+      ctx.globalAlpha = 1
+    }
 
     if (options.showRemoved) {
       ctx.strokeStyle = 'rgba(255, 140, 0, 0.8)'
@@ -161,7 +184,7 @@ export function Preview({
     ctx.beginPath()
     ctx.arc(0, sheetH, 3 * px, 0, Math.PI * 2)
     ctx.fill()
-  }, [current, size, paths, options, result, sheetW, sheetH, shift])
+  }, [current, size, paths, options, result, sheetW, sheetH, shift, bitmap])
 
   const onWheel = (e: React.WheelEvent) => {
     const rect = canvasRef.current!.getBoundingClientRect()
