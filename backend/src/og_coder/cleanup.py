@@ -47,24 +47,42 @@ class CleanupParams(BaseModel):
 class CleanupResult:
     drawing: Drawing
     removed: Drawing  # lines and pieces deleted by NET-2 and NET-4, for display
+    transform: Transform  # placement applied to the input
 
 
-def fit_to_sheet(drawing: Drawing, width: float, height: float, margin: float) -> Drawing:
-    bounds = drawing.bounds()
-    if bounds is None:
-        return drawing
-    x0, y0, x1, y1 = bounds
-    w, h = max(x1 - x0, 1e-9), max(y1 - y0, 1e-9)
-    avail_w, avail_h = max(width - 2 * margin, 1e-9), max(height - 2 * margin, 1e-9)
-    s = min(avail_w / w, avail_h / h)
-    offset = complex((width - w * s) / 2, (height - h * s) / 2)
-    origin = complex(x0, y0)
-    return Drawing(
-        [
-            Layer(la.id, la.name, [(ln - origin) * s + offset for ln in la.lines])
-            for la in drawing.layers
-        ]
-    )
+Frame = tuple[float, float, float, float]  # x0, y0, x1, y1 in mm
+
+
+@dataclass(frozen=True)
+class Transform:
+    """p -> p * k + t, on complex points in mm."""
+
+    k: float = 1.0
+    t: complex = 0j
+
+    def then(self, k: float, t: complex) -> Transform:
+        return Transform(self.k * k, self.t * k + t)
+
+    def frame(self, f: Frame) -> Frame:
+        a = complex(f[0], f[1]) * self.k + self.t
+        b = complex(f[2], f[3]) * self.k + self.t
+        return (a.real, a.imag, b.real, b.imag)
+
+
+def placement(frame: Frame, params: CleanupParams, sheet: tuple[float, float]) -> Transform:
+    """Fit the frame to the sheet if asked, scale around its centre, then shift (PLA-1)."""
+    width, height = sheet
+    tr = Transform()
+    if params.fit:
+        x0, y0, x1, y1 = frame
+        w, h = max(x1 - x0, 1e-9), max(y1 - y0, 1e-9)
+        s = min(max(width - 2 * params.margin, 1e-9) / w, max(height - 2 * params.margin, 1e-9) / h)
+        tr = Transform(s, complex((width - w * s) / 2, (height - h * s) / 2) - complex(x0, y0) * s)
+        frame = tr.frame(frame)
+    centre = complex((frame[0] + frame[2]) / 2, (frame[1] + frame[3]) / 2)
+    k = params.scale / 100
+    shift = complex(params.offset_x, -params.offset_y)  # page Y points down
+    return tr.then(k, centre - centre * k + shift)
 
 
 def _endpoints(lines: list[Line]) -> np.ndarray:
@@ -82,23 +100,20 @@ def _concat(parts: list[Line]) -> Line:
     return np.concatenate(out)
 
 
-def place(drawing: Drawing, params: CleanupParams, sheet: tuple[float, float]) -> Drawing:
-    """Fit to the sheet if asked, then scale around the centre, then shift (PLA-1)."""
-    if params.fit:
-        drawing = fit_to_sheet(drawing, *sheet, params.margin)
-    bounds = drawing.bounds()
-    if bounds is None or (params.scale == 100 and params.offset_x == 0 and params.offset_y == 0):
-        return drawing
-    x0, y0, x1, y1 = bounds
-    centre = complex((x0 + x1) / 2, (y0 + y1) / 2)
-    k = params.scale / 100
-    shift = complex(params.offset_x, -params.offset_y)  # page Y points down
-    return Drawing(
-        [
-            Layer(la.id, la.name, [(ln - centre) * k + centre + shift for ln in la.lines])
-            for la in drawing.layers
-        ]
-    )
+def place(
+    drawing: Drawing,
+    params: CleanupParams,
+    sheet: tuple[float, float],
+    frame: Frame | None = None,
+) -> tuple[Drawing, Transform]:
+    """Apply the placement. The frame defaults to the drawing bounds; for an image it is
+    the whole image, so the image and its lines move together."""
+    frame = frame or drawing.bounds()
+    if frame is None:
+        return drawing, Transform()
+    tr = placement(frame, params, sheet)
+    placed = [Layer(la.id, la.name, [ln * tr.k + tr.t for ln in la.lines]) for la in drawing.layers]
+    return Drawing(placed), tr
 
 
 def merge_lines(lines: list[Line], tolerance: float) -> list[Line]:
@@ -306,10 +321,13 @@ def clean_lines(lines: list[Line], params: CleanupParams) -> tuple[list[Line], l
 
 
 def run_cleanup(
-    drawing: Drawing, params: CleanupParams, sheet: tuple[float, float]
+    drawing: Drawing,
+    params: CleanupParams,
+    sheet: tuple[float, float],
+    frame: Frame | None = None,
 ) -> CleanupResult:
     height = sheet[1]
-    drawing = place(drawing, params, sheet)
+    drawing, transform = place(drawing, params, sheet, frame)
     pen = complex(0, height)  # machine origin, bottom-left of the sheet
     out_layers, removed_layers = [], []
     for layer in drawing.layers:
@@ -318,4 +336,4 @@ def run_cleanup(
             kept, pen = sort_lines(kept, pen, params.reloop)
         out_layers.append(Layer(layer.id, layer.name, kept))
         removed_layers.append(Layer(layer.id, layer.name, removed))
-    return CleanupResult(Drawing(out_layers), Drawing(removed_layers))
+    return CleanupResult(Drawing(out_layers), Drawing(removed_layers), transform)

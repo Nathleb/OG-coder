@@ -6,7 +6,6 @@ import io
 import re
 import uuid
 import zipfile
-from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -15,11 +14,14 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .cleanup import CleanupParams, place, run_cleanup
+from .cleanup import CleanupParams, CleanupResult, place, run_cleanup
+from .documents import Document, GeneratorChoice, Source
 from .gcode import GcodeIssue, validate_gcode, write_gcode
+from .generators import GENERATORS, GeneratorSpec
+from .image import IMAGE_SUFFIXES, ImageParams, load_image
 from .importers import import_gcode, import_svg
 from .lift_target import LiftTargetResult, suggest
-from .model import Drawing, Layer
+from .model import Layer
 from .profiles import MachineProfile, ProfileStore
 from .stats import Stats, compute_stats
 from .svg_export import write_svg
@@ -28,25 +30,21 @@ FRONTEND_DIST = Path(__file__).resolve().parents[3] / "frontend" / "dist"
 MAX_ISSUES = 50
 
 
-@dataclass
-class Session:
-    name: str
-    kind: str  # "svg" or "gcode"
-    drawing: Drawing
-
-
 class ImportResult(BaseModel):
     doc_id: str
     name: str
     kind: str
     layers: int
     bounds: tuple[float, float, float, float] | None
+    size: tuple[int, int] | None = None  # image width and height, px
 
 
 class ProcessRequest(BaseModel):
     doc_id: str
     profile_id: str | None = None
     cleanup: CleanupParams = Field(default_factory=CleanupParams)
+    image: ImageParams = Field(default_factory=ImageParams)
+    generator: GeneratorChoice = Field(default_factory=GeneratorChoice)
 
 
 class LayerGeometry(BaseModel):
@@ -55,8 +53,14 @@ class LayerGeometry(BaseModel):
     lines: list[list[float]]  # flat [x0, y0, x1, y1, ...] in mm, page space
 
 
+class ImageView(BaseModel):
+    url: str  # preprocessed grey image, PNG
+    rect: tuple[float, float, float, float]  # x0, y0, x1, y1 on the page, mm
+
+
 class ProcessResult(BaseModel):
     sheet: tuple[float, float]
+    image: ImageView | None
     bounds: tuple[float, float, float, float] | None  # x min, y min, x max, y max, machine mm
     before: Stats
     after: Stats
@@ -108,16 +112,36 @@ def _safe_name(name: str) -> str:
 def create_app(store: ProfileStore | None = None) -> FastAPI:
     app = FastAPI(title="OG-coder")
     profiles = store or ProfileStore()
-    sessions: dict[str, Session] = {}
+    sessions: dict[str, Document] = {}
 
-    def session(doc_id: str) -> Session:
+    def session(doc_id: str) -> Document:
         if doc_id not in sessions:
             raise HTTPException(404, "Document inconnu : réimportez le fichier.")
         return sessions[doc_id]
 
+    def source(req: ProcessRequest, profile: MachineProfile) -> Source:
+        try:
+            return session(req.doc_id).source(
+                req.image, req.generator, (profile.width, profile.height)
+            )
+        except KeyError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    def clean(req: ProcessRequest, profile: MachineProfile) -> tuple[Source, CleanupResult]:
+        src = source(req, profile)
+        sheet = (profile.width, profile.height)
+        return src, run_cleanup(src.drawing, req.cleanup, sheet, src.frame)
+
     @app.get("/api/generators")
-    def generators() -> list[dict[str, object]]:
-        return []  # image generators arrive with lot 2 (GEN-1)
+    def generators() -> list[GeneratorSpec]:
+        return [g.spec for g in GENERATORS.values()]
+
+    @app.get("/api/image/{doc_id}/{key}.png", include_in_schema=False)
+    def image(doc_id: str, key: str) -> Response:
+        png = session(doc_id).png(key)
+        if png is None:
+            raise HTTPException(404, "Image expirée : relancez le calcul.")
+        return Response(png, media_type="image/png", headers={"Cache-Control": "max-age=3600"})
 
     @app.get("/api/profiles")
     def list_profiles() -> list[MachineProfile]:
@@ -134,14 +158,17 @@ def create_app(store: ProfileStore | None = None) -> FastAPI:
     @app.post("/api/import")
     async def import_file(file: UploadFile, profile_id: str | None = None) -> ImportResult:
         name = file.filename or "dessin"
-        text = (await file.read()).decode("utf-8", errors="replace")
+        data = await file.read()
         suffix = Path(name).suffix.lower()
         try:
             if suffix == ".svg":
-                kind, drawing = "svg", import_svg(text)
+                doc = Document(name, "svg", drawing=import_svg(data.decode("utf-8", "replace")))
             elif suffix in (".gcode", ".nc", ".ngc", ".gc", ".tap", ".txt"):
-                kind = "gcode"
-                drawing = import_gcode(text, sheet_height=profiles.get(profile_id).height)
+                height = profiles.get(profile_id).height
+                drawing = import_gcode(data.decode("utf-8", "replace"), sheet_height=height)
+                doc = Document(name, "gcode", drawing=drawing)
+            elif suffix in IMAGE_SUFFIXES:
+                doc = Document(name, "image", image=load_image(data))
             else:
                 raise HTTPException(415, f"Format non pris en charge : {suffix or name}")
         except HTTPException:
@@ -149,26 +176,33 @@ def create_app(store: ProfileStore | None = None) -> FastAPI:
         except Exception as exc:  # parser errors become a readable message
             raise HTTPException(422, f"Lecture impossible : {exc}") from exc
         doc_id = uuid.uuid4().hex
-        sessions[doc_id] = Session(name, kind, drawing)
+        sessions[doc_id] = doc
         return ImportResult(
             doc_id=doc_id,
             name=name,
-            kind=kind,
-            layers=len(drawing.layers),
-            bounds=drawing.bounds(),
+            kind=doc.kind,
+            layers=len(doc.drawing.layers) if doc.drawing else 1,
+            bounds=doc.drawing.bounds() if doc.drawing else None,
+            size=doc.image.size if doc.image else None,
         )
 
     @app.post("/api/process")
     def process(req: ProcessRequest) -> ProcessResult:
-        s = session(req.doc_id)
         profile = profiles.get(req.profile_id)
         sheet = (profile.width, profile.height)
-        result = run_cleanup(s.drawing, req.cleanup, sheet)
+        src, result = clean(req, profile)
         # "before" is the placed input, on the same scale as "after", so lengths compare
-        placed = place(s.drawing, req.cleanup, sheet)
+        placed, _ = place(src.drawing, req.cleanup, sheet, src.frame)
         bounds = result.drawing.bounds()
+        view = None
+        if src.image_key and src.frame:
+            view = ImageView(
+                url=f"/api/image/{req.doc_id}/{src.image_key}.png",
+                rect=result.transform.frame(src.frame),
+            )
         return ProcessResult(
             sheet=sheet,
+            image=view,
             bounds=None if bounds is None else _machine_bounds(bounds, profile.height),
             before=compute_stats(placed, profile),
             after=compute_stats(result.drawing, profile),
@@ -178,15 +212,17 @@ def create_app(store: ProfileStore | None = None) -> FastAPI:
 
     @app.post("/api/lift-target")
     def lift_target(req: LiftTargetRequest) -> LiftTargetResult:
-        s = session(req.doc_id)
         profile = profiles.get(req.profile_id)
-        return suggest(s.drawing, req.cleanup, (profile.width, profile.height), req.target)
+        src = source(req, profile)
+        return suggest(
+            src.drawing, req.cleanup, (profile.width, profile.height), req.target, src.frame
+        )
 
     @app.post("/api/export/gcode", responses={422: {"model": ExportRefused}})
     def export_gcode(req: ExportRequest) -> Response:
         s = session(req.doc_id)
         profile = profiles.get(req.profile_id)
-        drawing = run_cleanup(s.drawing, req.cleanup, (profile.width, profile.height)).drawing
+        drawing = clean(req, profile)[1].drawing
         groups = [[la] for la in drawing.layers] if req.split_layers else [drawing.layers]
         files = [write_gcode(group, profile) for group in groups]
         issues = [issue for text in files for issue in validate_gcode(text, profile)]
@@ -218,10 +254,9 @@ def create_app(store: ProfileStore | None = None) -> FastAPI:
     def export_svg(req: ProcessRequest) -> Response:
         s = session(req.doc_id)
         profile = profiles.get(req.profile_id)
-        sheet = (profile.width, profile.height)
-        drawing = run_cleanup(s.drawing, req.cleanup, sheet).drawing
+        drawing = clean(req, profile)[1].drawing
         return Response(
-            write_svg(drawing, sheet),
+            write_svg(drawing, (profile.width, profile.height)),
             media_type="image/svg+xml",
             headers={"Content-Disposition": f'attachment; filename="{_safe_name(s.name)}_og.svg"'},
         )
