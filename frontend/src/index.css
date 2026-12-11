@@ -437,3 +437,18 @@ main {
 .placement.alert {
   color: var(--alert);
 }
+
+.setting {
+  margin-bottom: 6px;
+}
+
+.help {
+  margin: 0 0 6px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+.setting .help {
+  margin-top: -2px;
+}

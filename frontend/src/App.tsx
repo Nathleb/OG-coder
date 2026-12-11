@@ -36,8 +36,9 @@ function NumberField(props: {
   max?: number
   unit?: string
   hint?: string
+  help?: string
 }) {
-  return (
+  const field = (
     <label className="field" title={props.hint}>
       <span>{props.label}</span>
       <span className="input-unit">
@@ -56,15 +57,33 @@ function NumberField(props: {
       </span>
     </label>
   )
+  return props.help ? <Help text={props.help}>{field}</Help> : field
 }
 
-function Check(props: { label: string; checked: boolean; onChange: (v: boolean) => void; hint?: string }) {
+/** A setting with its description shown underneath. */
+function Help({ text, children }: { text: string; children: React.ReactNode }) {
   return (
+    <div className="setting">
+      {children}
+      <p className="help">{text}</p>
+    </div>
+  )
+}
+
+function Check(props: {
+  label: string
+  checked: boolean
+  onChange: (v: boolean) => void
+  hint?: string
+  help?: string
+}) {
+  const check = (
     <label className="check" title={props.hint}>
       <input type="checkbox" checked={props.checked} onChange={(e) => props.onChange(e.target.checked)} />
       {props.label}
     </label>
   )
+  return props.help ? <Help text={props.help}>{check}</Help> : check
 }
 
 function StatsTable({ before, after, alert }: { before: Stats; after: Stats; alert: number }) {
@@ -380,11 +399,16 @@ export default function App() {
 
         <section>
           <h2>Placement</h2>
-          <Check label="Ajuster à la feuille, centré" checked={cleanup.fit} onChange={set('fit')} />
-          {cleanup.fit && <NumberField label="Marge" unit="mm" step={1} value={cleanup.margin} onChange={set('margin')} />}
-          <NumberField label="Taille" unit="%" step={5} min={1} value={cleanup.scale} onChange={set('scale')} hint="PLA-1 : autour du centre du dessin" />
-          <NumberField label="Décalage X (→)" unit="mm" step={1} min={-1000} value={cleanup.offset_x} onChange={set('offset_x')} />
-          <NumberField label="Décalage Y (↑)" unit="mm" step={1} min={-1000} value={cleanup.offset_y} onChange={set('offset_y')} />
+          <Check
+            label="Ajuster à la feuille, centré"
+            checked={cleanup.fit}
+            onChange={set('fit')}
+            help="Agrandit ou réduit le dessin pour qu'il remplisse la feuille, marge comprise, et le centre. Les réglages ci-dessous s'appliquent ensuite."
+          />
+          {cleanup.fit && <NumberField label="Marge" unit="mm" step={1} value={cleanup.margin} onChange={set('margin')} help="Espace laissé blanc sur chaque bord de la feuille quand le dessin est ajusté." />}
+          <NumberField label="Taille" unit="%" step={5} min={1} value={cleanup.scale} onChange={set('scale')} help="Agrandit ou réduit le dessin autour de son centre. 100 % garde la taille actuelle." />
+          <NumberField label="Décalage X (→)" unit="mm" step={1} min={-1000} value={cleanup.offset_x} onChange={set('offset_x')} help="Déplace le dessin vers la droite ; une valeur négative le déplace vers la gauche." />
+          <NumberField label="Décalage Y (↑)" unit="mm" step={1} min={-1000} value={cleanup.offset_y} onChange={set('offset_y')} help="Déplace le dessin vers le haut de la machine ; une valeur négative le déplace vers le bas." />
           {result?.bounds && profile && (
             <Placement bounds={result.bounds} width={profile.width} height={profile.height} onShift={shiftBy} />
           )}
@@ -399,7 +423,7 @@ export default function App() {
             step={0.05}
             value={cleanup.group_tolerance}
             onChange={set('group_tolerance')}
-            hint="NET-7 : relie en un seul trait les tracés dont les extrémités sont plus proches que cette distance"
+            help="Relie deux tracés dont les extrémités sont plus proches que cette distance : le stylo trace un petit pont au lieu de se lever. Réduit les levées sans rien supprimer, mais ajoute du trait. 0 : désactivé."
           />
           <NumberField
             label="Longueur minimale"
@@ -407,25 +431,25 @@ export default function App() {
             step={0.1}
             value={cleanup.min_length}
             onChange={set('min_length')}
-            hint="NET-2 : supprime les tracés plus courts"
+            help="Supprime les tracés plus courts que cette longueur (poussières, points isolés). Passe après le regroupement : un petit tracé relié à un voisin est gardé. L'histogramme montre combien de tracés tombent sous ce seuil. 0 : désactivé."
           />
-          <NumberField label="Lissage" unit="passes" step={1} max={5} value={cleanup.smooth} onChange={set('smooth')} hint="NET-3 : arrondit les angles. Une simplification d'au moins 0,02 mm suit, pour ne pas multiplier les points." />
-          <NumberField label="Simplification" unit="mm" step={0.01} value={cleanup.simplify} onChange={set('simplify')} hint="NET-3 : tolérance de simplification" />
+          <NumberField label="Lissage" unit="passes" step={1} max={5} value={cleanup.smooth} onChange={set('smooth')} help="Arrondit les angles et les escaliers de pixels. Chaque passe arrondit un peu plus. Une simplification d'au moins 0,02 mm suit, pour ne pas multiplier les points. 0 : désactivé." />
+          <NumberField label="Simplification" unit="mm" step={0.01} value={cleanup.simplify} onChange={set('simplify')} help="Retire les points qui s'écartent du tracé de moins de cette distance. Allège le fichier et la machine ; invisible à l'œil jusqu'à 0,05 mm environ. 0 : désactivé." />
           <NumberField
             label="Superpositions"
             unit="mm"
             step={0.05}
             value={cleanup.overlap_tolerance}
             onChange={set('overlap_tolerance')}
-            hint="NET-4 : retire les parties de tracé qui repassent à moins de cette distance d'un tracé déjà dessiné. 0 désactive."
+            help="Efface les parties d'un tracé qui repassent à moins de cette distance d'un tracé déjà dessiné, pour ne pas charger l'encre deux fois. Peut couper des tracés en morceaux, donc ajouter des levées. Lent sur les gros fichiers. 0 : désactivé."
           />
         </section>
 
         <section>
           <h2>Optimisation</h2>
-          <NumberField label="Fusion (linemerge)" unit="mm" step={0.01} value={cleanup.merge_tolerance} onChange={set('merge_tolerance')} hint="OPT-1" />
-          <Check label="Ordonner les tracés (linesort)" checked={cleanup.sort} onChange={set('sort')} hint="OPT-2" />
-          <Check label="Départ des boucles au plus près (reloop)" checked={cleanup.reloop} onChange={set('reloop')} hint="OPT-3" />
+          <NumberField label="Fusion (linemerge)" unit="mm" step={0.01} value={cleanup.merge_tolerance} onChange={set('merge_tolerance')} help="Relie les tracés qui se touchent presque, comme le regroupement mais avec une distance minuscule qui ne change pas le dessin. 0 : désactivé." />
+          <Check label="Ordonner les tracés (linesort)" checked={cleanup.sort} onChange={set('sort')} help="Après chaque tracé, passe au tracé le plus proche, en le parcourant à l'envers si son autre bout est plus près. Réduit les trajets à vide, pas les levées." />
+          <Check label="Départ des boucles au plus près (reloop)" checked={cleanup.reloop} onChange={set('reloop')} help="Pour un contour fermé, commence au point le plus proche du stylo plutôt qu'à son point de départ d'origine." />
         </section>
 
         <section>
@@ -436,6 +460,11 @@ export default function App() {
               {liftBusy ? 'Calcul…' : 'Proposer'}
             </button>
           </div>
+          <p className="help">
+            Nombre de levées de stylo visé. Pour chaque regroupement, l'app calcule la longueur minimale qui l'atteint, avec
+            le trait supprimé (« Perdu ») et le trait ajouté par les ponts (« Ponts »). La ligne en surbrillance change le
+            moins le dessin ; « appliquer » reprend ses deux valeurs.
+          </p>
           {lift && (
             <div className="lift">
               <p className="small">
@@ -490,7 +519,16 @@ export default function App() {
 
         <section>
           <h2>Export</h2>
-          <Check label="Un fichier par calque" checked={split} onChange={setSplit} />
+          <Check
+            label="Un fichier par calque"
+            checked={split}
+            onChange={setSplit}
+            help="Un G-code par calque, réunis dans un zip, pour changer de stylo entre deux fichiers."
+          />
+          <p className="help">
+            Le G-code passe par le validateur : s'il sort de la feuille ou s'écarte du profil machine, l'export est refusé et
+            rien n'est écrit. Le SVG garde un groupe par calque, relisible par vpype et Inkscape.
+          </p>
           <div className="row">
             <button className="primary" disabled={!doc} onClick={() => doExport('gcode')}>
               G-code
@@ -537,10 +575,10 @@ export default function App() {
                 />
               ))}
               <span className="sep" />
-              <Check label="Trajets à vide" checked={preview.showTravel} onChange={(v) => setPreview((p) => ({ ...p, showTravel: v }))} />
-              <Check label={`Tracés < ${SMALL_LINE_MM} mm`} checked={preview.showSmall} onChange={(v) => setPreview((p) => ({ ...p, showSmall: v }))} />
-              <Check label="Supprimés" checked={preview.showRemoved} onChange={(v) => setPreview((p) => ({ ...p, showRemoved: v }))} />
-              <NumberField label="Trait" unit="mm" step={0.05} value={preview.penWidth} onChange={(v) => setPreview((p) => ({ ...p, penWidth: v }))} />
+              <Check label="Trajets à vide" hint="Déplacements stylo levé, en pointillés bleus, dans l'ordre de tracé" checked={preview.showTravel} onChange={(v) => setPreview((p) => ({ ...p, showTravel: v }))} />
+              <Check label={`Tracés < ${SMALL_LINE_MM} mm`} hint="Petits tracés surlignés en rouge : ce sont eux qui multiplient les levées" checked={preview.showSmall} onChange={(v) => setPreview((p) => ({ ...p, showSmall: v }))} />
+              <Check label="Supprimés" hint="Tracés et morceaux retirés par la longueur minimale et les superpositions, en orange" checked={preview.showRemoved} onChange={(v) => setPreview((p) => ({ ...p, showRemoved: v }))} />
+              <NumberField label="Trait" unit="mm" step={0.05} hint="Largeur du trait dans l'aperçu : mettez celle de votre stylo pour juger la densité" value={preview.penWidth} onChange={(v) => setPreview((p) => ({ ...p, penWidth: v }))} />
               {busy && <span className="muted">calcul…</span>}
             </div>
             <Preview result={result} options={preview} onMove={shiftBy} />
