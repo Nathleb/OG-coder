@@ -23,7 +23,6 @@ from .model import Drawing, Layer
 from .profiles import MachineProfile, ProfileStore
 from .stats import Stats, compute_stats
 from .svg_export import write_svg
-from .tools import ToolStatus, all_tools
 
 FRONTEND_DIST = Path(__file__).resolve().parents[3] / "frontend" / "dist"
 MAX_ISSUES = 50
@@ -107,10 +106,6 @@ def create_app(store: ProfileStore | None = None) -> FastAPI:
         if doc_id not in sessions:
             raise HTTPException(404, "Document inconnu : réimportez le fichier.")
         return sessions[doc_id]
-
-    @app.get("/api/tools")
-    def tools() -> list[ToolStatus]:
-        return all_tools()
 
     @app.get("/api/generators")
     def generators() -> list[dict[str, object]]:

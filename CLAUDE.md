@@ -40,12 +40,11 @@ CI (`.github/workflows/ci.yml`) runs the same checks.
   - `model.py`: `Drawing` of `Layer`s; lines are complex numpy arrays in mm, page space (origin top-left, Y down).
   - `importers.py`: SVG via vpype (top-level groups become layers), G-code parser (Y flipped with the profile height).
   - `cleanup.py`: the pipeline fit -> group -> smooth/simplify -> overlaps -> min length -> merge -> sort/reloop. `merge_lines` and `sort_lines` reimplement vpype's linemerge and linesort with one KD-tree, about 100 times faster on large files.
-  - `stats.py`, `lift_target.py`, `gcode.py` (writer and validator, shared with the tests), `svg_export.py`, `profiles.py` (JSON in `~/.config/og-coder/`, or `OG_CODER_CONFIG_DIR`), `tools.py` (magick, autotrace, vpype detection).
+  - `stats.py`, `lift_target.py`, `gcode.py` (writer and validator, shared with the tests), `svg_export.py`, `profiles.py` (JSON in `~/.config/og-coder/`, or `OG_CODER_CONFIG_DIR`).
   - `api.py`: imported documents live in memory; every request recomputes from the import.
 - `frontend/`: Vite, React, TypeScript. `Preview.tsx` draws on a canvas in mm with zoom and pan; `Histogram.tsx`; `api.ts` mirrors the backend models.
 - G-code export always goes through `validate_gcode`; on any issue the API answers 422 and nothing is written (EXP-5).
 
 ## Environment
 
-- WSL Ubuntu 24.04. ImageMagick 7 (`magick`) is installed. autotrace has no Ubuntu 24.04 package and its GitHub releases are Windows-only: it has to be built from source with sudo, by the user.
-- vpype is a Python dependency of the backend, not a system tool.
+- WSL Ubuntu 24.04. The app calls no external tool (ARC-6): magick and autotrace are replaced by integrated steps in lot 2. vpype is a Python dependency of the backend.

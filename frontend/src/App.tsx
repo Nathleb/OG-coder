@@ -10,7 +10,6 @@ import {
   type MachineProfile,
   type ProcessResult,
   type Stats,
-  type ToolStatus,
 } from './api'
 import { Histogram } from './Histogram'
 import { LAYER_COLORS, SMALL_LINE_MM } from './geometry'
@@ -112,7 +111,6 @@ function StatsTable({ before, after, alert }: { before: Stats; after: Stats; ale
 }
 
 export default function App() {
-  const [tools, setTools] = useState<ToolStatus[]>([])
   const [profiles, setProfiles] = useState<MachineProfile[]>([])
   const [profileId, setProfileId] = useState<string>('')
   const [editProfile, setEditProfile] = useState<MachineProfile | null>(null)
@@ -142,7 +140,6 @@ export default function App() {
     setCleanup((c) => ({ ...c, [key]: v }))
 
   useEffect(() => {
-    api.tools().then(setTools).catch(() => setTools([]))
     api
       .profiles()
       .then((p) => {
@@ -246,8 +243,6 @@ export default function App() {
     setProfileId(list[0]?.id ?? '')
   }
 
-  const missingTools = tools.filter((t) => !t.command)
-
   return (
     <div
       className={`app${dragging ? ' dragging' : ''}`}
@@ -268,11 +263,6 @@ export default function App() {
       <aside className="sidebar">
         <header>
           <h1>OG-coder</h1>
-          {missingTools.length > 0 && (
-            <p className="muted small" title="Outils de la chaîne absents de WSL">
-              Absents : {missingTools.map((t) => t.name).join(', ')}
-            </p>
-          )}
         </header>
 
         <section>

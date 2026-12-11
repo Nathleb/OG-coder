@@ -38,12 +38,6 @@ export interface MachineProfile {
   travel_speed: number
 }
 
-export interface ToolStatus {
-  name: string
-  command: string | null
-  version: string | null
-}
-
 export interface ImportResult {
   doc_id: string
   name: string
@@ -135,7 +129,6 @@ function post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> 
 }
 
 export const api = {
-  tools: () => call<ToolStatus[]>('/api/tools'),
   profiles: () => call<MachineProfile[]>('/api/profiles'),
   saveProfile: (p: MachineProfile) =>
     call<MachineProfile[]>('/api/profiles', {
