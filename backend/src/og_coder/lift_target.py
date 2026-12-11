@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import math
+
 from pydantic import BaseModel
 
 from .cleanup import CleanupParams, fit_to_sheet, merge_lines
 from .model import Drawing, line_length
 
-MIN_LENGTHS = [0.0, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 7.5, 10.0]
 GROUP_TOLERANCES = [0.0, 0.1, 0.2, 0.3, 0.5, 0.75, 1.0, 1.5, 2.0]
 
 
@@ -16,48 +17,48 @@ class LiftCandidate(BaseModel):
     group_tolerance: float
     lifts: int
     lost_length: float  # mm of line removed by the minimum length
+    added_length: float  # mm of bridges drawn by the grouping between joined ends
 
 
 class LiftTargetResult(BaseModel):
     target: int
-    best: LiftCandidate | None  # None: no candidate reaches the target
-    candidates: list[LiftCandidate]  # Pareto front: fewer lifts cost more lost length
+    best: LiftCandidate
+    candidates: list[LiftCandidate]  # one per group tolerance, each reaching the target
 
 
 def suggest(
     drawing: Drawing, params: CleanupParams, sheet: tuple[float, float], target: int
 ) -> LiftTargetResult:
-    """Estimate lifts for each (min length, group tolerance) pair.
+    """For each group tolerance, the smallest minimum length that reaches the target.
 
-    The estimate runs group and minimum length only; the other steps barely
-    change the count. The chosen pair is then meant to be applied and checked
-    with the full pipeline.
+    The best pair changes the least line: length removed by the minimum length
+    plus length of the bridges the grouping draws. The estimate runs grouping
+    and minimum length only; the other steps barely change the count, and the
+    statistics give the exact count once the pair is applied.
     """
     if params.fit:
         drawing = fit_to_sheet(drawing, *sheet, params.margin)
+    original = sum(line_length(ln) for ln in drawing.all_lines())
     candidates: list[LiftCandidate] = []
     for tol in GROUP_TOLERANCES:
-        tol_eff = max(tol, params.merge_tolerance)
         lengths = sorted(
             line_length(ln)
             for layer in drawing.layers
-            for ln in merge_lines(layer.lines, tol_eff)
+            for ln in merge_lines(layer.lines, max(tol, params.merge_tolerance))
             if len(ln) >= 2
         )
-        for min_len in MIN_LENGTHS:
-            short = [v for v in lengths if v < min_len]
-            candidates.append(
-                LiftCandidate(
-                    min_length=min_len,
-                    group_tolerance=tol,
-                    lifts=len(lengths) - len(short),
-                    lost_length=round(sum(short), 2),
-                )
+        removed = max(len(lengths) - target, 0)
+        # keep lines >= min_length: round up just above the longest removed line
+        min_length = math.floor(lengths[removed - 1] * 100 + 1) / 100 if removed else 0.0
+        short = [v for v in lengths if v < min_length]
+        candidates.append(
+            LiftCandidate(
+                min_length=min_length,
+                group_tolerance=tol,
+                lifts=len(lengths) - len(short),
+                lost_length=round(sum(short), 2),
+                added_length=round(max(sum(lengths) - original, 0.0), 2),
             )
-    reaching = [c for c in candidates if c.lifts <= target]
-    best = min(reaching, key=lambda c: (c.lost_length, c.group_tolerance), default=None)
-    front: list[LiftCandidate] = []
-    for c in sorted(candidates, key=lambda c: (c.lost_length, c.lifts, c.group_tolerance)):
-        if not front or c.lifts < front[-1].lifts:
-            front.append(c)
-    return LiftTargetResult(target=target, best=best, candidates=front)
+        )
+    best = min(candidates, key=lambda c: (c.lost_length + c.added_length, c.group_tolerance))
+    return LiftTargetResult(target=target, best=best, candidates=candidates)

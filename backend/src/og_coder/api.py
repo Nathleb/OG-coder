@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .cleanup import CleanupParams, run_cleanup
+from .cleanup import CleanupParams, fit_to_sheet, run_cleanup
 from .gcode import GcodeIssue, validate_gcode, write_gcode
 from .importers import import_gcode, import_svg
 from .lift_target import LiftTargetResult, suggest
@@ -161,9 +161,11 @@ def create_app(store: ProfileStore | None = None) -> FastAPI:
         profile = profiles.get(req.profile_id)
         sheet = (profile.width, profile.height)
         result = run_cleanup(s.drawing, req.cleanup, sheet)
+        # "before" is the input on the same scale as "after", so lengths compare
+        placed = fit_to_sheet(s.drawing, *sheet, req.cleanup.margin) if req.cleanup.fit else None
         return ProcessResult(
             sheet=sheet,
-            before=compute_stats(s.drawing, profile),
+            before=compute_stats(placed or s.drawing, profile),
             after=compute_stats(result.drawing, profile),
             layers=_geometry(result.drawing.layers),
             removed=_geometry(result.removed.layers),
@@ -224,6 +226,9 @@ def create_app(store: ProfileStore | None = None) -> FastAPI:
 
         @app.get("/{path:path}", include_in_schema=False)
         def frontend(path: str) -> FileResponse:
+            file = (FRONTEND_DIST / path).resolve()
+            if path and file.is_file() and file.is_relative_to(FRONTEND_DIST):
+                return FileResponse(file)
             return FileResponse(FRONTEND_DIST / "index.html")
 
     return app
