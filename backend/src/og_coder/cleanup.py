@@ -15,6 +15,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 
 import numpy as np
+import shapely
 from pydantic import BaseModel, Field
 from scipy.spatial import cKDTree
 from shapely import LineString, MultiLineString
@@ -194,14 +195,19 @@ def remove_overlaps(lines: list[Line], tolerance: float) -> tuple[list[Line], li
     kept: list[Line] = []
     removed: list[Line] = []
 
-    def cells(bounds: tuple[float, float, float, float]) -> list[tuple[int, int]]:
-        x0, y0, x1, y1 = (int(np.floor(v / cell)) for v in bounds)
-        return [(i, j) for i in range(x0, x1 + 1) for j in range(y0, y1 + 1)]
+    def cells(geom: BaseGeometry) -> list[tuple[int, int]]:
+        x0, y0, x1, y1 = geom.bounds
+        i0, j0 = int((x0 - tolerance) // cell), int((y0 - tolerance) // cell)
+        i1, j1 = int((x1 + tolerance) // cell), int((y1 + tolerance) // cell)
+        return [(i, j) for i in range(i0, i1 + 1) for j in range(j0, j1 + 1)]
 
     for ln in lines:
         geom = LineString(np.column_stack([ln.real, ln.imag]))
-        near = {i for c in cells(geom.buffer(tolerance).bounds) for i in grid.get(c, [])}
-        hits = [buffers[i] for i in near if buffers[i].intersects(geom)]
+        near = list({i for c in cells(geom) for i in grid.get(c, ())})
+        hits: list[BaseGeometry] = []
+        if near:
+            candidates = np.array([buffers[i] for i in near], dtype=object)
+            hits = list(candidates[shapely.intersects(candidates, geom)])
         if hits:
             cover = unary_union(hits)
             rest = _parts(geom.difference(cover))
@@ -212,10 +218,9 @@ def remove_overlaps(lines: list[Line], tolerance: float) -> tuple[list[Line], li
             if part.length <= tolerance:
                 removed.append(_to_line(part))
                 continue
-            kept.append(_to_line(part))
-            buf = part.buffer(tolerance)
-            buffers.append(buf)
-            for c in cells(buf.bounds):
+            kept.append(ln if part is geom else _to_line(part))
+            buffers.append(part.buffer(tolerance, quad_segs=2))
+            for c in cells(part):
                 grid[c].append(len(buffers) - 1)
     return kept, removed
 
