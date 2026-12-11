@@ -145,6 +145,28 @@ export interface ProcessResult {
   step: string // the step shown
 }
 
+export interface ProjectInfo {
+  slug: string
+  name: string
+  input: string
+  updated: string // ISO date
+  thumbnail: boolean
+}
+
+export interface OpenedProject {
+  document: ImportResult
+  settings: Settings
+  name: string
+}
+
+export interface Preset {
+  name: string
+  builtin: boolean
+  cleanup: CleanupParams
+  image: ImageParams
+  generator: GeneratorChoice
+}
+
 export interface Progress {
   stage: string
   fraction: number | null
@@ -214,6 +236,21 @@ function post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> 
 export const api = {
   profiles: () => call<MachineProfile[]>('/api/profiles'),
   generators: () => call<GeneratorSpec[]>('/api/generators'),
+  projects: () => call<ProjectInfo[]>('/api/projects'),
+  saveProject: (docId: string, name: string, settings: Settings, thumbnail: string | null) =>
+    post<ProjectInfo>('/api/projects', { doc_id: docId, name, settings, thumbnail }),
+  openProject: (slug: string) =>
+    call<OpenedProject>(`/api/projects/${encodeURIComponent(slug)}/open`, { method: 'POST' }),
+  thumbnailUrl: (p: ProjectInfo) => `/api/projects/${encodeURIComponent(p.slug)}/apercu.png?v=${encodeURIComponent(p.updated)}`,
+  presets: () => call<Preset[]>('/api/presets'),
+  savePreset: (preset: Preset) =>
+    call<Preset[]>('/api/presets', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(preset),
+    }),
+  deletePreset: (name: string) =>
+    call<Preset[]>(`/api/presets/${encodeURIComponent(name)}`, { method: 'DELETE' }),
   progress: (docId: string) => call<Progress | null>(`/api/progress/${docId}`),
   cancel: (docId: string) => call<boolean>(`/api/cancel/${docId}`, { method: 'POST' }),
   saveProfile: (p: MachineProfile) =>

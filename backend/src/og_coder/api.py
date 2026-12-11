@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import re
 import uuid
@@ -14,16 +15,17 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .cleanup import CleanupParams, CleanupResult, Step, place, run_cleanup
-from .documents import Document, GeneratorChoice, Source
+from .cleanup import CleanupResult, Step, place, run_cleanup
+from .documents import Document, Source
 from .gcode import GcodeIssue, validate_gcode, write_gcode
 from .generators import GENERATORS, GeneratorSpec
-from .image import IMAGE_SUFFIXES, ImageParams, load_image
+from .image import IMAGE_SUFFIXES, load_image
 from .importers import import_gcode, import_svg
 from .lift_target import LiftTargetResult, suggest
 from .model import Layer, Line, line_length
 from .profiles import MachineProfile, ProfileStore
 from .progress import Cancelled, Jobs, Progress, Tick, no_tick
+from .projects import Preset, PresetStore, ProjectInfo, ProjectStore, Settings
 from .stats import SMALL_LINE_MM, Stats, compute_stats
 from .svg_export import write_svg
 
@@ -40,12 +42,8 @@ class ImportResult(BaseModel):
     size: tuple[int, int] | None = None  # image width and height, px
 
 
-class ProcessRequest(BaseModel):
+class ProcessRequest(Settings):
     doc_id: str
-    profile_id: str | None = None
-    cleanup: CleanupParams = Field(default_factory=CleanupParams)
-    image: ImageParams = Field(default_factory=ImageParams)
-    generator: GeneratorChoice = Field(default_factory=GeneratorChoice)
     step: str | None = None  # APE-7: show this step instead of the result
 
 
@@ -89,6 +87,19 @@ class LiftTargetRequest(ProcessRequest):
 
 class ExportRequest(ProcessRequest):
     split_layers: bool = False
+
+
+class SaveProjectRequest(BaseModel):
+    doc_id: str
+    name: str = Field(min_length=1)
+    settings: Settings
+    thumbnail: str | None = None  # data URL of the preview, PNG
+
+
+class OpenedProject(BaseModel):
+    document: ImportResult
+    settings: Settings
+    name: str
 
 
 class ExportRefused(BaseModel):
@@ -141,9 +152,42 @@ def _safe_name(name: str) -> str:
     return re.sub(r"[^\w.-]+", "_", stem)
 
 
-def create_app(store: ProfileStore | None = None) -> FastAPI:
+def make_document(name: str, data: bytes, sheet_height: float) -> Document:
+    """Read an imported file; raises HTTPException with a readable message."""
+    suffix = Path(name).suffix.lower()
+    try:
+        if suffix == ".svg":
+            return Document(name, "svg", data, drawing=import_svg(data.decode("utf-8", "replace")))
+        if suffix in (".gcode", ".nc", ".ngc", ".gc", ".tap", ".txt"):
+            drawing = import_gcode(data.decode("utf-8", "replace"), sheet_height=sheet_height)
+            return Document(name, "gcode", data, drawing=drawing)
+        if suffix in IMAGE_SUFFIXES:
+            return Document(name, "image", data, image=load_image(data))
+    except Exception as exc:  # parser errors become a readable message
+        raise HTTPException(422, f"Lecture impossible : {exc}") from exc
+    raise HTTPException(415, f"Format non pris en charge : {suffix or name}")
+
+
+def _import_result(doc_id: str, doc: Document) -> ImportResult:
+    return ImportResult(
+        doc_id=doc_id,
+        name=doc.name,
+        kind=doc.kind,
+        layers=len(doc.drawing.layers) if doc.drawing else 1,
+        bounds=doc.drawing.bounds() if doc.drawing else None,
+        size=doc.image.size if doc.image else None,
+    )
+
+
+def create_app(
+    store: ProfileStore | None = None,
+    project_store: ProjectStore | None = None,
+    preset_store: PresetStore | None = None,
+) -> FastAPI:
     app = FastAPI(title="OG-coder")
     profiles = store or ProfileStore()
+    projects = project_store or ProjectStore()
+    presets = preset_store or PresetStore()
     sessions: dict[str, Document] = {}
     jobs = Jobs()
 
@@ -202,33 +246,61 @@ def create_app(store: ProfileStore | None = None) -> FastAPI:
     @app.post("/api/import")
     async def import_file(file: UploadFile, profile_id: str | None = None) -> ImportResult:
         name = file.filename or "dessin"
-        data = await file.read()
-        suffix = Path(name).suffix.lower()
-        try:
-            if suffix == ".svg":
-                doc = Document(name, "svg", drawing=import_svg(data.decode("utf-8", "replace")))
-            elif suffix in (".gcode", ".nc", ".ngc", ".gc", ".tap", ".txt"):
-                height = profiles.get(profile_id).height
-                drawing = import_gcode(data.decode("utf-8", "replace"), sheet_height=height)
-                doc = Document(name, "gcode", drawing=drawing)
-            elif suffix in IMAGE_SUFFIXES:
-                doc = Document(name, "image", image=load_image(data))
-            else:
-                raise HTTPException(415, f"Format non pris en charge : {suffix or name}")
-        except HTTPException:
-            raise
-        except Exception as exc:  # parser errors become a readable message
-            raise HTTPException(422, f"Lecture impossible : {exc}") from exc
+        doc = make_document(name, await file.read(), profiles.get(profile_id).height)
         doc_id = uuid.uuid4().hex
         sessions[doc_id] = doc
-        return ImportResult(
-            doc_id=doc_id,
-            name=name,
-            kind=doc.kind,
-            layers=len(doc.drawing.layers) if doc.drawing else 1,
-            bounds=doc.drawing.bounds() if doc.drawing else None,
-            size=doc.image.size if doc.image else None,
+        return _import_result(doc_id, doc)
+
+    @app.get("/api/projects")
+    def list_projects() -> list[ProjectInfo]:
+        return projects.all()
+
+    @app.post("/api/projects")
+    def save_project(req: SaveProjectRequest) -> ProjectInfo:
+        doc = session(req.doc_id)
+        thumbnail = None
+        if req.thumbnail and req.thumbnail.startswith("data:image/png;base64,"):
+            thumbnail = base64.b64decode(req.thumbnail.split(",", 1)[1])
+        return projects.save(req.name, doc.name, doc.data, req.settings, thumbnail)
+
+    @app.get("/api/projects/{slug}/apercu.png", include_in_schema=False)
+    def project_thumbnail(slug: str) -> Response:
+        try:
+            png = projects.thumbnail(slug)
+        except KeyError as exc:
+            raise HTTPException(404, "Projet introuvable.") from exc
+        if png is None:
+            raise HTTPException(404, "Pas d'aperçu.")
+        return Response(png, media_type="image/png", headers={"Cache-Control": "no-cache"})
+
+    @app.post("/api/projects/{slug}/open")
+    def open_project(slug: str) -> OpenedProject:
+        try:
+            project, data = projects.load(slug)
+        except (KeyError, OSError, ValueError) as exc:
+            raise HTTPException(404, f"Projet illisible : {exc}") from exc
+        height = profiles.get(project.settings.profile_id).height
+        doc = make_document(project.input, data, height)
+        doc_id = uuid.uuid4().hex
+        sessions[doc_id] = doc
+        return OpenedProject(
+            document=_import_result(doc_id, doc), settings=project.settings, name=project.name
         )
+
+    @app.get("/api/presets")
+    def list_presets() -> list[Preset]:
+        return presets.all()
+
+    @app.put("/api/presets")
+    def save_preset(preset: Preset) -> list[Preset]:
+        try:
+            return presets.save(preset)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.delete("/api/presets/{name}")
+    def delete_preset(name: str) -> list[Preset]:
+        return presets.delete(name)
 
     @app.post("/api/process")
     def process(req: ProcessRequest) -> ProcessResult:

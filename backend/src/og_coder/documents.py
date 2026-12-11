@@ -59,6 +59,7 @@ class _Lru(OrderedDict[str, object]):
 class Document:
     name: str
     kind: Literal["svg", "gcode", "image"]
+    data: bytes  # the imported file, copied into a project when saved
     drawing: Drawing | None = None  # vector documents
     image: Image.Image | None = None  # image documents, grey levels
     _gray: _Lru = field(default_factory=_Lru)

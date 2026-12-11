@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   api,
   DEFAULT_CLEANUP,
@@ -10,6 +10,8 @@ import {
   type ImageParams,
   type ParamSpec,
   type ParamValue,
+  type Preset,
+  type ProjectInfo,
   type Progress,
   type Settings,
   type StepSummary,
@@ -23,6 +25,9 @@ import {
 import { Histogram } from './Histogram'
 import { LAYER_COLORS, SMALL_LINE_MM } from './geometry'
 import { Preview, type PreviewOptions } from './Preview'
+import { PresetPanel, ProjectPanel, RecentProjects } from './projects'
+import { captureThumbnail } from './thumbnail'
+import { useHistory } from './useHistory'
 
 const ACCEPT = '.svg,.gcode,.nc,.ngc,.gc,.tap,.txt,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff'
 
@@ -277,6 +282,19 @@ export default function App() {
     imageOnly: false,
   })
   const [viewStep, setViewStep] = useState<string | null>(null) // null: the result
+  const [projects, setProjects] = useState<ProjectInfo[]>([])
+  const [projectName, setProjectName] = useState('')
+  const [projectMsg, setProjectMsg] = useState<string | null>(null)
+  const [presets, setPresets] = useState<Preset[]>([])
+
+  const snapshot = useMemo(() => ({ cleanup, image, generator }), [cleanup, image, generator])
+  const restore = useCallback((snap: typeof snapshot) => {
+    setCleanup(snap.cleanup)
+    setImage(snap.image)
+    setGenerator(snap.generator)
+  }, [])
+  const history = useHistory(snapshot, restore)
+  const resetHistory = history.reset
   const [target, setTarget] = useState(500)
   const [lift, setLift] = useState<LiftTargetResult | null>(null)
   const [liftBusy, setLiftBusy] = useState(false)
@@ -305,6 +323,8 @@ export default function App() {
         setProfileId(p[0]?.id ?? '')
       })
       .catch((e: Error) => setError(e.message))
+    api.projects().then(setProjects).catch(() => setProjects([]))
+    api.presets().then(setPresets).catch(() => setPresets([]))
     api
       .generators()
       .then((g) => {
@@ -385,13 +405,69 @@ export default function App() {
         setCleanup((c) => ({ ...c, fit: res.kind === 'image' || (res.kind === 'svg' && outside) }))
         setPreview((p) => ({ ...p, visible: {} }))
         setViewStep(null)
+        setProjectName(res.name.replace(/\.[^.]+$/, ''))
+        setProjectMsg(null)
+        resetHistory()
         setDoc(res)
       } catch (e) {
         setError((e as Error).message)
       }
     },
-    [profileId, profile],
+    [profileId, profile, resetHistory],
   )
+
+  const openProject = async (slug: string) => {
+    setError(null)
+    setLift(null)
+    setExportMsg(null)
+    try {
+      const opened = await api.openProject(slug)
+      const st = opened.settings
+      if (st.profile_id && profiles.some((p) => p.id === st.profile_id)) setProfileId(st.profile_id)
+      setCleanup(st.cleanup)
+      setImage(st.image)
+      setGenerator(st.generator)
+      setPreview((p) => ({ ...p, visible: {} }))
+      setViewStep(null)
+      setProjectName(opened.name)
+      setProjectMsg(null)
+      resetHistory()
+      setResult(null)
+      setDoc(opened.document)
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+
+  const saveProject = async () => {
+    if (!doc) return
+    try {
+      const info = await api.saveProject(doc.doc_id, projectName.trim(), settings, captureThumbnail())
+      setProjectMsg(`Enregistré dans ${info.slug}.`)
+      setProjects(await api.projects())
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+
+  const applyPreset = (preset: Preset) => {
+    setCleanup(preset.cleanup)
+    setImage(preset.image)
+    setGenerator(preset.generator)
+  }
+
+  const savePreset = async (name: string) => {
+    try {
+      setPresets(await api.savePreset({ name, builtin: false, cleanup, image, generator }))
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+
+  const deletePreset = async (name: string) => {
+    if (!confirm(`Supprimer le préréglage « ${name} » ?`)) return
+    setPresets(await api.deletePreset(name))
+  }
 
   const runLiftTarget = async () => {
     if (!doc) return
@@ -457,7 +533,17 @@ export default function App() {
     >
       <aside className="sidebar">
         <header>
-          <h1>OG-coder</h1>
+          <div className="row title-row">
+            <h1>OG-coder</h1>
+            <span className="undo">
+              <button disabled={!history.canUndo} onClick={history.undo} title="Annuler le dernier réglage (Ctrl+Z)">
+                ↶
+              </button>
+              <button disabled={!history.canRedo} onClick={history.redo} title="Rétablir (Ctrl+Y)">
+                ↷
+              </button>
+            </span>
+          </div>
         </header>
 
         <section>
@@ -483,6 +569,26 @@ export default function App() {
                 : `${doc.kind === 'svg' ? 'SVG' : 'G-code'} · ${doc.layers} calque${doc.layers > 1 ? 's' : ''}`}
             </p>
           )}
+        </section>
+
+        {doc && (
+          <section>
+            <h2>Projet</h2>
+            <ProjectPanel
+              name={projectName}
+              onName={setProjectName}
+              onSave={saveProject}
+              canSave={result !== null}
+              message={projectMsg}
+              projects={projects}
+              onOpen={openProject}
+            />
+          </section>
+        )}
+
+        <section>
+          <h2>Préréglages</h2>
+          <PresetPanel presets={presets} onApply={applyPreset} onSave={savePreset} onDelete={deletePreset} />
         </section>
 
         <section>
@@ -788,6 +894,7 @@ export default function App() {
         {error && <div className="error">{error}</div>}
         {!result && (
           <div className="empty">
+            <RecentProjects projects={projects} onOpen={openProject} />
             <p>
               {busy
                 ? `Calcul en cours${progress ? ` : ${progress.stage}, ${progress.elapsed.toFixed(0)} s` : '…'}`

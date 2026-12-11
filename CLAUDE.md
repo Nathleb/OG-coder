@@ -44,6 +44,8 @@ CI (`.github/workflows/ci.yml`) runs the same checks.
   - `documents.py`: an imported document and its cached steps (grey image, generator lines), so placement and cleanup changes rerun neither. Image pixels map to mm so the image fills the sheet; placement then fits and scales the whole image frame.
   - `cleanup.py`: the pipeline placement -> group -> smooth/simplify -> overlaps -> min length -> merge -> sort/reloop, recording each step for the step view. `merge_lines` and `sort_lines` reimplement vpype's linemerge and linesort with one KD-tree, about 100 times faster on large files.
   - `stats.py`, `lift_target.py`, `gcode.py` (writer and validator, shared with the tests), `svg_export.py`, `profiles.py` (JSON in `~/.config/og-coder/`, or `OG_CODER_CONFIG_DIR`).
+  - `progress.py`: one job per document; the pipeline ticks between steps, and a newer computation or the cancel button stops the older one at its next tick.
+  - `projects.py`: projects are folders in Windows `Documents\OG-coder` (or `OG_CODER_PROJECTS_DIR`) with `project.json`, the input copy and a thumbnail; presets are shipped in code or saved in the config dir.
   - `api.py`: imported documents live in memory; every request recomputes from the import.
 - `frontend/`: Vite, React, TypeScript. `Preview.tsx` draws on a canvas in mm with zoom and pan; `Histogram.tsx`; `api.ts` mirrors the backend models.
 - G-code export always goes through `validate_gcode`; on any issue the API answers 422 and nothing is written (EXP-5).
