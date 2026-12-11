@@ -1,6 +1,6 @@
 # OG-coder : spécification
 
-**Besoin prioritaire.** Voir ce que produit chaque outil de la chaîne actuelle (magick, autotrace, vpype), puis nettoyer ou fusionner les tracés trop petits, jusqu'à obtenir un nombre raisonnable de levées de stylo en sortie. La matière (stylos, papier, séchage) passe après.
+**Besoin prioritaire.** Voir ce que produit chaque étape, de l'image aux tracés, puis nettoyer ou fusionner les tracés trop petits, jusqu'à obtenir un nombre raisonnable de levées de stylo en sortie. La matière (stylos, papier, séchage) passe après.
 
 ## Objet et périmètre
 
@@ -9,7 +9,7 @@ OG-coder transforme une image ou un SVG en G-code prêt à tracer sur le CDLC 10
 - Utilisateur : une seule personne, en local, sous Windows.
 - Entrées : images (PNG, JPG, WebP, BMP, TIFF), fichiers SVG, fichiers G-code à nettoyer, ou aucune entrée pour un dessin génératif.
 - Sorties : G-code pour Grbl 1.1f avec servo, SVG organisé par calques, image PNG de l'aperçu.
-- Priorité : voir et nettoyer ce que produit la chaîne actuelle (magick, autotrace, vpype). La matière (stylo, encre, papier) vient ensuite.
+- Priorité : voir et nettoyer les tracés produits, étape par étape. La matière (stylo, encre, papier) vient ensuite.
 - Hors périmètre : le pilotage de la machine (UGS reste l'outil d'envoi), l'édition vectorielle à la main, les comptes et le stockage en ligne.
 
 ## Machine et profil G-code
@@ -59,7 +59,7 @@ Toute entrée devient soit une image en niveaux de gris, soit directement des tr
 - **ENT-3** Import d'un G-code : les G1 tracés entre un M3 et un M5 (ou sous un Z de travail) deviennent des polylignes, les G0 sont ignorés. Le fichier peut ensuite être nettoyé, réordonné, replacé et réexporté avec le profil machine.
 - **ENT-4** Feuille vide : point de départ d'un générateur sans image.
 - **ENT-5** Recadrage rectangulaire, rotation par quart de tour, miroir horizontal et vertical.
-- **ENT-6** Chaîne externe : l'app exécute magick, autotrace et vpype avec les paramètres choisis, garde la sortie de chaque étape et affiche la commande exacte, réutilisable en ligne de commande.
+- **ENT-6** Retirée. La chaîne externe magick, autotrace, vpype est remplacée par les étapes intégrées (ENT-1, PRE-1 à PRE-6, GEN-6, GEN-10).
 
 ### Pré-traitement de l'image
 
@@ -112,7 +112,7 @@ Un générateur est un module qui déclare ses paramètres et renvoie des polyli
 | **GEN-7** | Hachures | lignes parallèles dans la zone du calque | angle, espacement, croisées | ensuite |
 | **GEN-8** | Courbes de niveau | N contours réguliers, comme une carte topographique | nombre de niveaux, plage de gris | ensuite |
 | **GEN-9** | Lignes de flux | lignes qui suivent les formes, plus serrées dans les sombres | espacement min et max, longueur, poids des contours, bruit | ensuite |
-| **GEN-10** | Ligne centrale | axe des traits d'un dessin au trait ou d'une gravure scannée | seuil, longueur minimale | ensuite |
+| **GEN-10** | Ligne centrale | axe des traits d'un dessin au trait ou d'une gravure scannée | seuil, longueur minimale | lot 2 |
 | **GEN-11** | Ondulations | lignes dont l'amplitude ou la fréquence suit le gris | pas, amplitude, fréquence | ensuite |
 | **GEN-12** | Séparation des couleurs | un calque par couleur dominante, associé au stylo le plus proche | nombre de couleurs, stylos disponibles | ensuite |
 | **GEN-13** | Point de croix | petites croix sur une grille, reliées en lignes continues | taille de maille, seuil | ensuite |
@@ -165,7 +165,7 @@ L'aperçu montre exactement les tracés qui partiront dans le G-code, dessinés 
 - **APE-4** Simulation : lecture animée du tracé dans l'ordre réel, avec un curseur de temps et les pauses de changement de stylo.
 - **APE-5** Instantané : garder un réglage pour le comparer côte à côte avec le réglage en cours.
 - **APE-6** Mise à jour en moins d'une seconde pour les contours et les hachures à 600 px.
-- **APE-7** Vue par étape : pour une chaîne d'outils, l'aperçu montre la sortie de chaque étape avec ses compteurs. Ce qu'une étape supprime ou fusionne apparaît en couleur.
+- **APE-7** Vue par étape : l'aperçu montre la sortie de chaque étape (image pré-traitée, tracés vectorisés, nettoyage, optimisation) avec ses compteurs. Ce qu'une étape supprime ou fusionne apparaît en couleur.
 
 ### Export
 
@@ -196,7 +196,7 @@ Le frontend envoie les réglages ; le backend renvoie des tracés en millimètre
 - **ARC-3** Calculs longs en tâche de fond, avec progression et annulation.
 - **ARC-4** Une commande démarre le serveur et ouvre l'interface dans le navigateur.
 - **ARC-5** Dépôt organisé en backend/, frontend/, sketches/ et docs/specs/.
-- **ARC-6** Environnement : développement et exécution sous WSL (Ubuntu). Le serveur écoute sur localhost et s'ouvre dans le navigateur Windows. magick, autotrace et vpype sont installés dans WSL, et les fichiers Windows sont lus via /mnt/c. L'appel à ImageMagick s'adapte à la version installée : magick en version 7, convert en version 6.
+- **ARC-6** Environnement : développement et exécution sous WSL (Ubuntu). Le serveur écoute sur localhost et s'ouvre dans le navigateur Windows. Les fichiers Windows sont lus via /mnt/c. vpype est une dépendance Python du backend ; l'app n'appelle aucun outil externe.
 
 ## Qualité et tests
 
@@ -210,20 +210,15 @@ Le G-code est la seule sortie qui peut abîmer la machine ou le papier, donc il 
 - **TST-6** Interface : tests des réglages générés à partir des paramètres, et un parcours de bout en bout (importer, régler, exporter) avec Playwright.
 - **TST-7** Intégration continue GitHub Actions : tests backend, tests frontend, lint et typage.
 
-## Chaîne actuelle (référence)
+## Ancienne chaîne (référence)
 
-Commandes utilisées sur la gravure 04 :
+L'app ne l'exécute plus. Ses réglages servent de point de départ aux étapes intégrées. Commandes utilisées sur la gravure 04 :
 
 ```sh
 magick 04.jpg -strip -colorspace Gray -resize 300% -threshold 55% -depth 8 -type TrueColor 04.ppm
 autotrace -centerline -output-format svg -output-file 04.svg 04.ppm
 vpype read 04.svg filter --min-length 0.5mm linemerge --tolerance 0.2mm linesort layout --fit-to-margins 15mm a4 gwrite --profile plotter 04.gcode
 ```
-
-Contraintes découvertes en cours de route, à reprendre dans ENT-6 :
-
-- autotrace refuse un PPM en 16 bits (d'où `-depth 8`) et un en-tête contenant des commentaires (d'où `-strip`) ;
-- l'option `-background-color` d'autotrace vide entièrement la sortie en mode ligne centrale.
 
 Profil vpype (`~/.vpype.toml`) :
 
@@ -243,7 +238,7 @@ Valeurs de référence sur la gravure 04 (sortie de cette chaîne) : 1 926 levé
 
 ## Feuille de route
 
-Le lot 1 rend visible et nettoyable ce que produit la chaîne actuelle, le lot 2 l'intègre à l'app, la matière et les nouvelles techniques viennent ensuite. Chaque ligne ci-dessous correspond à une issue, avec les règles qu'elle couvre.
+Le lot 1 rend visible et nettoyable ce que produit la chaîne actuelle, le lot 2 la remplace par des étapes intégrées, sans outil externe, la matière et les nouvelles techniques viennent ensuite. Chaque ligne ci-dessous correspond à une issue, avec les règles qu'elle couvre.
 
 ### Lot 1 : voir et nettoyer
 
@@ -254,12 +249,12 @@ Le lot 1 rend visible et nettoyable ce que produit la chaîne actuelle, le lot 2
 - [ ] Objectif de nombre de levées (NET-8)
 - [ ] Profil machine, validateur, export G-code et SVG (MAC-1 à MAC-3, TST-1, TST-4, EXP-1, EXP-3, EXP-5)
 
-### Lot 2 : intégrer la chaîne magick, autotrace, vpype
+### Lot 2 : de l'image aux tracés, sans outil externe
 
-- [ ] Exécution de la chaîne depuis l'app, étape par étape, avec ses paramètres et la commande affichée (ENT-6, ARC-3)
-- [ ] Vue par étape : image de magick, tracés d'autotrace, résultat de vpype, et ce que chaque étape ajoute ou retire (APE-7, ARC-2)
 - [ ] Import d'image et pré-traitement intégrés, pour se passer de magick (ENT-1, PRE-1, PRE-3, PRE-4)
-- [ ] Contours par seuil intégrés, pour se passer d'autotrace (GEN-1, GEN-2, GEN-6, NET-1, APE-6, TST-2, TST-5)
+- [ ] Contours par seuil intégrés (GEN-1, GEN-2, GEN-6, NET-1, APE-6, TST-2, TST-5)
+- [ ] Ligne centrale intégrée, pour remplacer autotrace (GEN-10, ARC-3)
+- [ ] Vue par étape : image pré-traitée, tracés vectorisés, nettoyage, optimisation, et ce que chaque étape ajoute ou retire (APE-7, ARC-2)
 
 ### Ensuite : la matière et les techniques
 
@@ -267,7 +262,7 @@ Le lot 1 rend visible et nettoyable ce que produit la chaîne actuelle, le lot 2
 - [ ] Papier et placement complet (PAP-1, PAP-2, PLA-1 à PLA-3)
 - [ ] Hachures, courbes de niveau, zones par bande de gris (GEN-3, GEN-4, GEN-7, GEN-8)
 - [ ] Projets, préréglages, annuler et rétablir (PRJ-1 à PRJ-3, PRJ-5)
-- [ ] Lignes de flux, ligne centrale, ondulations, séparation des couleurs, point de croix (GEN-5, GEN-9 à GEN-13)
+- [ ] Lignes de flux, ondulations, séparation des couleurs, point de croix (GEN-5, GEN-9, GEN-11 à GEN-13)
 - [ ] Atelier génératif (ENT-4, GNR-1 à GNR-5)
 - [ ] Simulation, échelle 1, instantanés, carnet (APE-4, APE-5, PRJ-4, EXP-4)
 - [ ] Pré-traitement avancé (ENT-5, PRE-2, PRE-5, PRE-6)
