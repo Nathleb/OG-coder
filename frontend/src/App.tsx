@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels'
 import {
   api,
   DEFAULT_CLEANUP,
@@ -18,13 +19,11 @@ import {
   type ProjectInfo,
   type Progress,
   type Settings,
-  type StepSummary,
   type ExportRefused,
   type ImportResult,
   type LiftTargetResult,
   type MachineProfile,
   type ProcessResult,
-  type Stats,
 } from './api'
 import { Check, NumberField } from './fields'
 import { Histogram } from './Histogram'
@@ -34,140 +33,14 @@ import { NotebookPanel } from './notebook'
 import { SketchGallery, SketchPanel } from './sketches'
 import { duration, LAYER_COLORS, SMALL_LINE_MM } from './geometry'
 import { Preview, type PreviewOptions } from './Preview'
-import { PresetPanel, ProjectPanel, RecentProjects } from './projects'
+import { CleanupSettings, ExportSettings, ImageSettings, LiftTarget, MachineSettings, PlacementSettings } from './panels'
+import { PresetPanel, ProjectList, ProjectPanel, RecentProjects } from './projects'
+import { StatsTable, StepsTable } from './stats'
+import { firstStep, stepsFor, viewFor, type Mode, type StepId } from './steps'
 import { captureThumbnail } from './thumbnail'
 import { useHistory } from './useHistory'
 
 const ACCEPT = '.svg,.gcode,.nc,.ngc,.gc,.tap,.txt,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff'
-
-function mm(v: number): string {
-  return v >= 1000 ? `${(v / 1000).toFixed(2)} m` : `${v.toFixed(0)} mm`
-}
-
-function StatsTable({ before, after, alert, feed }: { before: Stats; after: Stats; alert: number; feed: number }) {
-  // G1 moves the controller must take in per second while drawing: high values strain the link
-  const rate = (s: Stats['total']) => (s.draw_length > 0 ? s.segments / (s.draw_length / (feed / 60)) : 0)
-  const rows: [string, (s: Stats['total']) => string, boolean?][] = [
-    ['Tracés et levées', (s) => s.lifts.toString()],
-    [`Tracés < ${SMALL_LINE_MM} mm`, (s) => s.small.toString(), true],
-    ['Longueur tracée', (s) => mm(s.draw_length)],
-    ['Longueur à vide', (s) => mm(s.travel_length)],
-    ['Durée estimée', (s) => duration(s.duration)],
-    ['Tracés hors feuille', (s) => s.out_of_sheet.toString()],
-    ['Lignes G-code', (s) => s.gcode_lines.toLocaleString('fr-FR')],
-    ['Segments G1 par seconde', (s) => Math.round(rate(s)).toString()],
-  ]
-  const multi = after.layers.length > 1
-  return (
-    <table className="stats">
-      <thead>
-        <tr>
-          <th />
-          <th>Avant</th>
-          <th>Après</th>
-          {multi && after.layers.map((l) => <th key={l.id}>{l.name}</th>)}
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map(([label, f, isSmall]) => (
-          <tr key={label}>
-            <th>{label}</th>
-            <td>{f(before.total)}</td>
-            <td
-              className={
-                (isSmall && after.total.small > alert) ||
-                (label.startsWith('Tracés hors') && after.total.out_of_sheet > 0)
-                  ? 'alert'
-                  : ''
-              }
-            >
-              {f(after.total)}
-            </td>
-            {multi && after.layers.map((l) => <td key={l.id}>{f(l)}</td>)}
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  )
-}
-
-/** Drawing extent on the sheet (PLA-3), with a shortcut to bring it back inside. */
-function Placement(props: {
-  bounds: [number, number, number, number]
-  width: number
-  height: number
-  onShift: (dx: number, dy: number) => void
-}) {
-  const [x0, y0, x1, y1] = props.bounds
-  const { width: w, height: h } = props
-  const outside = x0 < 0 || y0 < 0 || x1 > w || y1 > h
-  const fits = x1 - x0 <= w && y1 - y0 <= h
-  // round away from zero to 0.01 mm, so the rounded shift still lands inside the sheet
-  const up = (v: number) => (Math.sign(v) * Math.ceil(Math.abs(v) * 100)) / 100
-  const into = (lo: number, hi: number, max: number) => up(lo < 0 ? -lo : hi > max ? max - hi : 0)
-  return (
-    <div className={`small placement${outside ? ' alert' : ''}`}>
-      <p>
-        X {x0.toFixed(1)} à {x1.toFixed(1)} mm · Y {y0.toFixed(1)} à {y1.toFixed(1)} mm
-        {outside && ' · hors de la feuille'}
-      </p>
-      {outside && fits && (
-        <button onClick={() => props.onShift(into(x0, x1, w), into(y0, y1, h))}>Ramener dans la feuille</button>
-      )}
-      {outside && !fits && <p>Le dessin est plus grand que la feuille : réduisez la taille ou ajustez à la feuille.</p>}
-    </div>
-  )
-}
-
-/** One row per pipeline step, with what it changed; a click shows that step (APE-7). */
-function StepsTable(props: {
-  steps: StepSummary[]
-  shown: string
-  hasImage: boolean
-  onShow: (id: string) => void
-}) {
-  return (
-    <table className="steps">
-      <caption>Étapes : cliquez pour afficher la sortie d'une étape</caption>
-      <thead>
-        <tr>
-          <th>Étape</th>
-          <th>Tracés</th>
-          <th>&lt; {SMALL_LINE_MM} mm</th>
-          <th>Longueur</th>
-          <th>Changement</th>
-        </tr>
-      </thead>
-      <tbody>
-        {props.hasImage && (
-          <tr className={props.shown === 'image' ? 'shown' : ''} onClick={() => props.onShow('image')}>
-            <th>Image pré-traitée</th>
-            <td colSpan={4} className="muted">
-              niveaux de gris après les réglages d'image
-            </td>
-          </tr>
-        )}
-        {props.steps.map((st, i) => {
-          const prev = props.steps[i - 1]
-          const delta = prev ? st.traces - prev.traces : 0
-          return (
-            <tr key={st.id} className={props.shown === st.id ? 'shown' : ''} onClick={() => props.onShow(st.id)}>
-              <th>{st.label}</th>
-              <td>{st.traces}</td>
-              <td>{st.small}</td>
-              <td>{mm(st.draw_length)}</td>
-              <td>
-                {st.removed > 0 && <span className="removed-text">−{st.removed} supprimés </span>}
-                {st.joined > 0 && <span className="joined-text">{st.joined} reliés </span>}
-                {prev && delta !== 0 && <span className="muted">({delta > 0 ? '+' : ''}{delta})</span>}
-              </td>
-            </tr>
-          )
-        })}
-      </tbody>
-    </table>
-  )
-}
 
 export default function App() {
   const [profiles, setProfiles] = useState<MachineProfile[]>([])
@@ -212,6 +85,24 @@ export default function App() {
     result: ProcessResult
   } | null>(null)
   const [compare, setCompare] = useState(true)
+  const [mode, setMode] = useState<Mode>('file')
+  const [step, setStep] = useState<StepId>('entry')
+  const [machineOpen, setMachineOpen] = useState(false)
+  // sizes of the zones, kept between sessions
+  const mainLayout = useDefaultLayout({ id: 'og-main', storage: localStorage })
+  const workLayout = useDefaultLayout({ id: 'og-work', storage: localStorage })
+  const compareLayout = useDefaultLayout({ id: 'og-compare', storage: localStorage })
+
+  // APE-7: each step shows its own output in the preview
+  const goTo = useCallback((id: StepId) => {
+    setStep(id)
+    setViewStep(viewFor(id))
+  }, [])
+  const switchMode = (next: Mode) => {
+    setMode(next)
+    const keep = doc && (doc.kind === 'sketch') === (next === 'workshop')
+    goTo(keep && doc ? firstStep(doc) : next === 'workshop' ? 'sketches' : 'entry')
+  }
 
   const snapshot = useMemo(() => ({ cleanup, image, layers, sketch }), [cleanup, image, layers, sketch])
   const restore = useCallback((snap: typeof snapshot) => {
@@ -363,7 +254,8 @@ export default function App() {
         const outside = b !== null && (b[0] < 0 || b[1] < 0 || b[2] > sheet.width || b[3] > sheet.height)
         setCleanup((c) => ({ ...c, fit: res.kind === 'image' || (res.kind === 'svg' && outside) }))
         setPreview((p) => ({ ...p, visible: {} }))
-        setViewStep(null)
+        setMode(res.kind === 'sketch' ? 'workshop' : 'file')
+        goTo(firstStep(res))
         setProjectName(res.name.replace(/\.[^.]+$/, ''))
         setProjectMsg(null)
         setSketch({ seed: 1 })
@@ -375,7 +267,7 @@ export default function App() {
         setError((e as Error).message)
       }
     },
-    [profile, resetHistory],
+    [profile, resetHistory, goTo],
   )
 
   const openSketch = (name: string) => void importFrom(() => sketches.open(name))
@@ -404,7 +296,8 @@ export default function App() {
       setSketch(st.sketch ?? { seed: 1 })
       setSketchInfo(null)
       setPreview((p) => ({ ...p, visible: {} }))
-      setViewStep(null)
+      setMode(opened.document.kind === 'sketch' ? 'workshop' : 'file')
+      goTo(firstStep(opened.document))
       setProjectName(opened.name)
       setProjectMsg(null)
       resetHistory()
@@ -522,6 +415,19 @@ export default function App() {
     setProfileId(list[0]?.id ?? '')
   }
 
+  const steps = stepsFor(mode, doc, Boolean(sketchInfo?.has_image))
+  const current = steps.find((s) => s.id === step && s.enabled) ? step : steps[0].id
+  const preview1 = (
+    <Preview
+      result={result!}
+      options={{ ...preview, imageOnly: viewStep === 'image' }}
+      onMove={shiftBy}
+      timing={timing}
+      fileName={stem}
+      title={shot && compare ? `En cours · ${result!.after.total.lifts} levées · ${duration(result!.after.total.duration)}` : undefined}
+    />
+  )
+
   return (
     <div
       className={`app${dragging ? ' dragging' : ''}`}
@@ -539,426 +445,232 @@ export default function App() {
         if (file) void importFrom(() => api.importFile(file, profileId))
       }}
     >
-      <aside className="sidebar">
-        <header>
-          <div className="row title-row">
-            <h1>OG-coder</h1>
-            <span className="undo">
-              <button disabled={!history.canUndo} onClick={history.undo} title="Annuler le dernier réglage (Ctrl+Z)">
-                ↶
-              </button>
-              <button disabled={!history.canRedo} onClick={history.redo} title="Rétablir (Ctrl+Y)">
-                ↷
-              </button>
-            </span>
-          </div>
-        </header>
+      <header className="topbar">
+        <h1>OG-coder</h1>
+        <div className="modes" role="tablist" aria-label="Mode">
+          <button className={mode === 'file' ? 'primary' : ''} onClick={() => switchMode('file')}>
+            Fichier
+          </button>
+          <button className={mode === 'workshop' ? 'primary' : ''} onClick={() => switchMode('workshop')}>
+            Atelier génératif
+          </button>
+        </div>
+        <nav className="stepper" aria-label="Étapes">
+          {steps.map((s, i) => (
+            <button
+              key={s.id}
+              className={s.id === current ? 'current' : ''}
+              disabled={!s.enabled}
+              onClick={() => goTo(s.id)}
+            >
+              <span className="step-number">{i + 1}</span> {s.label}
+            </button>
+          ))}
+        </nav>
+        <span className="doc-name muted">{doc ? doc.name : ''}</span>
+        <span className="undo">
+          <button disabled={!history.canUndo} onClick={history.undo} title="Annuler le dernier réglage (Ctrl+Z)">
+            ↶
+          </button>
+          <button disabled={!history.canRedo} onClick={history.redo} title="Rétablir (Ctrl+Y)">
+            ↷
+          </button>
+        </span>
+        <button onClick={() => setMachineOpen(true)} title="Profil machine : zone utile, servo, vitesses">
+          Machine : {profile?.name ?? '…'}
+        </button>
+      </header>
 
-        <section>
-          <h2>Entrée</h2>
-          <label className="file-button">
-            Importer une image, un SVG ou un G-code
-            <input
-              type="file"
-              accept={ACCEPT}
-              onChange={(e) => {
-                const file = e.target.files?.[0]
-                if (file) void importFrom(() => api.importFile(file, profileId))
-                e.target.value = ''
-              }}
-            />
-          </label>
-          <p className="muted small">ou glisser-déposer le fichier dans la fenêtre. Images : PNG, JPG, WebP, BMP, TIFF.</p>
-          {doc && (
-            <p className="small">
-              <strong>{doc.name}</strong> ·{' '}
-              {doc.kind === 'image' && doc.size
-                ? `image ${doc.size[0]} × ${doc.size[1]} px`
-                : doc.kind === 'sketch'
-                  ? 'sketch'
-                  : `${doc.kind === 'svg' ? 'SVG' : 'G-code'} · ${doc.layers} calque${doc.layers > 1 ? 's' : ''}`}
-            </p>
-          )}
-        </section>
-
-        {doc && (
-          <section>
-            <h2>Projet</h2>
-            <ProjectPanel
-              name={projectName}
-              onName={setProjectName}
-              onSave={saveProject}
-              canSave={result !== null}
-              message={projectMsg}
-              projects={projects}
-              onOpen={openProject}
-            />
-          </section>
-        )}
-
-        <section>
-          <h2>Préréglages</h2>
-          <PresetPanel presets={presets} onApply={applyPreset} onSave={savePreset} onDelete={deletePreset} />
-        </section>
-
-        <section>
-          <h2>Profil machine</h2>
-          <div className="row">
-            <select value={profileId} onChange={(e) => setProfileId(e.target.value)}>
-              {profiles.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-            <button onClick={() => profile && setEditProfile({ ...profile })}>Modifier</button>
-          </div>
-          {editProfile && (
-            <div className="profile-editor">
-              <label className="field">
-                <span>Identifiant</span>
-                <input
-                  value={editProfile.id}
-                  onChange={(e) => setEditProfile({ ...editProfile, id: e.target.value })}
-                />
-              </label>
-              <label className="field">
-                <span>Nom</span>
-                <input
-                  value={editProfile.name}
-                  onChange={(e) => setEditProfile({ ...editProfile, name: e.target.value })}
-                />
-              </label>
-              <NumberField label="Zone utile X" unit="mm" step={1} value={editProfile.width} onChange={(v) => setEditProfile({ ...editProfile, width: v })} />
-              <NumberField label="Zone utile Y" unit="mm" step={1} value={editProfile.height} onChange={(v) => setEditProfile({ ...editProfile, height: v })} />
-              <label className="field">
-                <span>Stylo baissé</span>
-                <input value={editProfile.pen_down} onChange={(e) => setEditProfile({ ...editProfile, pen_down: e.target.value })} />
-              </label>
-              <label className="field">
-                <span>Stylo levé</span>
-                <input value={editProfile.pen_up} onChange={(e) => setEditProfile({ ...editProfile, pen_up: e.target.value })} />
-              </label>
-              <NumberField label="Temporisation servo" unit="s" step={0.05} value={editProfile.servo_dwell} onChange={(v) => setEditProfile({ ...editProfile, servo_dwell: v })} />
-              <NumberField label="Vitesse de tracé" unit="mm/min" step={100} value={editProfile.feed} onChange={(v) => setEditProfile({ ...editProfile, feed: v })} />
-              <NumberField label="Vitesse à vide ($110)" unit="mm/min" step={100} value={editProfile.travel_speed} onChange={(v) => setEditProfile({ ...editProfile, travel_speed: v })} />
-              <p className="muted small">Un nouvel identifiant crée un nouveau profil.</p>
-              <div className="row">
-                <button className="primary" onClick={saveProfile}>
-                  Enregistrer
-                </button>
-                <button onClick={() => setEditProfile(null)}>Annuler</button>
-                <button className="danger" onClick={deleteProfile}>
-                  Supprimer
-                </button>
-              </div>
+      {machineOpen && (
+        <div className="modal-backdrop" onClick={() => setMachineOpen(false)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <div className="row modal-head">
+              <h2>Profil machine</h2>
+              <button onClick={() => setMachineOpen(false)}>Fermer</button>
             </div>
-          )}
-        </section>
+            <MachineSettings
+              profileId={profileId}
+              setProfileId={setProfileId}
+              profiles={profiles}
+              profile={profile}
+              editProfile={editProfile}
+              setEditProfile={setEditProfile}
+              saveProfile={saveProfile}
+              deleteProfile={deleteProfile}
+            />
+          </div>
+        </div>
+      )}
 
-        <section>
-          <h2>Atelier génératif</h2>
-          <SketchGallery files={sketchFiles} onOpen={openSketch} onCreate={createSketch} />
-        </section>
-
-        {doc?.kind === 'sketch' && (
-          <section>
-            <h2>Sketch</h2>
-            <SketchPanel info={sketchInfo} values={sketch} onChange={setSketch} onImage={setSketchImage} />
-          </section>
-        )}
-
-        {(doc?.kind === 'image' || (doc?.kind === 'sketch' && sketchInfo?.has_image)) && (
-          <>
-            <section>
-              <h2>Image</h2>
-              <div className="row framing">
-                <button
-                  onClick={() => setImage((c) => ({ ...c, rotate: (c.rotate + 3) % 4 }))}
-                  title="Quart de tour vers la gauche"
-                >
-                  ↺
-                </button>
-                <button
-                  onClick={() => setImage((c) => ({ ...c, rotate: (c.rotate + 1) % 4 }))}
-                  title="Quart de tour vers la droite"
-                >
-                  ↻
-                </button>
-                <Check label="Miroir ↔" checked={image.mirror_x} onChange={setImg('mirror_x')} />
-                <Check label="Miroir ↕" checked={image.mirror_y} onChange={setImg('mirror_y')} />
-              </div>
-              <div className="crop">
-                <NumberField label="Recadrer à gauche" unit="%" step={1} max={95} value={image.crop_left} onChange={setImg('crop_left')} />
-                <NumberField label="à droite" unit="%" step={1} max={95} value={image.crop_right} onChange={setImg('crop_right')} />
-                <NumberField label="en haut" unit="%" step={1} max={95} value={image.crop_top} onChange={setImg('crop_top')} />
-                <NumberField label="en bas" unit="%" step={1} max={95} value={image.crop_bottom} onChange={setImg('crop_bottom')} />
-              </div>
-              <p className="help">
-                ENT-5 : tourne par quart de tour, retourne en miroir et rogne chaque bord de l'image d'un pourcentage,
-                avant tout autre réglage.
-              </p>
-              <NumberField
-                label="Résolution"
-                unit="px"
-                step={100}
-                min={200}
-                max={2000}
-                value={image.resolution}
-                onChange={setImg('resolution')}
-                help="Taille du grand côté pour le calcul. Plus elle est haute, plus il y a de détails, mais aussi de bruit et de petits tracés. L'ancienne chaîne agrandissait 04 à 1 500 px."
-              />
-              <NumberField
-                label="Flou"
-                unit="px"
-                step={0.5}
-                max={20}
-                value={image.blur}
-                onChange={setImg('blur')}
-                help="Adoucit l'image avant le seuil : efface le grain et les artefacts JPEG, qui donnent sinon des poussières. 0 : désactivé."
-              />
-              <NumberField
-                label="Luminosité"
-                unit="%"
-                step={5}
-                min={-100}
-                max={100}
-                value={image.brightness}
-                onChange={setImg('brightness')}
-                help="Éclaircit (positif) ou assombrit (négatif) toute l'image : moins ou plus d'encre au même seuil."
-              />
-              <NumberField
-                label="Contraste"
-                unit="%"
-                step={5}
-                min={-100}
-                max={100}
-                value={image.contrast}
-                onChange={setImg('contrast')}
-                help="Écarte (positif) ou rapproche (négatif) les gris clairs et sombres du gris moyen."
-              />
-              <NumberField
-                label="Gamma"
-                step={0.1}
-                min={0.1}
-                max={5}
-                value={image.gamma}
-                onChange={setImg('gamma')}
-                help="Agit sur les gris moyens seulement : au-dessus de 1 ils s'éclaircissent, en dessous ils s'assombrissent. 1 : sans effet."
-              />
-              <NumberField
-                label="Contraste local"
-                step={5}
-                max={100}
-                value={image.clahe}
-                onChange={setImg('clahe')}
-                help="PRE-2 (CLAHE) : relève le contraste zone par zone, pour une image terne ou mal éclairée. Plus la valeur est haute, plus l'effet est fort. 0 : désactivé."
-              />
-              <Check
-                label="Inverser"
-                checked={image.invert}
-                onChange={setImg('invert')}
-                help="Échange le clair et le sombre, pour un dessin blanc sur fond noir."
-              />
-            </section>
-
-            {doc?.kind === 'image' && (
+      <Group orientation="horizontal" className="workspace" id="og-main" {...mainLayout}>
+        <Panel id="side" defaultSize={340} minSize={220} maxSize="60%">
+          <aside className="sidebar">
+            {current === 'entry' && (
               <section>
-                <h2>Calques et techniques</h2>
-                <LayersEditor
-                  layers={layers}
-                  onChange={setLayers}
-                  generators={generators}
-                  mmPerPx={mmPerPx}
-                  onSeparate={separateColors}
+                <h2>Entrée</h2>
+                <label className="file-button">
+                  Importer une image, un SVG ou un G-code
+                  <input
+                    type="file"
+                    accept={ACCEPT}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0]
+                      if (file) void importFrom(() => api.importFile(file, profileId))
+                      e.target.value = ''
+                    }}
+                  />
+                </label>
+                <p className="muted small">
+                  ou glisser-déposer le fichier dans la fenêtre. Images : PNG, JPG, WebP, BMP, TIFF. Un fichier .py ouvre
+                  l'atelier génératif.
+                </p>
+                {doc && (
+                  <p className="small">
+                    <strong>{doc.name}</strong> ·{' '}
+                    {doc.kind === 'image' && doc.size
+                      ? `image ${doc.size[0]} × ${doc.size[1]} px`
+                      : `${doc.kind === 'svg' ? 'SVG' : 'G-code'} · ${doc.layers} calque${doc.layers > 1 ? 's' : ''}`}
+                  </p>
+                )}
+                <h3>Projets</h3>
+                <ProjectList projects={projects} onOpen={openProject} />
+              </section>
+            )}
+
+            {current === 'sketches' && (
+              <section>
+                <h2>Sketches</h2>
+                <SketchGallery files={sketchFiles} onOpen={openSketch} onCreate={createSketch} />
+              </section>
+            )}
+
+            {current === 'sketch' && (
+              <section>
+                <h2>Sketch</h2>
+                <SketchPanel info={sketchInfo} values={sketch} onChange={setSketch} onImage={setSketchImage} />
+              </section>
+            )}
+
+            {current === 'image' && (
+              <section>
+                <h2>Image</h2>
+                <ImageSettings image={image} setImage={setImage} setImg={setImg} />
+              </section>
+            )}
+
+            {current === 'traces' && (
+              <>
+                <section>
+                  <h2>Préréglages</h2>
+                  <PresetPanel presets={presets} onApply={applyPreset} onSave={savePreset} onDelete={deletePreset} />
+                </section>
+                <section>
+                  <h2>Calques et techniques</h2>
+                  <LayersEditor
+                    layers={layers}
+                    onChange={setLayers}
+                    generators={generators}
+                    mmPerPx={mmPerPx}
+                    onSeparate={separateColors}
+                  />
+                </section>
+              </>
+            )}
+
+            {current === 'cleanup' && (
+              <>
+                <section>
+                  <h2>Nettoyage</h2>
+                  <CleanupSettings cleanup={cleanup} set={set} />
+                </section>
+                <section>
+                  <h2>Objectif de levées</h2>
+                  <LiftTarget
+                    target={target}
+                    setTarget={setTarget}
+                    doc={doc}
+                    liftBusy={liftBusy}
+                    runLiftTarget={runLiftTarget}
+                    lift={lift}
+                    setCleanup={setCleanup}
+                  />
+                </section>
+              </>
+            )}
+
+            {current === 'placement' && (
+              <section>
+                <h2>Placement</h2>
+                <PlacementSettings
+                  cleanup={cleanup}
+                  set={set}
+                  bounds={result?.bounds ?? null}
+                  profile={profile}
+                  shiftBy={shiftBy}
                 />
               </section>
             )}
-          </>
-        )}
 
-        <section>
-          <h2>Placement</h2>
-          <Check
-            label="Ajuster à la feuille, centré"
-            checked={cleanup.fit}
-            onChange={set('fit')}
-            help="Agrandit ou réduit le dessin pour qu'il remplisse la feuille, marge comprise, et le centre. Les réglages ci-dessous s'appliquent ensuite."
-          />
-          {cleanup.fit && <NumberField label="Marge" unit="mm" step={1} value={cleanup.margin} onChange={set('margin')} help="Espace laissé blanc sur chaque bord de la feuille quand le dessin est ajusté." />}
-          <NumberField label="Taille" unit="%" step={5} min={1} value={cleanup.scale} onChange={set('scale')} help="Agrandit ou réduit le dessin autour de son centre. 100 % garde la taille actuelle." />
-          <NumberField label="Décalage X (→)" unit="mm" step={1} min={-1000} value={cleanup.offset_x} onChange={set('offset_x')} help="Déplace le dessin vers la droite ; une valeur négative le déplace vers la gauche." />
-          <NumberField label="Décalage Y (↑)" unit="mm" step={1} min={-1000} value={cleanup.offset_y} onChange={set('offset_y')} help="Déplace le dessin vers le haut de la machine ; une valeur négative le déplace vers le bas." />
-          {result?.bounds && profile && (
-            <Placement bounds={result.bounds} width={profile.width} height={profile.height} onShift={shiftBy} />
-          )}
-          <p className="muted small">Dans l'aperçu : « Déplacer le dessin », ou Maj + glisser.</p>
-        </section>
-
-        <section>
-          <h2>Nettoyage</h2>
-          <NumberField
-            label="Regroupement"
-            unit="mm"
-            step={0.05}
-            value={cleanup.group_tolerance}
-            onChange={set('group_tolerance')}
-            help="Relie deux tracés dont les extrémités sont plus proches que cette distance : le stylo trace un petit pont au lieu de se lever. Réduit les levées sans rien supprimer, mais ajoute du trait. 0 : désactivé."
-          />
-          <NumberField
-            label="Longueur minimale"
-            unit="mm"
-            step={0.1}
-            value={cleanup.min_length}
-            onChange={set('min_length')}
-            help="Supprime les tracés plus courts que cette longueur (poussières, points isolés). Passe après le regroupement : un petit tracé relié à un voisin est gardé. L'histogramme montre combien de tracés tombent sous ce seuil. 0 : désactivé."
-          />
-          <NumberField label="Lissage" unit="passes" step={1} max={5} value={cleanup.smooth} onChange={set('smooth')} help="Arrondit les angles et les escaliers de pixels. Chaque passe arrondit un peu plus. Une simplification d'au moins 0,02 mm suit, pour ne pas multiplier les points. 0 : désactivé." />
-          <NumberField label="Simplification" unit="mm" step={0.01} value={cleanup.simplify} onChange={set('simplify')} help="Retire les points qui s'écartent du tracé de moins de cette distance. Allège le fichier et la machine ; invisible à l'œil jusqu'à 0,05 mm environ. 0 : désactivé." />
-          <NumberField
-            label="Superpositions"
-            unit="mm"
-            step={0.05}
-            value={cleanup.overlap_tolerance}
-            onChange={set('overlap_tolerance')}
-            help="Efface les parties d'un tracé qui repassent à moins de cette distance d'un tracé déjà dessiné, pour ne pas charger l'encre deux fois. Peut couper des tracés en morceaux, donc ajouter des levées. Lent sur les gros fichiers. 0 : désactivé."
-          />
-        </section>
-
-        <section>
-          <h2>Optimisation</h2>
-          <NumberField label="Fusion (linemerge)" unit="mm" step={0.01} value={cleanup.merge_tolerance} onChange={set('merge_tolerance')} help="Relie les tracés qui se touchent presque, comme le regroupement mais avec une distance minuscule qui ne change pas le dessin. 0 : désactivé." />
-          <Check label="Ordonner les tracés (linesort)" checked={cleanup.sort} onChange={set('sort')} help="Après chaque tracé, passe au tracé le plus proche, en le parcourant à l'envers si son autre bout est plus près. Réduit les trajets à vide, pas les levées." />
-          <Check label="Départ des boucles au plus près (reloop)" checked={cleanup.reloop} onChange={set('reloop')} help="Pour un contour fermé, commence au point le plus proche du stylo plutôt qu'à son point de départ d'origine." />
-        </section>
-
-        <section>
-          <h2>Objectif de levées</h2>
-          <div className="row">
-            <NumberField label="Levées max" step={50} value={target} onChange={setTarget} />
-            <button disabled={!doc || liftBusy} onClick={runLiftTarget}>
-              {liftBusy ? 'Calcul…' : 'Proposer'}
-            </button>
-          </div>
-          <p className="help">
-            Nombre de levées de stylo visé. Pour chaque regroupement, l'app calcule la longueur minimale qui l'atteint, avec
-            le trait supprimé (« Perdu ») et le trait ajouté par les ponts (« Ponts »). La ligne en surbrillance change le
-            moins le dessin ; « appliquer » reprend ses deux valeurs.
-          </p>
-          {lift && (
-            <div className="lift">
-              <p className="small">
-                Longueur min <strong>{lift.best.min_length} mm</strong>, regroupement{' '}
-                <strong>{lift.best.group_tolerance} mm</strong> : {lift.best.lifts} levées,{' '}
-                {lift.best.lost_length.toFixed(0)} mm de trait perdu,{' '}
-                {lift.best.added_length.toFixed(0)} mm de ponts ajoutés.
-              </p>
-              <table className="candidates">
-                <thead>
-                  <tr>
-                    <th title="Longueur minimale, mm">Min</th>
-                    <th title="Regroupement, mm">Regr.</th>
-                    <th>Levées</th>
-                    <th>Perdu</th>
-                    <th>Ponts</th>
-                    <th />
-                  </tr>
-                </thead>
-                <tbody>
-                  {lift.candidates.map((c) => (
-                    <tr key={`${c.min_length}-${c.group_tolerance}`} className={
-                        lift.best.min_length === c.min_length && lift.best.group_tolerance === c.group_tolerance
-                          ? 'best'
-                          : ''
-                      }>
-                      <td>{c.min_length}</td>
-                      <td>{c.group_tolerance}</td>
-                      <td>{c.lifts}</td>
-                      <td>{c.lost_length.toFixed(0)}</td>
-                      <td>{c.added_length.toFixed(0)}</td>
-                      <td>
-                        <button
-                          className="link"
-                          onClick={() =>
-                            setCleanup((p) => ({ ...p, min_length: c.min_length, group_tolerance: c.group_tolerance }))
-                          }
-                        >
-                          appliquer
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              <p className="muted small">
-                Une ligne par regroupement, longueurs en mm. « Perdu » : trait supprimé. « Ponts » : trait ajouté entre les extrémités reliées.
-              </p>
-            </div>
-          )}
-        </section>
-
-        <section>
-          <h2>Export</h2>
-          <Check
-            label="Un fichier par calque"
-            checked={split}
-            onChange={setSplit}
-            help="Un G-code par calque, réunis dans un zip, pour changer de stylo entre deux fichiers."
-          />
-          <p className="help">
-            Le G-code passe par le validateur : s'il sort de la feuille ou s'écarte du profil machine, l'export est refusé et
-            rien n'est écrit. Le SVG garde un groupe par calque, relisible par vpype et Inkscape.
-          </p>
-          <div className="row">
-            <button className="primary" disabled={!doc} onClick={() => doExport('gcode')}>
-              G-code
-            </button>
-            <button disabled={!doc} onClick={() => doExport('svg')}>
-              SVG
-            </button>
-          </div>
-          {exportMsg && <p className="small ok-text">{exportMsg}</p>}
-          {refused && (
-            <div className="refused">
-              <p>
-                <strong>{refused.message}</strong> {refused.total} erreur{refused.total > 1 ? 's' : ''}, rien n'a été écrit.
-              </p>
-              <ul>
-                {refused.issues.slice(0, 8).map((i, k) => (
-                  <li key={k}>
-                    ligne {i.line} · {i.rule} · {i.message}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </section>
-
-        <section>
-          <h2>Carnet</h2>
-          <NotebookPanel
-            entries={entries}
-            onEntries={setEntries}
-            onApply={(e) => applySettings(e.settings)}
-            onError={setError}
-          />
-        </section>
-      </aside>
-
-      <main>
-        {error && <div className="error">{error}</div>}
-        {!result && (
-          <div className="empty">
-            <RecentProjects projects={projects} onOpen={openProject} />
-            <p>
-              {busy
-                ? `Calcul en cours${progress ? ` : ${progress.stage}, ${progress.elapsed.toFixed(0)} s` : '…'}`
-                : 'Importez une image, un SVG ou un G-code pour voir ses tracés.'}
-            </p>
-          </div>
-        )}
-        {result && (
-          <>
+            {current === 'export' && (
+              <>
+                <section>
+                  <h2>Export</h2>
+                  <ExportSettings
+                    split={split}
+                    setSplit={setSplit}
+                    doc={doc}
+                    doExport={doExport}
+                    exportMsg={exportMsg}
+                    refused={refused}
+                  />
+                </section>
+                <section>
+                  <h2>Projet</h2>
+                  <ProjectPanel
+                    name={projectName}
+                    onName={setProjectName}
+                    onSave={saveProject}
+                    canSave={result !== null}
+                    message={projectMsg}
+                    projects={projects}
+                    onOpen={openProject}
+                  />
+                </section>
+                <section>
+                  <h2>Carnet</h2>
+                  <NotebookPanel
+                    entries={entries}
+                    onEntries={setEntries}
+                    onApply={(e) => applySettings(e.settings)}
+                    onError={setError}
+                  />
+                </section>
+              </>
+            )}
+          </aside>
+        </Panel>
+        <Separator className="resize-handle vertical" />
+        <Panel id="work" minSize="30%">
+          <main>
+            {error && <div className="error">{error}</div>}
+            {!result && (
+              <div className="empty">
+                {mode === 'file' ? (
+                  <RecentProjects projects={projects} onOpen={openProject} />
+                ) : (
+                  <p>Choisissez un sketch dans la galerie, ou créez une feuille vide.</p>
+                )}
+                <p>
+                  {busy
+                    ? `Calcul en cours${progress ? ` : ${progress.stage}, ${progress.elapsed.toFixed(0)} s` : '…'}`
+                    : mode === 'file'
+                      ? 'Importez une image, un SVG ou un G-code pour voir ses tracés.'
+                      : ''}
+                </p>
+              </div>
+            )}
+            {result && (
+              <>
             <div className="toolbar">
               {result.layers.map((l, i) => (
                 <Check
@@ -1032,53 +744,54 @@ export default function App() {
                 </span>
               )}
             </div>
-            {shot && compare ? (
-              <div className="compare">
-                <Preview
-                  result={shot.result}
-                  options={preview}
-                  timing={timing}
-                  title={`Instantané · ${shot.result.after.total.lifts} levées · ${duration(shot.result.after.total.duration)}`}
-                  role="snapshot"
-                  fileName={`${stem}_instantane`}
-                />
-                <Preview
-                  result={result}
-                  options={{ ...preview, imageOnly: viewStep === 'image' }}
-                  onMove={shiftBy}
-                  timing={timing}
-                  title={`En cours · ${result.after.total.lifts} levées · ${duration(result.after.total.duration)}`}
-                  fileName={stem}
-                />
-              </div>
-            ) : (
-              <Preview
-                result={result}
-                options={{ ...preview, imageOnly: viewStep === 'image' }}
-                onMove={shiftBy}
-                timing={timing}
-                fileName={stem}
-              />
+                <Group orientation="vertical" className="work-split" id="og-work" {...workLayout}>
+                  <Panel id="preview" minSize={150}>
+                    {shot && compare ? (
+                      <Group orientation="horizontal" className="compare" id="og-compare" {...compareLayout}>
+                        <Panel id="snapshot" minSize="15%">
+                          <Preview
+                            result={shot.result}
+                            options={preview}
+                            timing={timing}
+                            title={`Instantané · ${shot.result.after.total.lifts} levées · ${duration(shot.result.after.total.duration)}`}
+                            role="snapshot"
+                            fileName={`${stem}_instantane`}
+                          />
+                        </Panel>
+                        <Separator className="resize-handle vertical" />
+                        <Panel id="current" minSize="15%">
+                          {preview1}
+                        </Panel>
+                      </Group>
+                    ) : (
+                      preview1
+                    )}
+                  </Panel>
+                  <Separator className="resize-handle horizontal" />
+                  <Panel id="stats" defaultSize={240} minSize={40} collapsible collapsedSize={0}>
+                    <div className="bottom">
+                      <div>
+                        <div className={`small-counter${result.after.total.small > smallAlert ? ' alert' : ''}`}>
+                          <strong>{result.after.total.small}</strong> tracés de moins de {SMALL_LINE_MM} mm
+                          <NumberField label="alerte au-delà de" step={10} value={smallAlert} onChange={setSmallAlert} />
+                        </div>
+                        <StatsTable before={result.before} after={result.after} alert={smallAlert} feed={profile?.feed ?? 1500} />
+                        <StepsTable
+                          steps={result.steps}
+                          shown={viewStep === 'image' ? 'image' : result.step}
+                          hasImage={result.image !== null}
+                          onShow={(id) => setViewStep(id === 'result' ? null : id)}
+                        />
+                      </div>
+                      <Histogram before={result.before.lengths} after={result.after.lengths} minLength={cleanup.min_length} />
+                    </div>
+                  </Panel>
+                </Group>
+              </>
             )}
-            <div className="bottom">
-              <div>
-                <div className={`small-counter${result.after.total.small > smallAlert ? ' alert' : ''}`}>
-                  <strong>{result.after.total.small}</strong> tracés de moins de {SMALL_LINE_MM} mm
-                  <NumberField label="alerte au-delà de" step={10} value={smallAlert} onChange={setSmallAlert} />
-                </div>
-                <StatsTable before={result.before} after={result.after} alert={smallAlert} feed={profile?.feed ?? 1500} />
-                <StepsTable
-                  steps={result.steps}
-                  shown={viewStep === 'image' ? 'image' : result.step}
-                  hasImage={result.image !== null}
-                  onShow={(id) => setViewStep(id === 'result' ? null : id)}
-                />
-              </div>
-              <Histogram before={result.before.lengths} after={result.after.lengths} minLength={cleanup.min_length} />
-            </div>
-          </>
-        )}
-      </main>
+          </main>
+        </Panel>
+      </Group>
     </div>
   )
 }

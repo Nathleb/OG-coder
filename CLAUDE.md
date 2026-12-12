@@ -52,7 +52,7 @@ CI (`.github/workflows/ci.yml`) runs the same checks.
   - `notebook.py`: every G-code or SVG export is recorded in `Carnet/` next to the projects, with its settings, a thumbnail, a note and a photo.
   - `projects.py`: projects are folders in Windows `Documents\OG-coder` (or `OG_CODER_PROJECTS_DIR`) with `project.json`, the input copy and a thumbnail; presets are shipped in code or saved in the config dir.
   - `api.py`: imported documents live in memory; every request recomputes from the import.
-- `frontend/`: Vite, React, TypeScript. `Preview.tsx` draws on a canvas in mm with zoom and pan, plays the simulation (`simulation.ts`, same timing model as `stats.py`) and saves the sheet as PNG; `App.tsx` keeps a snapshot to compare side by side; `Histogram.tsx`; `api.ts` mirrors the backend models.
+- `frontend/`: Vite, React, TypeScript. The top bar picks the mode (file or generative workshop) and the step of the workflow (`steps.ts`); the sidebar shows the settings of that step only (`panels.tsx`, `layers.tsx`, `sketches.tsx`), and the zones resize with react-resizable-panels, their sizes kept in localStorage. `Preview.tsx` draws on a canvas in mm with zoom and pan, plays the simulation (`simulation.ts`, same timing model as `stats.py`) and saves the sheet as PNG; `App.tsx` keeps a snapshot to compare side by side; `Histogram.tsx`; `api.ts` mirrors the backend models.
 - G-code export always goes through `validate_gcode`; on any issue the API answers 422 and nothing is written (EXP-5).
 
 ## Environment

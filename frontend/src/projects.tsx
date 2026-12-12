@@ -45,6 +45,25 @@ export function ProjectPanel(props: {
   )
 }
 
+/** Saved projects, most recent first, as a compact list for the entry step (PRJ-5). */
+export function ProjectList({ projects, onOpen }: { projects: ProjectInfo[]; onOpen: (slug: string) => void }) {
+  if (!projects.length) return <p className="help">Aucun projet enregistré pour l'instant.</p>
+  return (
+    <ul className="project-list">
+      {projects.map((p) => (
+        <li key={p.slug}>
+          <button className="link" onClick={() => onOpen(p.slug)}>
+            {p.name}
+          </button>{' '}
+          <small className="muted">
+            {p.input} · {when(p.updated)}
+          </small>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 export function RecentProjects({ projects, onOpen }: { projects: ProjectInfo[]; onOpen: (slug: string) => void }) {
   if (!projects.length) return null
   return (
