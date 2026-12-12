@@ -1,5 +1,7 @@
 """Image techniques: flow lines (GEN-9), waves (GEN-11) and cross-stitch (GEN-13).
 
+The point techniques are in `stipple.py`, the spiral and fills in `fills.py`.
+
 Same contract as the generators of `generators.py`: grey array (0 is black),
 zone of the layer, declared parameters; lines in pixel units. `GENERATORS`
 lists every technique, in the order the interface offers them.
@@ -11,6 +13,7 @@ import numpy as np
 from numba import njit
 from scipy import ndimage
 
+from .fills import CONCENTRIC, SPIRAL, TONAL
 from .generators import (
     CENTERLINE,
     CONTOURS,
@@ -23,6 +26,7 @@ from .generators import (
     runs,
 )
 from .model import Line
+from .stipple import STIPPLE, TSP
 
 # --- GEN-9: flow lines ---------------------------------------------------------------------
 
@@ -459,7 +463,21 @@ CROSS_STITCH = Generator(
 )
 
 GENERATORS: dict[str, Generator] = {
-    g.spec.id: g for g in (CENTERLINE, CONTOURS, HATCHING, LEVELS, FLOW, WAVES, CROSS_STITCH)
+    g.spec.id: g
+    for g in (
+        CENTERLINE,
+        CONTOURS,
+        HATCHING,
+        TONAL,
+        LEVELS,
+        CONCENTRIC,
+        FLOW,
+        WAVES,
+        SPIRAL,
+        STIPPLE,
+        TSP,
+        CROSS_STITCH,
+    )
 }
 
 

@@ -228,6 +228,31 @@ BUILTIN_PRESETS = [
         ImageParams(resolution=800, blur=3),
         _PLACED.model_copy(update={"smooth": 1, "simplify": 0.05, "min_length": 1}),
     ),
+    _builtin(
+        "Gravure tonale",
+        [_layer("Hachures", _gen("tonal", angle=45, spacing=4, passes=4, lightest=85))],
+        ImageParams(resolution=900, blur=2),
+        _PLACED.model_copy(update={"group_tolerance": 0.3, "min_length": 1}),
+    ),
+    _builtin(
+        "Ligne unique",
+        [_layer("Trait", _gen("tsp", points=8000, gamma=1.8, jump=40))],
+        # the blur turns line work and dithered bitmaps into tones the points can follow
+        ImageParams(resolution=800, blur=2),
+        _PLACED,
+    ),
+    _builtin(
+        "Pointillisme",
+        [_layer("Points", _gen("stipple", points=12000, radius=0.8, gamma=1.6))],
+        ImageParams(resolution=800, blur=2),
+        _PLACED.model_copy(update={"min_length": 0, "merge_tolerance": 0}),
+    ),
+    _builtin(
+        "Spirale",
+        [_layer("Spirale", _gen("spiral", spacing=5, amplitude=2.2, frequency=25))],
+        ImageParams(resolution=800, blur=1),
+        _PLACED,
+    ),
 ]
 
 

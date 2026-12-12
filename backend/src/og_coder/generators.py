@@ -196,7 +196,7 @@ def runs(inside: np.ndarray) -> list[tuple[int, int]]:
 GOLDEN = (5**0.5 - 1) / 2
 
 
-def _hatch_pass(
+def hatch_pass(
     gray: np.ndarray, zone: np.ndarray, angle: float, spacing: float, follow: bool
 ) -> list[Line]:
     h, w = gray.shape
@@ -229,9 +229,9 @@ def _hatch_pass(
 
 def _hatching(gray: np.ndarray, zone: np.ndarray, v: dict[str, ParamValue]) -> list[Line]:
     angle, spacing, follow = float(v["angle"]), float(v["spacing"]), bool(v["follow"])
-    lines = _hatch_pass(gray, zone, angle, spacing, follow)
+    lines = hatch_pass(gray, zone, angle, spacing, follow)
     if v["crossed"]:
-        lines += _hatch_pass(gray, zone, angle + 90, spacing, follow)
+        lines += hatch_pass(gray, zone, angle + 90, spacing, follow)
     return lines
 
 

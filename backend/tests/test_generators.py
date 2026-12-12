@@ -8,6 +8,7 @@ from scipy import ndimage
 
 from og_coder.generators import CENTERLINE, CONTOURS, HATCHING, LEVELS, zone_mask
 from og_coder.model import line_length
+from og_coder.techniques import GENERATORS
 
 
 def square(size: int = 600, side: int = 200) -> np.ndarray:
@@ -138,3 +139,21 @@ def test_cross_stitch_draws_each_row_of_crosses_as_two_lines():
     assert len(lines) == 8
     assert all(len(ln) == 9 for ln in lines)
     assert sum(line_length(ln) for ln in lines) == pytest.approx(4 * 8 * 2 * 10 * 2**0.5)
+
+
+@pytest.mark.parametrize("gen_id", sorted(GENERATORS))
+def test_every_technique_stays_in_the_image_and_repeats(gen_id: str):  # TST-3, GEN-2
+    gray = blobs(200)
+    gen = GENERATORS[gen_id]
+    a, b = gen.generate(gray, {}), gen.generate(gray, {})
+    assert a, "a grey image gives some lines"
+    assert len(a) == len(b) and all(np.array_equal(x, y) for x, y in zip(a, b, strict=True))
+    pts = np.concatenate(a)
+    slack = 25  # the waves and the spiral swing up to their amplitude around their base line
+    assert pts.real.min() >= -slack and pts.real.max() <= 200 + slack
+    assert pts.imag.min() >= -slack and pts.imag.max() <= 200 + slack
+
+
+def test_single_line_draws_through_every_point_with_few_lifts():
+    lines = GENERATORS["tsp"].generate(blobs(300), {"points": 2000, "jump": 0})
+    assert len(lines) == 1 and len(lines[0]) == 2000
