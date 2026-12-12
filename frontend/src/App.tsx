@@ -42,6 +42,7 @@ import { captureThumbnail } from './thumbnail'
 import { useHistory } from './useHistory'
 import { Shortcuts } from './shortcuts'
 import { useShortcuts } from './useShortcuts'
+import { useFullscreen } from './useFullscreen'
 
 const ACCEPT = '.svg,.gcode,.nc,.ngc,.gc,.tap,.txt,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff'
 
@@ -96,6 +97,7 @@ export default function App() {
   const [showHelp, setShowHelp] = useState(() => localStorage.getItem('og-help') === '1')
   const [toast, setToast] = useState<{ id: number; text: string } | null>(null)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const [fullscreen, setFullscreen] = useFullscreen()
   // sizes of the zones, kept between sessions
   const mainLayout = useDefaultLayout({ id: 'og-main', storage: localStorage })
   const workLayout = useDefaultLayout({ id: 'og-work', storage: localStorage })
@@ -457,9 +459,13 @@ export default function App() {
     save: () => {
       if (doc && result && projectName.trim()) void saveProject()
     },
+    fullscreen: () => {
+      if (fullscreen || (result && !variants)) setFullscreen(!fullscreen)
+    },
     escape: () => {
       setShortcutsOpen(false)
       setMachineOpen(false)
+      setFullscreen(false)
     },
   })
   const preview1 = (
@@ -475,7 +481,7 @@ export default function App() {
 
   return (
     <div
-      className={`app${dragging ? ' dragging' : ''}${showHelp ? ' show-help' : ''}${busy ? ' busy' : ''}`}
+      className={`app${dragging ? ' dragging' : ''}${showHelp ? ' show-help' : ''}${busy ? ' busy' : ''}${fullscreen && result && !variants ? ' fullscreen' : ''}`}
       onDragOver={(e) => {
         e.preventDefault()
         setDragging(true)
@@ -866,6 +872,11 @@ export default function App() {
               )}
               <NumberField label="Trait" unit="mm" step={0.05} max={3} slider={false} hint="Largeur du trait dans l'aperçu : mettez celle de votre stylo pour juger la densité" value={preview.penWidth} onChange={(v) => setPreview((p) => ({ ...p, penWidth: v }))} />
               <span className="spacer" />
+              <button className="icon" onClick={() => setFullscreen(true)} title="APE-9 : aperçu en plein écran (F, Échap pour revenir)" aria-label="Plein écran">
+                <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                  <path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </button>
               <button
                 disabled={!doc || busy}
                 onClick={() => {
@@ -892,6 +903,14 @@ export default function App() {
                 <Group orientation="vertical" className="work-split" id="og-work" {...workLayout}>
                   <Panel id="preview" minSize={150}>
                     <div className="preview-zone">
+                    {fullscreen && (
+                      <button className="fs-exit" onClick={() => setFullscreen(false)} title="Quitter le plein écran (F ou Échap)">
+                        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                          <path d="M6 2v4H2M14 6h-4V2M10 14v-4h4M2 10h4v4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                        </svg>
+                        Quitter
+                      </button>
+                    )}
                     {busy && progress && progress.elapsed > 0.6 && (
                       <div className="status-pill" role="status">
                         <span>

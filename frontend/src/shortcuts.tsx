@@ -40,6 +40,10 @@ export function Shortcuts({ steps, onClose }: { steps: string[]; onClose: () => 
           </dt>
           <dd>Afficher ou replier l'aide sous chaque réglage</dd>
           <dt>
+            <kbd>F</kbd>
+          </dt>
+          <dd>Aperçu en plein écran, et retour (Échap aussi)</dd>
+          <dt>
             <kbd>Maj</kbd>+ glisser
           </dt>
           <dd>Déplacer le dessin dans l'aperçu</dd>

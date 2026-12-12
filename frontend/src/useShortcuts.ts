@@ -7,6 +7,7 @@ export interface ShortcutActions {
   help: () => void
   sheet: () => void
   save: () => void
+  fullscreen: () => void
   escape: () => void
 }
 
@@ -37,6 +38,7 @@ export function useShortcuts(actions: ShortcutActions) {
       if (e.ctrlKey || e.metaKey || e.altKey || typing(e.target)) return
       if (/^[1-9]$/.test(e.key)) return a.step(Number(e.key) - 1)
       if (e.key === 'h' || e.key === 'H') return a.help()
+      if (e.key === 'f' || e.key === 'F') return a.fullscreen()
       if (e.key === '?') return a.sheet()
     }
     window.addEventListener('keydown', onKey)

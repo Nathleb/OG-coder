@@ -2084,3 +2084,31 @@ kbd {
     grid-template-columns: 1fr;
   }
 }
+
+/* --- APE-9: the preview alone on the whole screen ------------------------------------------ */
+.app.fullscreen .preview-zone {
+  position: fixed;
+  inset: 0;
+  z-index: 35;
+  padding: 10px;
+  background: var(--bg);
+  animation: fade var(--mid) var(--ease);
+}
+
+.app.fullscreen .preview-zone > .preview .preview-toolbar:first-child,
+.app.fullscreen .preview-zone [data-panel]:last-child .preview-toolbar:first-child {
+  padding-right: 110px;
+}
+
+.fs-exit {
+  position: absolute;
+  top: 15px;
+  right: 16px;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+}
