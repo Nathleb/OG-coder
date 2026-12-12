@@ -80,7 +80,8 @@ class Progress(BaseModel):
 
 
 class Job:
-    def __init__(self) -> None:
+    def __init__(self, tag: str = "") -> None:
+        self.tag = tag  # who started it, so that only they cancel it (a variants grid)
         self.started = time.monotonic()
         self.stage = "Démarrage"
         self.fraction: float | None = None
@@ -109,8 +110,8 @@ class Jobs:
         self._jobs: dict[str, Job] = {}
         self._lock = threading.Lock()
 
-    def start(self, doc_id: str) -> Job:
-        job = Job()
+    def start(self, doc_id: str, tag: str = "") -> Job:
+        job = Job(tag)
         with self._lock:
             old = self._jobs.get(doc_id)
             if old:
@@ -129,11 +130,13 @@ class Jobs:
     def get(self, doc_id: str) -> Job | None:
         return self._jobs.get(doc_id)
 
-    def cancel(self, doc_id: str) -> bool:
+    def cancel(self, doc_id: str, tag: str | None = None) -> bool:
+        """Cancel the running job; with a tag, only if that job carries it."""
         job = self._jobs.get(doc_id)
-        if job:
+        if job and (tag is None or job.tag == tag):
             job.cancel()
-        return job is not None
+            return True
+        return False
 
 
 @contextmanager

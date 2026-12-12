@@ -395,8 +395,10 @@ export const api = {
     `/api/source/${docId}.jpg?rotate=${image.rotate}&mirror_x=${image.mirror_x}&mirror_y=${image.mirror_y}`,
   palette: (docId: string, image: ImageParams, count: number) =>
     post<string[]>('/api/palette', { doc_id: docId, image, count }),
-  variant: (docId: string, settings: Settings, signal?: AbortSignal) =>
-    post<VariantResult>('/api/variant', { doc_id: docId, ...settings }, signal),
+  variant: (docId: string, settings: Settings, grid: string, signal?: AbortSignal) =>
+    post<VariantResult>(`/api/variant?grid=${encodeURIComponent(grid)}`, { doc_id: docId, ...settings }, signal),
+  cancelVariant: (docId: string, grid: string) =>
+    call<boolean>(`/api/variant/${docId}/cancel?grid=${encodeURIComponent(grid)}`, { method: 'POST' }),
   liftTarget: (docId: string, settings: Settings, target: number) =>
     post<LiftTargetResult>('/api/lift-target', { doc_id: docId, ...settings, target }),
 }

@@ -287,12 +287,13 @@ export function VariantsGrid(props: {
   const cells = computed.of === variants ? computed.cells : []
   useEffect(() => {
     const abort = new AbortController()
+    const grid = crypto.randomUUID() // the server stops this grid's cell when it closes
     void (async () => {
       for (let i = 0; i < variants.length; i++) {
         if (abort.signal.aborted) return
         let cell: Cell
         try {
-          const result = await api.variant(docId, { profile_id: profileId, ...variants[i].look }, abort.signal)
+          const result = await api.variant(docId, { profile_id: profileId, ...variants[i].look }, grid, abort.signal)
           cell = { state: 'ok', result }
         } catch (e) {
           if (abort.signal.aborted) return
@@ -305,7 +306,10 @@ export function VariantsGrid(props: {
         })
       }
     })()
-    return () => abort.abort()
+    return () => {
+      abort.abort()
+      void api.cancelVariant(docId, grid).catch(() => undefined)
+    }
   }, [docId, profileId, variants])
 
   const done = cells.filter((c) => c && c.state !== 'wait').length
