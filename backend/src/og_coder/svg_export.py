@@ -14,7 +14,7 @@ def write_svg(drawing: Drawing, sheet: tuple[float, float]) -> str:
     for layer in drawing.layers:
         lc = vpype.LineCollection([ln * PX_PER_MM for ln in layer.lines if len(ln) >= 2])
         lc.set_property(vpype.METADATA_FIELD_NAME, layer.name)
-        doc.add(lc, layer.id)
+        doc.add(lc, layer.id, with_metadata=True)
     out = io.StringIO()
     vpype.write_svg(
         out,
