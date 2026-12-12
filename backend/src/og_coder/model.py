@@ -21,6 +21,7 @@ class Layer:
     id: int
     name: str
     lines: list[Line] = field(default_factory=list)
+    color: str | None = None  # GEN-12: #rrggbb of a colour layer, shown in the preview
 
 
 @dataclass

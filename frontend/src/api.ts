@@ -98,6 +98,7 @@ export interface LayerSettings {
   name: string
   darker_than: number // %
   lighter_than: number // %
+  color?: string | null // GEN-12: keeps the pixels nearest this colour, #rrggbb
   generators: GeneratorChoice[]
 }
 
@@ -153,6 +154,7 @@ export interface Stats {
 export interface LayerGeometry {
   id: number
   name: string
+  color?: string | null // GEN-12
   lines: number[][] // flat [x0, y0, x1, y1, ...]
 }
 
@@ -296,6 +298,8 @@ export const api = {
   },
   process: (docId: string, settings: Settings, step: string | null, signal?: AbortSignal) =>
     post<ProcessResult>('/api/process', { doc_id: docId, ...settings, step }, signal),
+  palette: (docId: string, image: ImageParams, count: number) =>
+    post<string[]>('/api/palette', { doc_id: docId, image, count }),
   liftTarget: (docId: string, settings: Settings, target: number) =>
     post<LiftTargetResult>('/api/lift-target', { doc_id: docId, ...settings, target }),
 }

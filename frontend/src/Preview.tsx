@@ -182,7 +182,7 @@ export function Preview({
     }
     result.layers.forEach((layer, i) => {
       if (options.visible[layer.id] === false) return
-      ctx.strokeStyle = LAYER_COLORS[i % LAYER_COLORS.length]
+      ctx.strokeStyle = layer.color ?? LAYER_COLORS[i % LAYER_COLORS.length]
       ctx.lineWidth = options.penWidth
       ctx.stroke(paths.layers.get(layer.id)!)
     })
