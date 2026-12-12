@@ -65,7 +65,8 @@ input {
   color: inherit;
 }
 
-button {
+button,
+label.button {
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -86,6 +87,10 @@ button.primary {
 
 button.danger {
   color: var(--alert);
+}
+
+label.button {
+  display: inline-block;
 }
 
 button.link {
@@ -302,6 +307,7 @@ main {
 
 .preview-toolbar {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   align-items: center;
   padding: 4px 8px;
@@ -591,5 +597,51 @@ main {
 }
 
 .probe .swatch {
+  border: 1px solid var(--border);
+}
+
+/* APE-4: simulation controls */
+.preview-toolbar button {
+  white-space: nowrap;
+}
+
+.sim-bar input[type='range'] {
+  flex: 1;
+}
+
+/* APE-5: snapshot and current settings side by side */
+.compare {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 8px;
+}
+
+.compare > .preview {
+  flex: 1;
+  min-width: 0;
+}
+
+/* PRJ-4: notebook */
+.notebook-entry {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px;
+  margin-bottom: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.notebook-entry textarea {
+  font: inherit;
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+}
+
+.notebook-thumb {
+  width: 64px;
+  height: auto;
   border: 1px solid var(--border);
 }

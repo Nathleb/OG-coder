@@ -304,6 +304,40 @@ export const api = {
     post<LiftTargetResult>('/api/lift-target', { doc_id: docId, ...settings, target }),
 }
 
+/** PRJ-4: an export kept in the notebook with its settings, a note and a photo. */
+export interface NotebookEntry {
+  id: string
+  date: string // ISO, UTC
+  document: string
+  format: 'gcode' | 'svg'
+  profile: string
+  settings: Settings
+  traces: number
+  draw_length: number // mm
+  duration: number // s
+  note: string
+  photo: string | null
+  thumbnail: boolean
+}
+
+export const notebook = {
+  list: () => call<NotebookEntry[]>('/api/notebook'),
+  setNote: (id: string, note: string) =>
+    call<NotebookEntry>(`/api/notebook/${encodeURIComponent(id)}/note`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ note }),
+    }),
+  setPhoto: (id: string, file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    return call<NotebookEntry>(`/api/notebook/${encodeURIComponent(id)}/photo`, { method: 'POST', body: form })
+  },
+  remove: (id: string) => call<NotebookEntry[]>(`/api/notebook/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  fileUrl: (e: NotebookEntry, kind: 'photo' | 'thumbnail') =>
+    `/api/notebook/${encodeURIComponent(e.id)}/${kind}?v=${encodeURIComponent(e.photo ?? e.date)}`,
+}
+
 export type ExportOutcome = { ok: true } | { ok: false; refused?: ExportRefused; error?: string }
 
 /** Downloads the export, or returns why the validator refused it (EXP-5). */

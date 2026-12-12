@@ -4,7 +4,7 @@ const THUMBNAIL_WIDTH = 320
 
 /** A small PNG of the preview, for the recent projects list. */
 export function captureThumbnail(): string | null {
-  const canvas = document.querySelector<HTMLCanvasElement>('.preview-canvas canvas')
+  const canvas = document.querySelector<HTMLCanvasElement>('[data-role="current"] .preview-canvas canvas')
   if (!canvas || !canvas.width) return null
   const out = document.createElement('canvas')
   out.width = THUMBNAIL_WIDTH
