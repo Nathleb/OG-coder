@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import re
 import uuid
 import zipfile
-from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -15,24 +15,22 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .cleanup import CleanupParams, place, run_cleanup
+from .cleanup import CleanupResult, Step, place, run_cleanup
+from .documents import Document, Source
 from .gcode import GcodeIssue, validate_gcode, write_gcode
+from .generators import GENERATORS, GeneratorSpec
+from .image import IMAGE_SUFFIXES, load_image
 from .importers import import_gcode, import_svg
 from .lift_target import LiftTargetResult, suggest
-from .model import Drawing, Layer
+from .model import Layer, Line, line_length
 from .profiles import MachineProfile, ProfileStore
-from .stats import Stats, compute_stats
+from .progress import Cancelled, Jobs, Progress, Tick, no_tick
+from .projects import Preset, PresetStore, ProjectInfo, ProjectStore, Settings
+from .stats import SMALL_LINE_MM, Stats, compute_stats
 from .svg_export import write_svg
 
 FRONTEND_DIST = Path(__file__).resolve().parents[3] / "frontend" / "dist"
 MAX_ISSUES = 50
-
-
-@dataclass
-class Session:
-    name: str
-    kind: str  # "svg" or "gcode"
-    drawing: Drawing
 
 
 class ImportResult(BaseModel):
@@ -41,12 +39,12 @@ class ImportResult(BaseModel):
     kind: str
     layers: int
     bounds: tuple[float, float, float, float] | None
+    size: tuple[int, int] | None = None  # image width and height, px
 
 
-class ProcessRequest(BaseModel):
+class ProcessRequest(Settings):
     doc_id: str
-    profile_id: str | None = None
-    cleanup: CleanupParams = Field(default_factory=CleanupParams)
+    step: str | None = None  # APE-7: show this step instead of the result
 
 
 class LayerGeometry(BaseModel):
@@ -55,13 +53,33 @@ class LayerGeometry(BaseModel):
     lines: list[list[float]]  # flat [x0, y0, x1, y1, ...] in mm, page space
 
 
+class ImageView(BaseModel):
+    url: str  # preprocessed grey image, PNG
+    original_url: str  # the imported image with the same framing, JPEG (PRE-6)
+    rect: tuple[float, float, float, float]  # x0, y0, x1, y1 on the page, mm
+
+
+class StepSummary(BaseModel):
+    id: str
+    label: str
+    traces: int
+    small: int  # lines shorter than SMALL_LINE_MM
+    draw_length: float
+    removed: int  # lines or pieces this step deleted
+    joined: int  # output lines this step made by joining others
+
+
 class ProcessResult(BaseModel):
     sheet: tuple[float, float]
+    image: ImageView | None
     bounds: tuple[float, float, float, float] | None  # x min, y min, x max, y max, machine mm
     before: Stats
     after: Stats
     layers: list[LayerGeometry]
     removed: list[LayerGeometry]
+    joined: list[LayerGeometry]  # lines the shown step made by joining others
+    steps: list[StepSummary]
+    step: str  # the step shown
 
 
 class LiftTargetRequest(ProcessRequest):
@@ -70,6 +88,19 @@ class LiftTargetRequest(ProcessRequest):
 
 class ExportRequest(ProcessRequest):
     split_layers: bool = False
+
+
+class SaveProjectRequest(BaseModel):
+    doc_id: str
+    name: str = Field(min_length=1)
+    settings: Settings
+    thumbnail: str | None = None  # data URL of the preview, PNG
+
+
+class OpenedProject(BaseModel):
+    document: ImportResult
+    settings: Settings
+    name: str
 
 
 class ExportRefused(BaseModel):
@@ -93,6 +124,23 @@ def _geometry(layers: list[Layer]) -> list[LayerGeometry]:
     ]
 
 
+def _step_summary(step: Step) -> StepSummary:
+    lengths = [line_length(ln) for lines in step.lines for ln in lines if len(ln) >= 2]
+    return StepSummary(
+        id=step.id,
+        label=step.label,
+        traces=len(lengths),
+        small=sum(v < SMALL_LINE_MM for v in lengths),
+        draw_length=sum(lengths),
+        removed=sum(len(r) for r in step.removed),
+        joined=sum(len(j) for j in step.joined),
+    )
+
+
+def _step_layers(layers: list[Layer], per_layer: list[list[Line]]) -> list[Layer]:
+    return [Layer(la.id, la.name, lines) for la, lines in zip(layers, per_layer, strict=True)]
+
+
 def _machine_bounds(
     page: tuple[float, float, float, float], height: float
 ) -> tuple[float, float, float, float]:
@@ -105,19 +153,91 @@ def _safe_name(name: str) -> str:
     return re.sub(r"[^\w.-]+", "_", stem)
 
 
-def create_app(store: ProfileStore | None = None) -> FastAPI:
+def make_document(name: str, data: bytes, sheet_height: float) -> Document:
+    """Read an imported file; raises HTTPException with a readable message."""
+    suffix = Path(name).suffix.lower()
+    try:
+        if suffix == ".svg":
+            return Document(name, "svg", data, drawing=import_svg(data.decode("utf-8", "replace")))
+        if suffix in (".gcode", ".nc", ".ngc", ".gc", ".tap", ".txt"):
+            drawing = import_gcode(data.decode("utf-8", "replace"), sheet_height=sheet_height)
+            return Document(name, "gcode", data, drawing=drawing)
+        if suffix in IMAGE_SUFFIXES:
+            return Document(name, "image", data, image=load_image(data))
+    except Exception as exc:  # parser errors become a readable message
+        raise HTTPException(422, f"Lecture impossible : {exc}") from exc
+    raise HTTPException(415, f"Format non pris en charge : {suffix or name}")
+
+
+def _import_result(doc_id: str, doc: Document) -> ImportResult:
+    return ImportResult(
+        doc_id=doc_id,
+        name=doc.name,
+        kind=doc.kind,
+        layers=len(doc.drawing.layers) if doc.drawing else 1,
+        bounds=doc.drawing.bounds() if doc.drawing else None,
+        size=doc.image.size if doc.image else None,
+    )
+
+
+def create_app(
+    store: ProfileStore | None = None,
+    project_store: ProjectStore | None = None,
+    preset_store: PresetStore | None = None,
+) -> FastAPI:
     app = FastAPI(title="OG-coder")
     profiles = store or ProfileStore()
-    sessions: dict[str, Session] = {}
+    projects = project_store or ProjectStore()
+    presets = preset_store or PresetStore()
+    sessions: dict[str, Document] = {}
+    jobs = Jobs()
 
-    def session(doc_id: str) -> Session:
+    def session(doc_id: str) -> Document:
         if doc_id not in sessions:
             raise HTTPException(404, "Document inconnu : réimportez le fichier.")
         return sessions[doc_id]
 
+    def source(req: ProcessRequest, profile: MachineProfile, tick: Tick = no_tick) -> Source:
+        try:
+            return session(req.doc_id).source(
+                req.image, req.layers, (profile.width, profile.height), tick
+            )
+        except KeyError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    def clean(
+        req: ProcessRequest, profile: MachineProfile, tick: Tick = no_tick
+    ) -> tuple[Source, CleanupResult]:
+        src = source(req, profile, tick)
+        sheet = (profile.width, profile.height)
+        return src, run_cleanup(src.drawing, req.cleanup, sheet, src.frame, tick)
+
+    @app.get("/api/progress/{doc_id}")
+    def progress(doc_id: str) -> Progress | None:
+        job = jobs.get(doc_id)
+        return job.progress() if job else None
+
+    @app.post("/api/cancel/{doc_id}")
+    def cancel(doc_id: str) -> bool:
+        return jobs.cancel(doc_id)
+
     @app.get("/api/generators")
-    def generators() -> list[dict[str, object]]:
-        return []  # image generators arrive with lot 2 (GEN-1)
+    def generators() -> list[GeneratorSpec]:
+        return [g.spec for g in GENERATORS.values()]
+
+    @app.get("/api/original/{doc_id}/{key}.jpg", include_in_schema=False)
+    def original(doc_id: str, key: str) -> Response:
+        jpeg = session(doc_id).original(key)
+        if jpeg is None:
+            raise HTTPException(404, "Image expirée : relancez le calcul.")
+        return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "max-age=3600"})
+
+    @app.get("/api/image/{doc_id}/{key}.png", include_in_schema=False)
+    def image(doc_id: str, key: str) -> Response:
+        png = session(doc_id).png(key)
+        if png is None:
+            raise HTTPException(404, "Image expirée : relancez le calcul.")
+        return Response(png, media_type="image/png", headers={"Cache-Control": "max-age=3600"})
 
     @app.get("/api/profiles")
     def list_profiles() -> list[MachineProfile]:
@@ -134,59 +254,122 @@ def create_app(store: ProfileStore | None = None) -> FastAPI:
     @app.post("/api/import")
     async def import_file(file: UploadFile, profile_id: str | None = None) -> ImportResult:
         name = file.filename or "dessin"
-        text = (await file.read()).decode("utf-8", errors="replace")
-        suffix = Path(name).suffix.lower()
-        try:
-            if suffix == ".svg":
-                kind, drawing = "svg", import_svg(text)
-            elif suffix in (".gcode", ".nc", ".ngc", ".gc", ".tap", ".txt"):
-                kind = "gcode"
-                drawing = import_gcode(text, sheet_height=profiles.get(profile_id).height)
-            else:
-                raise HTTPException(415, f"Format non pris en charge : {suffix or name}")
-        except HTTPException:
-            raise
-        except Exception as exc:  # parser errors become a readable message
-            raise HTTPException(422, f"Lecture impossible : {exc}") from exc
+        doc = make_document(name, await file.read(), profiles.get(profile_id).height)
         doc_id = uuid.uuid4().hex
-        sessions[doc_id] = Session(name, kind, drawing)
-        return ImportResult(
-            doc_id=doc_id,
-            name=name,
-            kind=kind,
-            layers=len(drawing.layers),
-            bounds=drawing.bounds(),
+        sessions[doc_id] = doc
+        return _import_result(doc_id, doc)
+
+    @app.get("/api/projects")
+    def list_projects() -> list[ProjectInfo]:
+        return projects.all()
+
+    @app.post("/api/projects")
+    def save_project(req: SaveProjectRequest) -> ProjectInfo:
+        doc = session(req.doc_id)
+        thumbnail = None
+        if req.thumbnail and req.thumbnail.startswith("data:image/png;base64,"):
+            thumbnail = base64.b64decode(req.thumbnail.split(",", 1)[1])
+        return projects.save(req.name, doc.name, doc.data, req.settings, thumbnail)
+
+    @app.get("/api/projects/{slug}/apercu.png", include_in_schema=False)
+    def project_thumbnail(slug: str) -> Response:
+        try:
+            png = projects.thumbnail(slug)
+        except KeyError as exc:
+            raise HTTPException(404, "Projet introuvable.") from exc
+        if png is None:
+            raise HTTPException(404, "Pas d'aperçu.")
+        return Response(png, media_type="image/png", headers={"Cache-Control": "no-cache"})
+
+    @app.post("/api/projects/{slug}/open")
+    def open_project(slug: str) -> OpenedProject:
+        try:
+            project, data = projects.load(slug)
+        except (KeyError, OSError, ValueError) as exc:
+            raise HTTPException(404, f"Projet illisible : {exc}") from exc
+        height = profiles.get(project.settings.profile_id).height
+        doc = make_document(project.input, data, height)
+        doc_id = uuid.uuid4().hex
+        sessions[doc_id] = doc
+        return OpenedProject(
+            document=_import_result(doc_id, doc), settings=project.settings, name=project.name
         )
+
+    @app.get("/api/presets")
+    def list_presets() -> list[Preset]:
+        return presets.all()
+
+    @app.put("/api/presets")
+    def save_preset(preset: Preset) -> list[Preset]:
+        try:
+            return presets.save(preset)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.delete("/api/presets/{name}")
+    def delete_preset(name: str) -> list[Preset]:
+        return presets.delete(name)
 
     @app.post("/api/process")
     def process(req: ProcessRequest) -> ProcessResult:
-        s = session(req.doc_id)
+        session(req.doc_id)
+        job = jobs.start(req.doc_id)  # cancels the previous computation of this document
+        try:
+            return _process(req, job.tick)
+        except Cancelled as exc:
+            raise HTTPException(409, "Calcul annulé.") from exc
+        finally:
+            jobs.finish(req.doc_id, job)
+
+    def _process(req: ProcessRequest, tick: Tick) -> ProcessResult:
         profile = profiles.get(req.profile_id)
         sheet = (profile.width, profile.height)
-        result = run_cleanup(s.drawing, req.cleanup, sheet)
+        src, result = clean(req, profile, tick)
+        tick("Statistiques", None)
         # "before" is the placed input, on the same scale as "after", so lengths compare
-        placed = place(s.drawing, req.cleanup, sheet)
+        placed, _ = place(src.drawing, req.cleanup, sheet, src.frame)
         bounds = result.drawing.bounds()
+        view = None
+        if src.image_key and src.frame:
+            view = ImageView(
+                url=f"/api/image/{req.doc_id}/{src.image_key}.png",
+                original_url=f"/api/original/{req.doc_id}/{src.image_key}.jpg",
+                rect=result.transform.frame(src.frame),
+            )
+        shown = next((st for st in result.steps if st.id == req.step), result.steps[-1])
+        out_layers = result.drawing.layers
+        if shown.id == "result":
+            layers, removed, joined = out_layers, result.removed.layers, []
+        else:
+            layers = _step_layers(out_layers, shown.lines)
+            removed = _step_layers(out_layers, shown.removed)
+            joined = _step_layers(out_layers, shown.joined)
         return ProcessResult(
             sheet=sheet,
+            image=view,
             bounds=None if bounds is None else _machine_bounds(bounds, profile.height),
             before=compute_stats(placed, profile),
             after=compute_stats(result.drawing, profile),
-            layers=_geometry(result.drawing.layers),
-            removed=_geometry(result.removed.layers),
+            layers=_geometry(layers),
+            removed=_geometry(removed),
+            joined=_geometry(joined),
+            steps=[_step_summary(st) for st in result.steps],
+            step=shown.id,
         )
 
     @app.post("/api/lift-target")
     def lift_target(req: LiftTargetRequest) -> LiftTargetResult:
-        s = session(req.doc_id)
         profile = profiles.get(req.profile_id)
-        return suggest(s.drawing, req.cleanup, (profile.width, profile.height), req.target)
+        src = source(req, profile)
+        return suggest(
+            src.drawing, req.cleanup, (profile.width, profile.height), req.target, src.frame
+        )
 
     @app.post("/api/export/gcode", responses={422: {"model": ExportRefused}})
     def export_gcode(req: ExportRequest) -> Response:
         s = session(req.doc_id)
         profile = profiles.get(req.profile_id)
-        drawing = run_cleanup(s.drawing, req.cleanup, (profile.width, profile.height)).drawing
+        drawing = clean(req, profile)[1].drawing
         groups = [[la] for la in drawing.layers] if req.split_layers else [drawing.layers]
         files = [write_gcode(group, profile) for group in groups]
         issues = [issue for text in files for issue in validate_gcode(text, profile)]
@@ -218,10 +401,9 @@ def create_app(store: ProfileStore | None = None) -> FastAPI:
     def export_svg(req: ProcessRequest) -> Response:
         s = session(req.doc_id)
         profile = profiles.get(req.profile_id)
-        sheet = (profile.width, profile.height)
-        drawing = run_cleanup(s.drawing, req.cleanup, sheet).drawing
+        drawing = clean(req, profile)[1].drawing
         return Response(
-            write_svg(drawing, sheet),
+            write_svg(drawing, (profile.width, profile.height)),
             media_type="image/svg+xml",
             headers={"Content-Disposition": f'attachment; filename="{_safe_name(s.name)}_og.svg"'},
         )

@@ -1,9 +1,18 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   api,
   DEFAULT_CLEANUP,
+  DEFAULT_IMAGE,
   exportFile,
   type CleanupParams,
+  type GeneratorSpec,
+  type ImageParams,
+  type LayerSettings,
+  type Preset,
+  type ProjectInfo,
+  type Progress,
+  type Settings,
+  type StepSummary,
   type ExportRefused,
   type ImportResult,
   type LiftTargetResult,
@@ -11,11 +20,17 @@ import {
   type ProcessResult,
   type Stats,
 } from './api'
+import { Check, NumberField } from './fields'
 import { Histogram } from './Histogram'
+import { newLayer } from './layerDefaults'
+import { LayersEditor } from './layers'
 import { LAYER_COLORS, SMALL_LINE_MM } from './geometry'
 import { Preview, type PreviewOptions } from './Preview'
+import { PresetPanel, ProjectPanel, RecentProjects } from './projects'
+import { captureThumbnail } from './thumbnail'
+import { useHistory } from './useHistory'
 
-const ACCEPT = '.svg,.gcode,.nc,.ngc,.gc,.tap,.txt'
+const ACCEPT = '.svg,.gcode,.nc,.ngc,.gc,.tap,.txt,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff'
 
 function mm(v: number): string {
   return v >= 1000 ? `${(v / 1000).toFixed(2)} m` : `${v.toFixed(0)} mm`
@@ -27,66 +42,9 @@ function duration(s: number): string {
   return h ? `${h} h ${m.toString().padStart(2, '0')}` : `${m} min`
 }
 
-function NumberField(props: {
-  label: string
-  value: number
-  onChange: (v: number) => void
-  step?: number
-  min?: number
-  max?: number
-  unit?: string
-  hint?: string
-  help?: string
-}) {
-  const field = (
-    <label className="field" title={props.hint}>
-      <span>{props.label}</span>
-      <span className="input-unit">
-        <input
-          type="number"
-          value={props.value}
-          step={props.step ?? 0.1}
-          min={props.min ?? 0}
-          max={props.max}
-          onChange={(e) => {
-            const v = e.target.valueAsNumber
-            if (!Number.isNaN(v)) props.onChange(v)
-          }}
-        />
-        {props.unit && <small>{props.unit}</small>}
-      </span>
-    </label>
-  )
-  return props.help ? <Help text={props.help}>{field}</Help> : field
-}
-
-/** A setting with its description shown underneath. */
-function Help({ text, children }: { text: string; children: React.ReactNode }) {
-  return (
-    <div className="setting">
-      {children}
-      <p className="help">{text}</p>
-    </div>
-  )
-}
-
-function Check(props: {
-  label: string
-  checked: boolean
-  onChange: (v: boolean) => void
-  hint?: string
-  help?: string
-}) {
-  const check = (
-    <label className="check" title={props.hint}>
-      <input type="checkbox" checked={props.checked} onChange={(e) => props.onChange(e.target.checked)} />
-      {props.label}
-    </label>
-  )
-  return props.help ? <Help text={props.help}>{check}</Help> : check
-}
-
-function StatsTable({ before, after, alert }: { before: Stats; after: Stats; alert: number }) {
+function StatsTable({ before, after, alert, feed }: { before: Stats; after: Stats; alert: number; feed: number }) {
+  // G1 moves the controller must take in per second while drawing: high values strain the link
+  const rate = (s: Stats['total']) => (s.draw_length > 0 ? s.segments / (s.draw_length / (feed / 60)) : 0)
   const rows: [string, (s: Stats['total']) => string, boolean?][] = [
     ['Tracés et levées', (s) => s.lifts.toString()],
     [`Tracés < ${SMALL_LINE_MM} mm`, (s) => s.small.toString(), true],
@@ -94,6 +52,8 @@ function StatsTable({ before, after, alert }: { before: Stats; after: Stats; ale
     ['Longueur à vide', (s) => mm(s.travel_length)],
     ['Durée estimée', (s) => duration(s.duration)],
     ['Tracés hors feuille', (s) => s.out_of_sheet.toString()],
+    ['Lignes G-code', (s) => s.gcode_lines.toLocaleString('fr-FR')],
+    ['Segments G1 par seconde', (s) => Math.round(rate(s)).toString()],
   ]
   const multi = after.layers.length > 1
   return (
@@ -157,14 +117,68 @@ function Placement(props: {
   )
 }
 
+/** One row per pipeline step, with what it changed; a click shows that step (APE-7). */
+function StepsTable(props: {
+  steps: StepSummary[]
+  shown: string
+  hasImage: boolean
+  onShow: (id: string) => void
+}) {
+  return (
+    <table className="steps">
+      <caption>Étapes : cliquez pour afficher la sortie d'une étape</caption>
+      <thead>
+        <tr>
+          <th>Étape</th>
+          <th>Tracés</th>
+          <th>&lt; {SMALL_LINE_MM} mm</th>
+          <th>Longueur</th>
+          <th>Changement</th>
+        </tr>
+      </thead>
+      <tbody>
+        {props.hasImage && (
+          <tr className={props.shown === 'image' ? 'shown' : ''} onClick={() => props.onShow('image')}>
+            <th>Image pré-traitée</th>
+            <td colSpan={4} className="muted">
+              niveaux de gris après les réglages d'image
+            </td>
+          </tr>
+        )}
+        {props.steps.map((st, i) => {
+          const prev = props.steps[i - 1]
+          const delta = prev ? st.traces - prev.traces : 0
+          return (
+            <tr key={st.id} className={props.shown === st.id ? 'shown' : ''} onClick={() => props.onShow(st.id)}>
+              <th>{st.label}</th>
+              <td>{st.traces}</td>
+              <td>{st.small}</td>
+              <td>{mm(st.draw_length)}</td>
+              <td>
+                {st.removed > 0 && <span className="removed-text">−{st.removed} supprimés </span>}
+                {st.joined > 0 && <span className="joined-text">{st.joined} reliés </span>}
+                {prev && delta !== 0 && <span className="muted">({delta > 0 ? '+' : ''}{delta})</span>}
+              </td>
+            </tr>
+          )
+        })}
+      </tbody>
+    </table>
+  )
+}
+
 export default function App() {
   const [profiles, setProfiles] = useState<MachineProfile[]>([])
   const [profileId, setProfileId] = useState<string>('')
   const [editProfile, setEditProfile] = useState<MachineProfile | null>(null)
   const [doc, setDoc] = useState<ImportResult | null>(null)
   const [cleanup, setCleanup] = useState<CleanupParams>(DEFAULT_CLEANUP)
+  const [image, setImage] = useState<ImageParams>(DEFAULT_IMAGE)
+  const [generators, setGenerators] = useState<GeneratorSpec[]>([])
+  const [layers, setLayers] = useState<LayerSettings[]>([newLayer(1, undefined)])
   const [result, setResult] = useState<ProcessResult | null>(null)
   const [busy, setBusy] = useState(false)
+  const [progress, setProgress] = useState<Progress | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [dragging, setDragging] = useState(false)
   const [smallAlert, setSmallAlert] = useState(100)
@@ -174,7 +188,24 @@ export default function App() {
     showTravel: false,
     showSmall: true,
     showRemoved: true,
+    imageOpacity: 0.35,
+    imageOnly: false,
+    originalImage: false,
   })
+  const [viewStep, setViewStep] = useState<string | null>(null) // null: the result
+  const [projects, setProjects] = useState<ProjectInfo[]>([])
+  const [projectName, setProjectName] = useState('')
+  const [projectMsg, setProjectMsg] = useState<string | null>(null)
+  const [presets, setPresets] = useState<Preset[]>([])
+
+  const snapshot = useMemo(() => ({ cleanup, image, layers }), [cleanup, image, layers])
+  const restore = useCallback((snap: typeof snapshot) => {
+    setCleanup(snap.cleanup)
+    setImage(snap.image)
+    setLayers(snap.layers)
+  }, [])
+  const history = useHistory(snapshot, restore)
+  const resetHistory = history.reset
   const [target, setTarget] = useState(500)
   const [lift, setLift] = useState<LiftTargetResult | null>(null)
   const [liftBusy, setLiftBusy] = useState(false)
@@ -192,6 +223,8 @@ export default function App() {
 
   const set = <K extends keyof CleanupParams>(key: K) => (v: CleanupParams[K]) =>
     setCleanup((c) => ({ ...c, [key]: v }))
+  const setImg = <K extends keyof ImageParams>(key: K) => (v: ImageParams[K]) =>
+    setImage((c) => ({ ...c, [key]: v }))
 
   useEffect(() => {
     api
@@ -201,9 +234,25 @@ export default function App() {
         setProfileId(p[0]?.id ?? '')
       })
       .catch((e: Error) => setError(e.message))
+    api.projects().then(setProjects).catch(() => setProjects([]))
+    api.presets().then(setPresets).catch(() => setPresets([]))
+    api
+      .generators()
+      .then((g) => {
+        setGenerators(g)
+        if (g[0]) setLayers([newLayer(1, g[0])])
+      })
+      .catch((e: Error) => setError(e.message))
   }, [])
 
   const profile = profiles.find((p) => p.id === profileId)
+  const settings: Settings = { profile_id: profileId, cleanup, image, layers }
+  // size on the paper of one pixel of the working image, to show px settings in mm
+  const mmPerPx =
+    result?.image && doc?.size
+      ? (result.image.rect[2] - result.image.rect[0]) /
+        ((image.resolution * doc.size[0]) / Math.max(doc.size[0], doc.size[1]))
+      : null
 
   // Every change of a setting recomputes the cleanup, debounced, cancelling the previous call.
   useEffect(() => {
@@ -214,21 +263,49 @@ export default function App() {
       abort.current = ctrl
       setBusy(true)
       api
-        .process(doc.doc_id, profileId, cleanup, ctrl.signal)
+        .process(
+          doc.doc_id,
+          { profile_id: profileId, cleanup, image, layers },
+          viewStep === 'image' ? null : viewStep,
+          ctrl.signal,
+        )
         .then((r) => {
           setResult(r)
           setError(null)
           setRefused(null)
         })
         .catch((e: Error) => {
-          if (e.name !== 'AbortError') setError(e.message)
+          if (e.name !== 'AbortError' && e.message !== 'Calcul annulé.') setError(e.message)
         })
         .finally(() => {
-          if (abort.current === ctrl) setBusy(false)
+          if (abort.current === ctrl) {
+            setBusy(false)
+            setProgress(null)
+          }
         })
     }, 200)
     return () => clearTimeout(timer)
-  }, [doc, profileId, cleanup])
+  }, [doc, profileId, cleanup, image, layers, viewStep])
+
+  // Long computations show where they are (ARC-3, GEN-5).
+  useEffect(() => {
+    if (!busy || !doc) return
+    const timer = setInterval(() => {
+      api
+        .progress(doc.doc_id)
+        .then(setProgress)
+        .catch(() => setProgress(null))
+    }, 300)
+    return () => clearInterval(timer)
+  }, [busy, doc])
+
+  const cancelCompute = () => {
+    if (!doc) return
+    abort.current?.abort()
+    void api.cancel(doc.doc_id)
+    setBusy(false)
+    setProgress(null)
+  }
 
   const importFile = useCallback(
     async (file: File) => {
@@ -241,21 +318,78 @@ export default function App() {
         const sheet = profile ?? { width: 300, height: 210 }
         const b = res.bounds
         const outside = b !== null && (b[0] < 0 || b[1] < 0 || b[2] > sheet.width || b[3] > sheet.height)
-        setCleanup((c) => ({ ...c, fit: res.kind === 'svg' && outside }))
+        setCleanup((c) => ({ ...c, fit: res.kind === 'image' || (res.kind === 'svg' && outside) }))
         setPreview((p) => ({ ...p, visible: {} }))
+        setViewStep(null)
+        setProjectName(res.name.replace(/\.[^.]+$/, ''))
+        setProjectMsg(null)
+        resetHistory()
         setDoc(res)
       } catch (e) {
         setError((e as Error).message)
       }
     },
-    [profileId, profile],
+    [profileId, profile, resetHistory],
   )
+
+  const openProject = async (slug: string) => {
+    setError(null)
+    setLift(null)
+    setExportMsg(null)
+    try {
+      const opened = await api.openProject(slug)
+      const st = opened.settings
+      if (st.profile_id && profiles.some((p) => p.id === st.profile_id)) setProfileId(st.profile_id)
+      setCleanup(st.cleanup)
+      setImage(st.image)
+      setLayers(st.layers)
+      setPreview((p) => ({ ...p, visible: {} }))
+      setViewStep(null)
+      setProjectName(opened.name)
+      setProjectMsg(null)
+      resetHistory()
+      setResult(null)
+      setDoc(opened.document)
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+
+  const saveProject = async () => {
+    if (!doc) return
+    try {
+      const info = await api.saveProject(doc.doc_id, projectName.trim(), settings, captureThumbnail())
+      setProjectMsg(`Enregistré dans ${info.slug}.`)
+      setProjects(await api.projects())
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+
+  const applyPreset = (preset: Preset) => {
+    setCleanup(preset.cleanup)
+    setImage(preset.image)
+    setLayers(preset.layers)
+  }
+
+  const savePreset = async (name: string) => {
+    try {
+      setPresets(await api.savePreset({ name, builtin: false, cleanup, image, layers }))
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+
+  const deletePreset = async (name: string) => {
+    if (!confirm(`Supprimer le préréglage « ${name} » ?`)) return
+    setPresets(await api.deletePreset(name))
+  }
 
   const runLiftTarget = async () => {
     if (!doc) return
     setLiftBusy(true)
     try {
-      setLift(await api.liftTarget(doc.doc_id, profileId, cleanup, target))
+      setLift(await api.liftTarget(doc.doc_id, settings, target))
     } catch (e) {
       setError((e as Error).message)
     } finally {
@@ -269,8 +403,7 @@ export default function App() {
     setExportMsg(null)
     const out = await exportFile(kind, {
       doc_id: doc.doc_id,
-      profile_id: profileId,
-      cleanup,
+      ...settings,
       split_layers: split,
     })
     if (out.ok) setExportMsg(kind === 'gcode' ? 'G-code validé et téléchargé.' : 'SVG téléchargé.')
@@ -316,13 +449,23 @@ export default function App() {
     >
       <aside className="sidebar">
         <header>
-          <h1>OG-coder</h1>
+          <div className="row title-row">
+            <h1>OG-coder</h1>
+            <span className="undo">
+              <button disabled={!history.canUndo} onClick={history.undo} title="Annuler le dernier réglage (Ctrl+Z)">
+                ↶
+              </button>
+              <button disabled={!history.canRedo} onClick={history.redo} title="Rétablir (Ctrl+Y)">
+                ↷
+              </button>
+            </span>
+          </div>
         </header>
 
         <section>
           <h2>Entrée</h2>
           <label className="file-button">
-            Importer un SVG ou un G-code
+            Importer une image, un SVG ou un G-code
             <input
               type="file"
               accept={ACCEPT}
@@ -333,13 +476,35 @@ export default function App() {
               }}
             />
           </label>
-          <p className="muted small">ou glisser-déposer le fichier dans la fenêtre</p>
+          <p className="muted small">ou glisser-déposer le fichier dans la fenêtre. Images : PNG, JPG, WebP, BMP, TIFF.</p>
           {doc && (
             <p className="small">
-              <strong>{doc.name}</strong> · {doc.kind === 'svg' ? 'SVG' : 'G-code'} · {doc.layers}{' '}
-              calque{doc.layers > 1 ? 's' : ''}
+              <strong>{doc.name}</strong> ·{' '}
+              {doc.kind === 'image' && doc.size
+                ? `image ${doc.size[0]} × ${doc.size[1]} px`
+                : `${doc.kind === 'svg' ? 'SVG' : 'G-code'} · ${doc.layers} calque${doc.layers > 1 ? 's' : ''}`}
             </p>
           )}
+        </section>
+
+        {doc && (
+          <section>
+            <h2>Projet</h2>
+            <ProjectPanel
+              name={projectName}
+              onName={setProjectName}
+              onSave={saveProject}
+              canSave={result !== null}
+              message={projectMsg}
+              projects={projects}
+              onOpen={openProject}
+            />
+          </section>
+        )}
+
+        <section>
+          <h2>Préréglages</h2>
+          <PresetPanel presets={presets} onApply={applyPreset} onSave={savePreset} onDelete={deletePreset} />
         </section>
 
         <section>
@@ -396,6 +561,107 @@ export default function App() {
             </div>
           )}
         </section>
+
+        {doc?.kind === 'image' && (
+          <>
+            <section>
+              <h2>Image</h2>
+              <div className="row framing">
+                <button
+                  onClick={() => setImage((c) => ({ ...c, rotate: (c.rotate + 3) % 4 }))}
+                  title="Quart de tour vers la gauche"
+                >
+                  ↺
+                </button>
+                <button
+                  onClick={() => setImage((c) => ({ ...c, rotate: (c.rotate + 1) % 4 }))}
+                  title="Quart de tour vers la droite"
+                >
+                  ↻
+                </button>
+                <Check label="Miroir ↔" checked={image.mirror_x} onChange={setImg('mirror_x')} />
+                <Check label="Miroir ↕" checked={image.mirror_y} onChange={setImg('mirror_y')} />
+              </div>
+              <div className="crop">
+                <NumberField label="Recadrer à gauche" unit="%" step={1} max={95} value={image.crop_left} onChange={setImg('crop_left')} />
+                <NumberField label="à droite" unit="%" step={1} max={95} value={image.crop_right} onChange={setImg('crop_right')} />
+                <NumberField label="en haut" unit="%" step={1} max={95} value={image.crop_top} onChange={setImg('crop_top')} />
+                <NumberField label="en bas" unit="%" step={1} max={95} value={image.crop_bottom} onChange={setImg('crop_bottom')} />
+              </div>
+              <p className="help">
+                ENT-5 : tourne par quart de tour, retourne en miroir et rogne chaque bord de l'image d'un pourcentage,
+                avant tout autre réglage.
+              </p>
+              <NumberField
+                label="Résolution"
+                unit="px"
+                step={100}
+                min={200}
+                max={2000}
+                value={image.resolution}
+                onChange={setImg('resolution')}
+                help="Taille du grand côté pour le calcul. Plus elle est haute, plus il y a de détails, mais aussi de bruit et de petits tracés. L'ancienne chaîne agrandissait 04 à 1 500 px."
+              />
+              <NumberField
+                label="Flou"
+                unit="px"
+                step={0.5}
+                max={20}
+                value={image.blur}
+                onChange={setImg('blur')}
+                help="Adoucit l'image avant le seuil : efface le grain et les artefacts JPEG, qui donnent sinon des poussières. 0 : désactivé."
+              />
+              <NumberField
+                label="Luminosité"
+                unit="%"
+                step={5}
+                min={-100}
+                max={100}
+                value={image.brightness}
+                onChange={setImg('brightness')}
+                help="Éclaircit (positif) ou assombrit (négatif) toute l'image : moins ou plus d'encre au même seuil."
+              />
+              <NumberField
+                label="Contraste"
+                unit="%"
+                step={5}
+                min={-100}
+                max={100}
+                value={image.contrast}
+                onChange={setImg('contrast')}
+                help="Écarte (positif) ou rapproche (négatif) les gris clairs et sombres du gris moyen."
+              />
+              <NumberField
+                label="Gamma"
+                step={0.1}
+                min={0.1}
+                max={5}
+                value={image.gamma}
+                onChange={setImg('gamma')}
+                help="Agit sur les gris moyens seulement : au-dessus de 1 ils s'éclaircissent, en dessous ils s'assombrissent. 1 : sans effet."
+              />
+              <NumberField
+                label="Contraste local"
+                step={5}
+                max={100}
+                value={image.clahe}
+                onChange={setImg('clahe')}
+                help="PRE-2 (CLAHE) : relève le contraste zone par zone, pour une image terne ou mal éclairée. Plus la valeur est haute, plus l'effet est fort. 0 : désactivé."
+              />
+              <Check
+                label="Inverser"
+                checked={image.invert}
+                onChange={setImg('invert')}
+                help="Échange le clair et le sombre, pour un dessin blanc sur fond noir."
+              />
+            </section>
+
+            <section>
+              <h2>Calques et techniques</h2>
+              <LayersEditor layers={layers} onChange={setLayers} generators={generators} mmPerPx={mmPerPx} />
+            </section>
+          </>
+        )}
 
         <section>
           <h2>Placement</h2>
@@ -559,7 +825,12 @@ export default function App() {
         {error && <div className="error">{error}</div>}
         {!result && (
           <div className="empty">
-            <p>Importez un SVG ou un G-code pour voir ses tracés.</p>
+            <RecentProjects projects={projects} onOpen={openProject} />
+            <p>
+              {busy
+                ? `Calcul en cours${progress ? ` : ${progress.stage}, ${progress.elapsed.toFixed(0)} s` : '…'}`
+                : 'Importez une image, un SVG ou un G-code pour voir ses tracés.'}
+            </p>
           </div>
         )}
         {result && (
@@ -577,18 +848,61 @@ export default function App() {
               <span className="sep" />
               <Check label="Trajets à vide" hint="Déplacements stylo levé, en pointillés bleus, dans l'ordre de tracé" checked={preview.showTravel} onChange={(v) => setPreview((p) => ({ ...p, showTravel: v }))} />
               <Check label={`Tracés < ${SMALL_LINE_MM} mm`} hint="Petits tracés surlignés en rouge : ce sont eux qui multiplient les levées" checked={preview.showSmall} onChange={(v) => setPreview((p) => ({ ...p, showSmall: v }))} />
-              <Check label="Supprimés" hint="Tracés et morceaux retirés par la longueur minimale et les superpositions, en orange" checked={preview.showRemoved} onChange={(v) => setPreview((p) => ({ ...p, showRemoved: v }))} />
+              <Check label="Changements" hint="En orange, ce qui a été supprimé (longueur minimale, superpositions) ; en vert, les tracés obtenus en en reliant plusieurs (regroupement, fusion), dans la vue par étape" checked={preview.showRemoved} onChange={(v) => setPreview((p) => ({ ...p, showRemoved: v }))} />
+              {result.image && (
+                <Check
+                  label="Originale"
+                  hint="PRE-6 : montre l'image importée au lieu de l'image traitée"
+                  checked={preview.originalImage}
+                  onChange={(v) => setPreview((p) => ({ ...p, originalImage: v }))}
+                />
+              )}
+              {result.image && (
+                <label className="field" title="Transparence de l'image source sous les tracés">
+                  <span>Image</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={preview.imageOpacity}
+                    onChange={(e) => setPreview((p) => ({ ...p, imageOpacity: e.target.valueAsNumber }))}
+                  />
+                </label>
+              )}
               <NumberField label="Trait" unit="mm" step={0.05} hint="Largeur du trait dans l'aperçu : mettez celle de votre stylo pour juger la densité" value={preview.penWidth} onChange={(v) => setPreview((p) => ({ ...p, penWidth: v }))} />
-              {busy && <span className="muted">calcul…</span>}
+              {busy && (
+                <span className="progress">
+                  {progress && progress.elapsed > 0.8 ? (
+                    <>
+                      <span>
+                        {progress.stage}
+                        {progress.fraction !== null && ` ${Math.round(progress.fraction * 100)} %`} ·{' '}
+                        {progress.elapsed.toFixed(0)} s
+                      </span>
+                      {progress.fraction !== null && <progress value={progress.fraction} max={1} />}
+                      <button onClick={cancelCompute}>Annuler</button>
+                    </>
+                  ) : (
+                    <span className="muted">calcul…</span>
+                  )}
+                </span>
+              )}
             </div>
-            <Preview result={result} options={preview} onMove={shiftBy} />
+            <Preview result={result} options={{ ...preview, imageOnly: viewStep === 'image' }} onMove={shiftBy} />
             <div className="bottom">
               <div>
                 <div className={`small-counter${result.after.total.small > smallAlert ? ' alert' : ''}`}>
                   <strong>{result.after.total.small}</strong> tracés de moins de {SMALL_LINE_MM} mm
                   <NumberField label="alerte au-delà de" step={10} value={smallAlert} onChange={setSmallAlert} />
                 </div>
-                <StatsTable before={result.before} after={result.after} alert={smallAlert} />
+                <StatsTable before={result.before} after={result.after} alert={smallAlert} feed={profile?.feed ?? 1500} />
+                <StepsTable
+                  steps={result.steps}
+                  shown={viewStep === 'image' ? 'image' : result.step}
+                  hasImage={result.image !== null}
+                  onShow={(id) => setViewStep(id === 'result' ? null : id)}
+                />
               </div>
               <Histogram before={result.before.lengths} after={result.after.lengths} minLength={cleanup.min_length} />
             </div>

@@ -12,7 +12,7 @@ output line is shorter than it.
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import shapely
@@ -23,6 +23,7 @@ from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 
 from .model import Drawing, Layer, Line, line_length
+from .progress import Tick, no_tick
 
 SMOOTH_SIMPLIFY_MM = 0.02  # below what the pen can show
 
@@ -47,24 +48,43 @@ class CleanupParams(BaseModel):
 class CleanupResult:
     drawing: Drawing
     removed: Drawing  # lines and pieces deleted by NET-2 and NET-4, for display
+    transform: Transform  # placement applied to the input
+    steps: list[Step]  # APE-7: output of each step, in order, ending with "result"
 
 
-def fit_to_sheet(drawing: Drawing, width: float, height: float, margin: float) -> Drawing:
-    bounds = drawing.bounds()
-    if bounds is None:
-        return drawing
-    x0, y0, x1, y1 = bounds
-    w, h = max(x1 - x0, 1e-9), max(y1 - y0, 1e-9)
-    avail_w, avail_h = max(width - 2 * margin, 1e-9), max(height - 2 * margin, 1e-9)
-    s = min(avail_w / w, avail_h / h)
-    offset = complex((width - w * s) / 2, (height - h * s) / 2)
-    origin = complex(x0, y0)
-    return Drawing(
-        [
-            Layer(la.id, la.name, [(ln - origin) * s + offset for ln in la.lines])
-            for la in drawing.layers
-        ]
-    )
+Frame = tuple[float, float, float, float]  # x0, y0, x1, y1 in mm
+
+
+@dataclass(frozen=True)
+class Transform:
+    """p -> p * k + t, on complex points in mm."""
+
+    k: float = 1.0
+    t: complex = 0j
+
+    def then(self, k: float, t: complex) -> Transform:
+        return Transform(self.k * k, self.t * k + t)
+
+    def frame(self, f: Frame) -> Frame:
+        a = complex(f[0], f[1]) * self.k + self.t
+        b = complex(f[2], f[3]) * self.k + self.t
+        return (a.real, a.imag, b.real, b.imag)
+
+
+def placement(frame: Frame, params: CleanupParams, sheet: tuple[float, float]) -> Transform:
+    """Fit the frame to the sheet if asked, scale around its centre, then shift (PLA-1)."""
+    width, height = sheet
+    tr = Transform()
+    if params.fit:
+        x0, y0, x1, y1 = frame
+        w, h = max(x1 - x0, 1e-9), max(y1 - y0, 1e-9)
+        s = min(max(width - 2 * params.margin, 1e-9) / w, max(height - 2 * params.margin, 1e-9) / h)
+        tr = Transform(s, complex((width - w * s) / 2, (height - h * s) / 2) - complex(x0, y0) * s)
+        frame = tr.frame(frame)
+    centre = complex((frame[0] + frame[2]) / 2, (frame[1] + frame[3]) / 2)
+    k = params.scale / 100
+    shift = complex(params.offset_x, -params.offset_y)  # page Y points down
+    return tr.then(k, centre - centre * k + shift)
 
 
 def _endpoints(lines: list[Line]) -> np.ndarray:
@@ -82,26 +102,27 @@ def _concat(parts: list[Line]) -> Line:
     return np.concatenate(out)
 
 
-def place(drawing: Drawing, params: CleanupParams, sheet: tuple[float, float]) -> Drawing:
-    """Fit to the sheet if asked, then scale around the centre, then shift (PLA-1)."""
-    if params.fit:
-        drawing = fit_to_sheet(drawing, *sheet, params.margin)
-    bounds = drawing.bounds()
-    if bounds is None or (params.scale == 100 and params.offset_x == 0 and params.offset_y == 0):
-        return drawing
-    x0, y0, x1, y1 = bounds
-    centre = complex((x0 + x1) / 2, (y0 + y1) / 2)
-    k = params.scale / 100
-    shift = complex(params.offset_x, -params.offset_y)  # page Y points down
-    return Drawing(
-        [
-            Layer(la.id, la.name, [(ln - centre) * k + centre + shift for ln in la.lines])
-            for la in drawing.layers
-        ]
-    )
+def place(
+    drawing: Drawing,
+    params: CleanupParams,
+    sheet: tuple[float, float],
+    frame: Frame | None = None,
+) -> tuple[Drawing, Transform]:
+    """Apply the placement. The frame defaults to the drawing bounds; for an image it is
+    the whole image, so the image and its lines move together."""
+    frame = frame or drawing.bounds()
+    if frame is None:
+        return drawing, Transform()
+    tr = placement(frame, params, sheet)
+    placed = [Layer(la.id, la.name, [ln * tr.k + tr.t for ln in la.lines]) for la in drawing.layers]
+    return Drawing(placed), tr
 
 
 def merge_lines(lines: list[Line], tolerance: float) -> list[Line]:
+    return merge_lines_marked(lines, tolerance)[0]
+
+
+def merge_lines_marked(lines: list[Line], tolerance: float) -> tuple[list[Line], list[bool]]:
     """Join lines whose ends are within `tolerance`, flipping them when needed.
 
     Same result as vpype's linemerge, but the closest pairs of ends are joined
@@ -111,12 +132,12 @@ def merge_lines(lines: list[Line], tolerance: float) -> list[Line]:
     lines = [ln for ln in lines if len(ln) >= 1]
     n = len(lines)
     if tolerance <= 0 or n < 2:
-        return lines
+        return lines, [False] * n
     ends = _endpoints(lines)
     pairs = cKDTree(ends).query_pairs(tolerance, output_type="ndarray")
     pairs = pairs[pairs[:, 0] // 2 != pairs[:, 1] // 2]
     if not len(pairs):
-        return lines
+        return lines, [False] * n
     gaps = np.hypot(*(ends[pairs[:, 0]] - ends[pairs[:, 1]]).T)
     link = np.full(2 * n, -1)
     parent = np.arange(n)
@@ -137,6 +158,7 @@ def merge_lines(lines: list[Line], tolerance: float) -> list[Line]:
         parent[ra] = rb
 
     out: list[Line] = []
+    joined: list[bool] = []
     visited = np.zeros(n, dtype=bool)
     for i in range(n):
         if visited[i] or (link[2 * i] >= 0 and link[2 * i + 1] >= 0):
@@ -151,7 +173,8 @@ def merge_lines(lines: list[Line], tolerance: float) -> list[Line]:
                 break
             e = int(nxt)
         out.append(_concat(parts))
-    return out
+        joined.append(len(parts) > 1)
+    return out, joined
 
 
 def filter_short(lines: list[Line], min_length: float) -> tuple[list[Line], list[Line]]:
@@ -209,7 +232,9 @@ def _to_line(geom: LineString) -> Line:
     return xy[:, 0] + 1j * xy[:, 1]
 
 
-def remove_overlaps(lines: list[Line], tolerance: float) -> tuple[list[Line], list[Line]]:
+def remove_overlaps(
+    lines: list[Line], tolerance: float, tick: Tick = no_tick
+) -> tuple[list[Line], list[Line]]:
     """Drop the parts of each line that run within `tolerance` of an earlier line."""
     if tolerance <= 0:
         return lines, []
@@ -225,7 +250,9 @@ def remove_overlaps(lines: list[Line], tolerance: float) -> tuple[list[Line], li
         i1, j1 = int((x1 + tolerance) // cell), int((y1 + tolerance) // cell)
         return [(i, j) for i in range(i0, i1 + 1) for j in range(j0, j1 + 1)]
 
-    for ln in lines:
+    for n, ln in enumerate(lines):
+        if n % 500 == 0:
+            tick("Superpositions", n / len(lines))
         geom = LineString(np.column_stack([ln.real, ln.imag]))
         near = list({i for c in cells(geom) for i in grid.get(c, ())})
         hits: list[BaseGeometry] = []
@@ -292,30 +319,92 @@ def sort_lines(lines: list[Line], start: complex, reloop: bool) -> tuple[list[Li
     return out, pos
 
 
-def clean_lines(lines: list[Line], params: CleanupParams) -> tuple[list[Line], list[Line]]:
+@dataclass
+class Step:
+    """Output of one pipeline step, per layer, with what the step changed (APE-7)."""
+
+    id: str
+    label: str
+    lines: list[list[Line]] = field(default_factory=list)
+    removed: list[list[Line]] = field(default_factory=list)  # deleted by this step
+    joined: list[list[Line]] = field(default_factory=list)  # output lines made by joining
+
+
+class _Recorder:
+    def __init__(self) -> None:
+        self.steps: dict[str, Step] = {}
+
+    def __call__(
+        self,
+        step_id: str,
+        label: str,
+        lines: list[Line],
+        removed: list[Line] | None = None,
+        joined: list[Line] | None = None,
+    ) -> None:
+        step = self.steps.setdefault(step_id, Step(step_id, label))
+        step.lines.append(lines)
+        step.removed.append(removed or [])
+        step.joined.append(joined or [])
+
+
+def _joins(lines: list[Line], tolerance: float) -> tuple[list[Line], list[Line]]:
+    out, joined = merge_lines_marked(lines, tolerance)
+    return out, [ln for ln, j in zip(out, joined, strict=True) if j]
+
+
+def clean_lines(
+    lines: list[Line],
+    params: CleanupParams,
+    record: _Recorder | None = None,
+    tick: Tick = no_tick,
+) -> tuple[list[Line], list[Line]]:
     """Steps NET-7 to OPT-1 on one layer. Returns kept and removed lines."""
-    lines = merge_lines(lines, params.group_tolerance)
+    rec = record or _Recorder()
+    rec("input", "Entrée", lines)
+    if params.group_tolerance > 0:
+        tick("Regroupement", None)
+        lines, joined = _joins(lines, params.group_tolerance)
+        rec("group", "Regroupement", lines, joined=joined)
     if params.smooth or params.simplify:
         # each smoothing pass doubles the points: always simplify a little after it
         tolerance = max(params.simplify, SMOOTH_SIMPLIFY_MM) if params.smooth else params.simplify
+        tick("Lissage et simplification", None)
         lines = [simplify(chaikin(ln, params.smooth), tolerance) for ln in lines]
-    lines, overlapped = remove_overlaps(lines, params.overlap_tolerance)
+        rec("smooth", "Lissage et simplification", lines)
+    lines, overlapped = remove_overlaps(lines, params.overlap_tolerance, tick)
+    if params.overlap_tolerance > 0:
+        rec("overlaps", "Superpositions", lines, removed=overlapped)
     lines, short = filter_short(lines, params.min_length)
-    lines = merge_lines(lines, params.merge_tolerance)
+    if params.min_length > 0:
+        rec("min_length", "Longueur minimale", lines, removed=short)
+    if params.merge_tolerance > 0:
+        tick("Fusion", None)
+        lines, joined = _joins(lines, params.merge_tolerance)
+        rec("merge", "Fusion", lines, joined=joined)
     return lines, overlapped + short
 
 
 def run_cleanup(
-    drawing: Drawing, params: CleanupParams, sheet: tuple[float, float]
+    drawing: Drawing,
+    params: CleanupParams,
+    sheet: tuple[float, float],
+    frame: Frame | None = None,
+    tick: Tick = no_tick,
 ) -> CleanupResult:
     height = sheet[1]
-    drawing = place(drawing, params, sheet)
+    drawing, transform = place(drawing, params, sheet, frame)
     pen = complex(0, height)  # machine origin, bottom-left of the sheet
     out_layers, removed_layers = [], []
+    record = _Recorder()
     for layer in drawing.layers:
-        kept, removed = clean_lines(layer.lines, params)
+        kept, removed = clean_lines(layer.lines, params, record, tick)
         if params.sort:
+            tick("Ordre des tracés", None)
             kept, pen = sort_lines(kept, pen, params.reloop)
+        record("result", "Résultat", kept)
         out_layers.append(Layer(layer.id, layer.name, kept))
         removed_layers.append(Layer(layer.id, layer.name, removed))
-    return CleanupResult(Drawing(out_layers), Drawing(removed_layers))
+    return CleanupResult(
+        Drawing(out_layers), Drawing(removed_layers), transform, list(record.steps.values())
+    )

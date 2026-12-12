@@ -6,7 +6,7 @@ import math
 
 from pydantic import BaseModel
 
-from .cleanup import CleanupParams, merge_lines, place
+from .cleanup import CleanupParams, Frame, merge_lines, place
 from .model import Drawing, line_length
 
 GROUP_TOLERANCES = [0.0, 0.1, 0.2, 0.3, 0.5, 0.75, 1.0, 1.5, 2.0]
@@ -27,7 +27,11 @@ class LiftTargetResult(BaseModel):
 
 
 def suggest(
-    drawing: Drawing, params: CleanupParams, sheet: tuple[float, float], target: int
+    drawing: Drawing,
+    params: CleanupParams,
+    sheet: tuple[float, float],
+    target: int,
+    frame: Frame | None = None,
 ) -> LiftTargetResult:
     """For each group tolerance, the smallest minimum length that reaches the target.
 
@@ -36,7 +40,7 @@ def suggest(
     and minimum length only; the other steps barely change the count, and the
     statistics give the exact count once the pair is applied.
     """
-    drawing = place(drawing, params, sheet)
+    drawing, _ = place(drawing, params, sheet, frame)
     original = sum(line_length(ln) for ln in drawing.all_lines())
     candidates: list[LiftCandidate] = []
     for tol in GROUP_TOLERANCES:

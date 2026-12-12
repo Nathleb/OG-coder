@@ -32,6 +32,83 @@ export const DEFAULT_CLEANUP: CleanupParams = {
   reloop: true,
 }
 
+export interface ImageParams {
+  crop_left: number // %
+  crop_top: number
+  crop_right: number
+  crop_bottom: number
+  rotate: number // quarter turns clockwise
+  mirror_x: boolean
+  mirror_y: boolean
+  resolution: number
+  blur: number
+  brightness: number
+  contrast: number
+  gamma: number
+  invert: boolean
+  clahe: number // local contrast, 0 is off
+}
+
+export const DEFAULT_IMAGE: ImageParams = {
+  crop_left: 0,
+  crop_top: 0,
+  crop_right: 0,
+  crop_bottom: 0,
+  rotate: 0,
+  mirror_x: false,
+  mirror_y: false,
+  resolution: 1500,
+  blur: 0,
+  brightness: 0,
+  contrast: 0,
+  gamma: 1,
+  invert: false,
+  clahe: 0,
+}
+
+export type ParamValue = number | boolean
+
+/** A generator parameter, as the generator declares it (GEN-1). */
+export interface ParamSpec {
+  name: string
+  label: string
+  type: 'float' | 'int' | 'bool'
+  default: ParamValue
+  min: number | null
+  max: number | null
+  step: number | null
+  unit: string
+  help: string
+}
+
+export interface GeneratorSpec {
+  id: string
+  name: string
+  description: string
+  params: ParamSpec[]
+}
+
+export interface GeneratorChoice {
+  id: string
+  params: Record<string, ParamValue>
+}
+
+/** A layer of an image document: a zone of grey and its techniques (GEN-3, GEN-4). */
+export interface LayerSettings {
+  name: string
+  darker_than: number // %
+  lighter_than: number // %
+  generators: GeneratorChoice[]
+}
+
+/** Everything the backend needs to recompute a document. */
+export interface Settings {
+  profile_id: string
+  cleanup: CleanupParams
+  image: ImageParams
+  layers: LayerSettings[]
+}
+
 export interface MachineProfile {
   id: string
   name: string
@@ -47,9 +124,10 @@ export interface MachineProfile {
 export interface ImportResult {
   doc_id: string
   name: string
-  kind: 'svg' | 'gcode'
+  kind: 'svg' | 'gcode' | 'image'
   layers: number
   bounds: [number, number, number, number] | null
+  size: [number, number] | null
 }
 
 export interface LayerStats {
@@ -62,6 +140,8 @@ export interface LayerStats {
   duration: number
   small: number
   out_of_sheet: number
+  segments: number // G1 moves
+  gcode_lines: number
 }
 
 export interface Stats {
@@ -78,11 +158,54 @@ export interface LayerGeometry {
 
 export interface ProcessResult {
   sheet: [number, number]
+  // processed grey image, the imported one with the same framing, and its rect in mm, page space
+  image: { url: string; original_url: string; rect: [number, number, number, number] } | null
   bounds: [number, number, number, number] | null // x min, y min, x max, y max, machine mm
   before: Stats
   after: Stats
   layers: LayerGeometry[]
   removed: LayerGeometry[]
+  joined: LayerGeometry[] // lines the shown step made by joining others
+  steps: StepSummary[]
+  step: string // the step shown
+}
+
+export interface ProjectInfo {
+  slug: string
+  name: string
+  input: string
+  updated: string // ISO date
+  thumbnail: boolean
+}
+
+export interface OpenedProject {
+  document: ImportResult
+  settings: Settings
+  name: string
+}
+
+export interface Preset {
+  name: string
+  builtin: boolean
+  cleanup: CleanupParams
+  image: ImageParams
+  layers: LayerSettings[]
+}
+
+export interface Progress {
+  stage: string
+  fraction: number | null
+  elapsed: number // s
+}
+
+export interface StepSummary {
+  id: string
+  label: string
+  traces: number
+  small: number
+  draw_length: number
+  removed: number
+  joined: number
 }
 
 export interface LiftCandidate {
@@ -137,6 +260,24 @@ function post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> 
 
 export const api = {
   profiles: () => call<MachineProfile[]>('/api/profiles'),
+  generators: () => call<GeneratorSpec[]>('/api/generators'),
+  projects: () => call<ProjectInfo[]>('/api/projects'),
+  saveProject: (docId: string, name: string, settings: Settings, thumbnail: string | null) =>
+    post<ProjectInfo>('/api/projects', { doc_id: docId, name, settings, thumbnail }),
+  openProject: (slug: string) =>
+    call<OpenedProject>(`/api/projects/${encodeURIComponent(slug)}/open`, { method: 'POST' }),
+  thumbnailUrl: (p: ProjectInfo) => `/api/projects/${encodeURIComponent(p.slug)}/apercu.png?v=${encodeURIComponent(p.updated)}`,
+  presets: () => call<Preset[]>('/api/presets'),
+  savePreset: (preset: Preset) =>
+    call<Preset[]>('/api/presets', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(preset),
+    }),
+  deletePreset: (name: string) =>
+    call<Preset[]>(`/api/presets/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+  progress: (docId: string) => call<Progress | null>(`/api/progress/${docId}`),
+  cancel: (docId: string) => call<boolean>(`/api/cancel/${docId}`, { method: 'POST' }),
   saveProfile: (p: MachineProfile) =>
     call<MachineProfile[]>('/api/profiles', {
       method: 'PUT',
@@ -153,15 +294,10 @@ export const api = {
       body: form,
     })
   },
-  process: (docId: string, profileId: string, cleanup: CleanupParams, signal?: AbortSignal) =>
-    post<ProcessResult>('/api/process', { doc_id: docId, profile_id: profileId, cleanup }, signal),
-  liftTarget: (docId: string, profileId: string, cleanup: CleanupParams, target: number) =>
-    post<LiftTargetResult>('/api/lift-target', {
-      doc_id: docId,
-      profile_id: profileId,
-      cleanup,
-      target,
-    }),
+  process: (docId: string, settings: Settings, step: string | null, signal?: AbortSignal) =>
+    post<ProcessResult>('/api/process', { doc_id: docId, ...settings, step }, signal),
+  liftTarget: (docId: string, settings: Settings, target: number) =>
+    post<LiftTargetResult>('/api/lift-target', { doc_id: docId, ...settings, target }),
 }
 
 export type ExportOutcome = { ok: true } | { ok: false; refused?: ExportRefused; error?: string }

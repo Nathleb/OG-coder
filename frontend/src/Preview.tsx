@@ -12,6 +12,9 @@ export interface PreviewOptions {
   showTravel: boolean
   showSmall: boolean
   showRemoved: boolean
+  imageOpacity: number // APE-1: source image under the lines, 0 hides it
+  imageOnly: boolean // APE-7: the preprocessed image step, without lines
+  originalImage: boolean // PRE-6: show the imported image instead of the processed one
 }
 
 interface View {
@@ -29,6 +32,8 @@ function buildPaths(result: ProcessResult) {
   const layers = new Map<number, Path2D>()
   const small = new Map<number, Path2D>()
   const removed = new Path2D()
+  const joined = new Path2D()
+  for (const layer of result.joined) for (const flat of layer.lines) addLine(joined, flat)
   const travel = new Map<number, Path2D>()
   const home = { x: 0, y: result.sheet[1] }
   let pen = home
@@ -51,7 +56,34 @@ function buildPaths(result: ProcessResult) {
   back.moveTo(pen.x, pen.y)
   back.lineTo(home.x, home.y)
   for (const layer of result.removed) for (const flat of layer.lines) addLine(removed, flat)
-  return { layers, small, removed, travel, back }
+  return { layers, small, removed, joined, travel, back }
+}
+
+/** Loads an image; keeps the previous one on screen until the next is ready. */
+function useImage(url: string | undefined): HTMLImageElement | null {
+  const [loaded, setLoaded] = useState<{ url: string; img: HTMLImageElement } | null>(null)
+  useEffect(() => {
+    if (!url) return
+    const img = new Image()
+    img.onload = () => setLoaded({ url, img })
+    img.src = url
+    return () => {
+      img.onload = null
+    }
+  }, [url])
+  return url ? (loaded?.img ?? null) : null
+}
+
+/** Pixels of an image, read once, for the pipette. */
+function pixels(img: HTMLImageElement | null): ImageData | null {
+  if (!img) return null
+  const canvas = document.createElement('canvas')
+  canvas.width = img.naturalWidth
+  canvas.height = img.naturalHeight
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })
+  if (!ctx) return null
+  ctx.drawImage(img, 0, 0)
+  return ctx.getImageData(0, 0, canvas.width, canvas.height)
 }
 
 interface Pending {
@@ -78,6 +110,11 @@ export function Preview({
   const [pending, setPending] = useState<Pending | null>(null)
   const shift = pending?.result === result ? pending : null
   const paths = useMemo(() => buildPaths(result), [result])
+  const processed = useImage(result.image?.url)
+  const original = useImage(result.image?.original_url)
+  const bitmap = options.originalImage ? (original ?? processed) : processed
+  const grey = useMemo(() => pixels(processed), [processed])
+  const [probe, setProbe] = useState<number | null>(null)
   const [sheetW, sheetH] = result.sheet
 
   useEffect(() => {
@@ -126,7 +163,18 @@ export function Preview({
     ctx.lineCap = 'round'
     ctx.lineJoin = 'round'
     if (shift) ctx.translate(shift.dx, shift.dy)
+    const opacity = options.imageOnly ? 1 : options.imageOpacity
+    if (bitmap && result.image && opacity > 0) {
+      const [ix0, iy0, ix1, iy1] = result.image.rect
+      ctx.globalAlpha = opacity
+      ctx.drawImage(bitmap, ix0, iy0, ix1 - ix0, iy1 - iy0)
+      ctx.globalAlpha = 1
+    }
 
+    if (options.imageOnly) {
+      if (shift) ctx.translate(-shift.dx, -shift.dy)
+      return
+    }
     if (options.showRemoved) {
       ctx.strokeStyle = 'rgba(255, 140, 0, 0.8)'
       ctx.lineWidth = Math.max(options.penWidth, 2 * px)
@@ -138,6 +186,11 @@ export function Preview({
       ctx.lineWidth = options.penWidth
       ctx.stroke(paths.layers.get(layer.id)!)
     })
+    if (options.showRemoved) {
+      ctx.strokeStyle = 'rgba(20, 170, 90, 0.9)'
+      ctx.lineWidth = Math.max(options.penWidth * 1.5, 2 * px)
+      ctx.stroke(paths.joined)
+    }
     if (options.showSmall) {
       ctx.strokeStyle = 'rgba(230, 0, 60, 0.9)'
       ctx.lineWidth = Math.max(options.penWidth * 2, 4 * px)
@@ -161,7 +214,7 @@ export function Preview({
     ctx.beginPath()
     ctx.arc(0, sheetH, 3 * px, 0, Math.PI * 2)
     ctx.fill()
-  }, [current, size, paths, options, result, sheetW, sheetH, shift])
+  }, [current, size, paths, options, result, sheetW, sheetH, shift, bitmap])
 
   const onWheel = (e: React.WheelEvent) => {
     const rect = canvasRef.current!.getBoundingClientRect()
@@ -176,7 +229,21 @@ export function Preview({
     drag.current = { x: e.clientX, y: e.clientY, move: moveMode || e.shiftKey }
     ;(e.target as Element).setPointerCapture(e.pointerId)
   }
+  // PRE-5: grey of the processed image under the pointer
+  const probeAt = (e: React.PointerEvent) => {
+    if (!grey || !result.image) return setProbe(null)
+    const rect = canvasRef.current!.getBoundingClientRect()
+    const x = (e.clientX - rect.left - current.x) / current.scale - (shift?.dx ?? 0)
+    const y = (e.clientY - rect.top - current.y) / current.scale - (shift?.dy ?? 0)
+    const [ix0, iy0, ix1, iy1] = result.image.rect
+    const px = Math.floor(((x - ix0) / (ix1 - ix0)) * grey.width)
+    const py = Math.floor(((y - iy0) / (iy1 - iy0)) * grey.height)
+    if (px < 0 || py < 0 || px >= grey.width || py >= grey.height) return setProbe(null)
+    setProbe(grey.data[(py * grey.width + px) * 4] / 255)
+  }
+
   const onPointerMove = (e: React.PointerEvent) => {
+    probeAt(e)
     if (!drag.current) return
     const dx = e.clientX - drag.current.x
     const dy = e.clientY - drag.current.y
@@ -212,6 +279,12 @@ export function Preview({
         <span className="muted">
           {Math.round((current.scale / CSS_PX_PER_MM) * 100)} % · feuille {sheetW} × {sheetH} mm
         </span>
+        {probe !== null && (
+          <span className="probe" title="Gris de l'image traitée sous le pointeur, à comparer au seuil">
+            <span className="swatch" style={{ background: `rgb(${probe * 255}, ${probe * 255}, ${probe * 255})` }} />
+            gris {Math.round(probe * 100)} %
+          </span>
+        )}
       </div>
       <div ref={wrapRef} className="preview-canvas">
         <canvas
@@ -221,6 +294,7 @@ export function Preview({
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
+          onPointerLeave={() => setProbe(null)}
         />
       </div>
     </div>
