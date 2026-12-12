@@ -18,6 +18,7 @@ from PIL import Image
 from pydantic import BaseModel, Field
 
 from .cleanup import Frame
+from .colors import dominant_colors, nearest_color, to_lab
 from .generators import ParamValue, zone_mask
 from .image import ImageParams, frame, preprocess, to_jpeg, to_png
 from .model import Drawing, Layer, Line
@@ -38,6 +39,12 @@ class LayerSettings(BaseModel):
     name: str = "Calque 1"
     darker_than: float = Field(100.0, ge=0, le=100, description="GEN-4: A, %")
     lighter_than: float = Field(0.0, ge=0, le=100, description="GEN-4: B, %")
+    color: str | None = Field(
+        None,
+        pattern=r"^#[0-9a-fA-F]{6}$",
+        description="GEN-12: the layer keeps the pixels nearer this colour than the other "
+        "layers' colours and the paper",
+    )
     generators: list[GeneratorChoice] = Field(default_factory=lambda: [GeneratorChoice()])
 
 
@@ -76,6 +83,7 @@ class Document:
     _png: _Lru = field(default_factory=_Lru)
     _params: _Lru = field(default_factory=_Lru)  # image settings by key, for the original view
     _lines: _Lru = field(default_factory=_Lru)
+    _lab: _Lru = field(default_factory=_Lru)  # framed colour image and colour labels
 
     def gray(self, params: ImageParams) -> tuple[str, np.ndarray]:
         assert self.image is not None
@@ -100,6 +108,28 @@ class Document:
         value = self._png[cache_key]
         return value if isinstance(value, bytes) else None
 
+    def lab(self, params: ImageParams) -> np.ndarray:
+        """The framed image in CIELAB, at the working resolution (GEN-12)."""
+        assert self.image is not None
+        key = "lab-" + _key(params)
+        if key not in self._lab:
+            self._lab.put(key, to_lab(np.asarray(frame(self.image, params))))
+        value = self._lab[key]
+        assert isinstance(value, np.ndarray)
+        return value
+
+    def palette(self, params: ImageParams, count: int) -> list[str]:
+        """GEN-12: the dominant colours of the framed image, paper excluded."""
+        return dominant_colors(self.lab(params), count)
+
+    def _color_labels(self, params: ImageParams, colors: list[str]) -> np.ndarray:
+        key = "labels-" + _key(params, colors)
+        if key not in self._lab:
+            self._lab.put(key, nearest_color(self.lab(params), colors))
+        value = self._lab[key]
+        assert isinstance(value, np.ndarray)
+        return value
+
     def png(self, key: str) -> bytes | None:
         if key not in self._png:
             gray = self._gray.get(key)
@@ -123,20 +153,21 @@ class Document:
         # pixels to mm: the image fills the sheet before placement
         h, w = gray.shape
         mm_per_px = min(sheet[0] / w, sheet[1] / h)
+        colors = list(dict.fromkeys(la.color.lower() for la in layers if la.color))
         out = []
         for index, layer in enumerate(layers, start=1):
             lines: list[Line] = []
             for choice in layer.generators:
-                lines += self._generate(image, image_key, gray, layer, choice, tick)
-            out.append(Layer(index, layer.name, [ln * mm_per_px for ln in lines]))
+                lines += self._generate(image, gray, layer, colors, choice, tick)
+            out.append(Layer(index, layer.name, [ln * mm_per_px for ln in lines], layer.color))
         return Source(Drawing(out), (0.0, 0.0, w * mm_per_px, h * mm_per_px), image_key)
 
     def _generate(
         self,
         image: ImageParams,
-        image_key: str,
         gray: np.ndarray,
         layer: LayerSettings,
+        colors: list[str],
         choice: GeneratorChoice,
         tick: Tick,
     ) -> list[Line]:
@@ -145,13 +176,20 @@ class Document:
             raise KeyError(f"Générateur inconnu : {choice.id}")
         values = gen.values(choice.params)
         zone = (layer.darker_than, layer.lighter_than)
-        key = _key(image, values, {"generator": choice.id, "zone": list(zone)})
+        color = layer.color.lower() if layer.color else None
+        key = _key(
+            image,
+            values,
+            {"generator": choice.id, "zone": list(zone), "color": color, "colors": colors},
+        )
         cached = self._lines.get(key)
         if cached is None:
             tick(f"{layer.name} : {gen.spec.name}", None)
             mask = (
                 zone_mask(gray, *zone) if zone != (100.0, 0.0) else np.ones(gray.shape, dtype=bool)
             )
+            if color is not None:
+                mask &= self._color_labels(image, colors) == colors.index(color)
             cached = gen.run(gray, mask, values)
             self._lines.put(key, cached)
         else:

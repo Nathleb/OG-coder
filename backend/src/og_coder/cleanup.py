@@ -12,7 +12,7 @@ output line is shorter than it.
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 import shapely
@@ -22,7 +22,7 @@ from shapely import LineString, MultiLineString
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 
-from .model import Drawing, Layer, Line, line_length
+from .model import Drawing, Line, line_length
 from .progress import Tick, no_tick
 
 SMOOTH_SIMPLIFY_MM = 0.02  # below what the pen can show
@@ -114,7 +114,7 @@ def place(
     if frame is None:
         return drawing, Transform()
     tr = placement(frame, params, sheet)
-    placed = [Layer(la.id, la.name, [ln * tr.k + tr.t for ln in la.lines]) for la in drawing.layers]
+    placed = [replace(la, lines=[ln * tr.k + tr.t for ln in la.lines]) for la in drawing.layers]
     return Drawing(placed), tr
 
 
@@ -403,8 +403,8 @@ def run_cleanup(
             tick("Ordre des tracés", None)
             kept, pen = sort_lines(kept, pen, params.reloop)
         record("result", "Résultat", kept)
-        out_layers.append(Layer(layer.id, layer.name, kept))
-        removed_layers.append(Layer(layer.id, layer.name, removed))
+        out_layers.append(replace(layer, lines=kept))
+        removed_layers.append(replace(layer, lines=removed))
     return CleanupResult(
         Drawing(out_layers), Drawing(removed_layers), transform, list(record.steps.values())
     )

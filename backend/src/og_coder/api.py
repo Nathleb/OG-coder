@@ -7,6 +7,7 @@ import io
 import re
 import uuid
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -19,7 +20,7 @@ from .cleanup import CleanupResult, Step, place, run_cleanup
 from .documents import Document, Source
 from .gcode import GcodeIssue, validate_gcode, write_gcode
 from .generators import GeneratorSpec
-from .image import IMAGE_SUFFIXES, load_image
+from .image import IMAGE_SUFFIXES, ImageParams, load_image
 from .importers import import_gcode, import_svg
 from .lift_target import LiftTargetResult, suggest
 from .model import Layer, Line, line_length
@@ -51,6 +52,7 @@ class ProcessRequest(Settings):
 class LayerGeometry(BaseModel):
     id: int
     name: str
+    color: str | None = None  # GEN-12
     lines: list[list[float]]  # flat [x0, y0, x1, y1, ...] in mm, page space
 
 
@@ -87,6 +89,12 @@ class LiftTargetRequest(ProcessRequest):
     target: int = Field(ge=0)
 
 
+class PaletteRequest(BaseModel):
+    doc_id: str
+    image: ImageParams
+    count: int = Field(4, ge=1, le=12, description="GEN-12: colours besides the paper")
+
+
 class ExportRequest(ProcessRequest):
     split_layers: bool = False
 
@@ -115,6 +123,7 @@ def _geometry(layers: list[Layer]) -> list[LayerGeometry]:
         LayerGeometry(
             id=la.id,
             name=la.name,
+            color=la.color,
             lines=[
                 np.round(np.column_stack([ln.real, ln.imag]).ravel(), 3).tolist()
                 for ln in la.lines
@@ -139,7 +148,7 @@ def _step_summary(step: Step) -> StepSummary:
 
 
 def _step_layers(layers: list[Layer], per_layer: list[list[Line]]) -> list[Layer]:
-    return [Layer(la.id, la.name, lines) for la, lines in zip(layers, per_layer, strict=True)]
+    return [replace(la, lines=lines) for la, lines in zip(layers, per_layer, strict=True)]
 
 
 def _machine_bounds(
@@ -239,6 +248,13 @@ def create_app(
         if png is None:
             raise HTTPException(404, "Image expirée : relancez le calcul.")
         return Response(png, media_type="image/png", headers={"Cache-Control": "max-age=3600"})
+
+    @app.post("/api/palette")
+    def palette(req: PaletteRequest) -> list[str]:
+        doc = session(req.doc_id)
+        if doc.image is None:
+            raise HTTPException(422, "La séparation des couleurs demande une image.")
+        return doc.palette(req.image, req.count)
 
     @app.get("/api/profiles")
     def list_profiles() -> list[MachineProfile]:

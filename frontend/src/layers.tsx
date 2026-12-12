@@ -1,5 +1,6 @@
-// Layers of an image document: a zone of grey and one or more techniques each
-// (GEN-3, GEN-4); the list order is the drawing order (CAL-1).
+// Layers of an image document: a zone of grey, optionally a colour, and one or more
+// techniques each (GEN-3, GEN-4, GEN-12); the list order is the drawing order (CAL-1).
+import { useState } from 'react'
 import type { GeneratorChoice, GeneratorSpec, LayerSettings, ParamSpec, ParamValue } from './api'
 import { Check, NumberField } from './fields'
 import { defaults, newLayer } from './layerDefaults'
@@ -49,8 +50,11 @@ export function LayersEditor(props: {
   onChange: (layers: LayerSettings[]) => void
   generators: GeneratorSpec[]
   mmPerPx: number | null
+  onSeparate: (count: number) => Promise<void> // GEN-12
 }) {
   const { layers, generators } = props
+  const [colorCount, setColorCount] = useState(3)
+  const [separating, setSeparating] = useState(false)
   const update = (i: number, layer: LayerSettings) => props.onChange(layers.map((l, k) => (k === i ? layer : l)))
   const move = (i: number, delta: number) => {
     const next = [...layers]
@@ -101,6 +105,22 @@ export function LayersEditor(props: {
             onChange={(v) => update(i, { ...layer, lighter_than: v })}
             help="Et plus clairs que celle-ci. Par exemple 70 et 30 réservent le calque aux tons moyens. 0 : sans limite."
           />
+          <div className="row layer-color">
+            <Check
+              label="Couleur"
+              checked={Boolean(layer.color)}
+              onChange={(v) => update(i, { ...layer, color: v ? '#000000' : null })}
+              hint="GEN-12 : le calque ne garde que les pixels plus proches de sa couleur que de celles des autres calques et du papier"
+            />
+            {layer.color && (
+              <input
+                type="color"
+                value={layer.color}
+                onChange={(e) => update(i, { ...layer, color: e.target.value })}
+                aria-label="Couleur du calque"
+              />
+            )}
+          </div>
           {layer.generators.map((choice, g) => {
             const spec = generators.find((s) => s.id === choice.id)
             const setChoice = (next: GeneratorChoice) =>
@@ -157,6 +177,22 @@ export function LayersEditor(props: {
       <p className="help">
         Chaque calque a sa zone de gris et ses techniques, cumulées (contours et hachures par exemple). Les calques
         sont tracés dans l'ordre de la liste.
+      </p>
+      <div className="row">
+        <NumberField label="Couleurs" step={1} min={1} max={12} value={colorCount} onChange={setColorCount} />
+        <button
+          disabled={separating}
+          onClick={() => {
+            setSeparating(true)
+            void props.onSeparate(colorCount).finally(() => setSeparating(false))
+          }}
+        >
+          {separating ? 'Séparation…' : 'Séparer les couleurs'}
+        </button>
+      </div>
+      <p className="help">
+        GEN-12 : remplace les calques par un calque par couleur dominante de l'image, le papier mis à part, avec les
+        techniques du premier calque. Ctrl+Z revient en arrière.
       </p>
     </>
   )
