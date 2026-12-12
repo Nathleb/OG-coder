@@ -165,8 +165,8 @@ export function PlacementSettings({
         onChange={set('fit')}
         help="Agrandit ou réduit le dessin pour qu'il remplisse la feuille, marge comprise, et le centre. Les réglages ci-dessous s'appliquent ensuite."
       />
-      {cleanup.fit && <NumberField label="Marge" unit="mm" step={1} value={cleanup.margin} onChange={set('margin')} help="Espace laissé blanc sur chaque bord de la feuille quand le dessin est ajusté." />}
-      <NumberField label="Taille" unit="%" step={5} min={1} value={cleanup.scale} onChange={set('scale')} help="Agrandit ou réduit le dessin autour de son centre. 100 % garde la taille actuelle." />
+      {cleanup.fit && <NumberField label="Marge" unit="mm" step={1} max={50} value={cleanup.margin} onChange={set('margin')} help="Espace laissé blanc sur chaque bord de la feuille quand le dessin est ajusté." />}
+      <NumberField label="Taille" unit="%" step={5} min={1} max={400} value={cleanup.scale} onChange={set('scale')} help="Agrandit ou réduit le dessin autour de son centre. 100 % garde la taille actuelle." />
       <NumberField label="Décalage X (→)" unit="mm" step={1} min={-1000} value={cleanup.offset_x} onChange={set('offset_x')} help="Déplace le dessin vers la droite ; une valeur négative le déplace vers la gauche." />
       <NumberField label="Décalage Y (↑)" unit="mm" step={1} min={-1000} value={cleanup.offset_y} onChange={set('offset_y')} help="Déplace le dessin vers le haut de la machine ; une valeur négative le déplace vers le bas." />
       {bounds && profile && (
@@ -186,6 +186,7 @@ export function CleanupSettings({ cleanup, set }: { cleanup: CleanupParams; set:
         label="Regroupement"
         unit="mm"
         step={0.05}
+        max={3}
         value={cleanup.group_tolerance}
         onChange={set('group_tolerance')}
         help="Relie deux tracés dont les extrémités sont plus proches que cette distance : le stylo trace un petit pont au lieu de se lever. Réduit les levées sans rien supprimer, mais ajoute du trait. 0 : désactivé."
@@ -194,23 +195,27 @@ export function CleanupSettings({ cleanup, set }: { cleanup: CleanupParams; set:
         label="Longueur minimale"
         unit="mm"
         step={0.1}
+        max={5}
         value={cleanup.min_length}
         onChange={set('min_length')}
         help="Supprime les tracés plus courts que cette longueur (poussières, points isolés). Passe après le regroupement : un petit tracé relié à un voisin est gardé. L'histogramme montre combien de tracés tombent sous ce seuil. 0 : désactivé."
       />
       <NumberField label="Lissage" unit="passes" step={1} max={5} value={cleanup.smooth} onChange={set('smooth')} help="Arrondit les angles et les escaliers de pixels. Chaque passe arrondit un peu plus. Une simplification d'au moins 0,02 mm suit, pour ne pas multiplier les points. 0 : désactivé." />
-      <NumberField label="Simplification" unit="mm" step={0.01} value={cleanup.simplify} onChange={set('simplify')} help="Retire les points qui s'écartent du tracé de moins de cette distance. Allège le fichier et la machine ; invisible à l'œil jusqu'à 0,05 mm environ. 0 : désactivé." />
+      <NumberField label="Simplification" unit="mm" step={0.01} max={0.5}
+        value={cleanup.simplify} onChange={set('simplify')} help="Retire les points qui s'écartent du tracé de moins de cette distance. Allège le fichier et la machine ; invisible à l'œil jusqu'à 0,05 mm environ. 0 : désactivé." />
       <NumberField
         label="Superpositions"
         unit="mm"
         step={0.05}
+        max={1}
         value={cleanup.overlap_tolerance}
         onChange={set('overlap_tolerance')}
         help="Efface les parties d'un tracé qui repassent à moins de cette distance d'un tracé déjà dessiné, pour ne pas charger l'encre deux fois. Peut couper des tracés en morceaux, donc ajouter des levées. Lent sur les gros fichiers. 0 : désactivé."
       />
 
       <h3>Optimisation</h3>
-      <NumberField label="Fusion (linemerge)" unit="mm" step={0.01} value={cleanup.merge_tolerance} onChange={set('merge_tolerance')} help="Relie les tracés qui se touchent presque, comme le regroupement mais avec une distance minuscule qui ne change pas le dessin. 0 : désactivé." />
+      <NumberField label="Fusion (linemerge)" unit="mm" step={0.01} max={0.5}
+        value={cleanup.merge_tolerance} onChange={set('merge_tolerance')} help="Relie les tracés qui se touchent presque, comme le regroupement mais avec une distance minuscule qui ne change pas le dessin. 0 : désactivé." />
       <Check label="Ordonner les tracés (linesort)" checked={cleanup.sort} onChange={set('sort')} help="Après chaque tracé, passe au tracé le plus proche, en le parcourant à l'envers si son autre bout est plus près. Réduit les trajets à vide, pas les levées." />
       <Check label="Départ des boucles au plus près (reloop)" checked={cleanup.reloop} onChange={set('reloop')} help="Pour un contour fermé, commence au point le plus proche du stylo plutôt qu'à son point de départ d'origine." />
 

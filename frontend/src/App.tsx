@@ -30,7 +30,7 @@ import { Histogram } from './Histogram'
 import { defaults, newLayer } from './layerDefaults'
 import { LayersEditor } from './layers'
 import { NotebookPanel } from './notebook'
-import { SketchGallery, SketchPanel } from './sketches'
+import { SketchCards, SketchGallery, SketchPanel } from './sketches'
 import { duration, LAYER_COLORS, SMALL_LINE_MM } from './geometry'
 import { Preview, type PreviewOptions } from './Preview'
 import { CleanupSettings, ExportSettings, ImageSettings, LiftTarget, MachineSettings, PlacementSettings } from './panels'
@@ -807,7 +807,10 @@ export default function App() {
                     <RecentProjects projects={projects} onOpen={openProject} />
                   </>
                 ) : (
-                  <p>Choisissez un sketch dans la galerie, ou créez une feuille vide.</p>
+                  <>
+                    <p>Choisissez un sketch, ou créez une feuille vide dans le panneau de gauche.</p>
+                    <SketchCards files={sketchFiles} onOpen={openSketch} />
+                  </>
                 )}
               </div>
             )}

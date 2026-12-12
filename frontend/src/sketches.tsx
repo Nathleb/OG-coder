@@ -13,6 +13,38 @@ function windowsPath(path: string): string {
   return m ? `${m[1].toUpperCase()}:\\${m[2].replaceAll('/', '\\')}` : path
 }
 
+/** File name to a readable title: champ_de_flux.py becomes Champ de flux. */
+function label(file: string): string {
+  const words = file.replace(/\.py$/, '').replaceAll('_', ' ')
+  return words.charAt(0).toUpperCase() + words.slice(1)
+}
+
+/** The sketches as cards, on the first screen of the workshop. */
+export function SketchCards({ files, onOpen }: { files: SketchFile[]; onOpen: (name: string) => void }) {
+  return (
+    <div className="recent">
+      <h2>Galerie</h2>
+      <div className="recent-grid">
+        {files.map((f) => (
+          <button key={f.name} className="recent-card sketch-card" onClick={() => onOpen(f.name)}>
+            <svg viewBox="0 0 64 40" aria-hidden="true">
+              <path
+                d="M6 30c8-20 14-24 20-14s8 14 14 2 10-14 18-6"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+              />
+            </svg>
+            <strong>{label(f.name)}</strong>
+            <small className="muted">{new Date(f.updated * 1000).toLocaleDateString('fr-FR')}</small>
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 export function SketchGallery(props: {
   files: SketchFile[]
   onOpen: (name: string) => void
@@ -21,13 +53,15 @@ export function SketchGallery(props: {
   const [name, setName] = useState('')
   return (
     <>
-      <div className="sketch-list">
+      <ul className="project-list">
         {props.files.map((f) => (
-          <button key={f.name} className="link" onClick={() => props.onOpen(f.name)} title="Ouvrir ce sketch">
-            {f.name.replace(/\.py$/, '')}
-          </button>
+          <li key={f.name}>
+            <button className="link" onClick={() => props.onOpen(f.name)} title="Ouvrir ce sketch">
+              {label(f.name)}
+            </button>
+          </li>
         ))}
-      </div>
+      </ul>
       <div className="row">
         <input value={name} placeholder="Nom du sketch" onChange={(e) => setName(e.target.value)} />
         <button disabled={!name.trim()} onClick={() => props.onCreate(name.trim())}>
