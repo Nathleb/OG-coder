@@ -253,6 +253,30 @@ BUILTIN_PRESETS = [
         ImageParams(resolution=800, blur=1),
         _PLACED,
     ),
+    _builtin(
+        "Trame de cercles",
+        [_layer("Trame", _gen("halftone", cell=12, rings=4, angle=45, spiral=True))],
+        ImageParams(resolution=800, blur=1),
+        _PLACED,
+    ),
+    _builtin(
+        "Gribouillis",
+        [_layer("Gribouillis", _gen("scribble", points=3000, loop=6, period=5, gamma=1.8))],
+        ImageParams(resolution=800, blur=2),
+        _PLACED,
+    ),
+    _builtin(
+        "Maillage",
+        [_layer("Maillage", _gen("mesh", points=2500, longest=40, gamma=1.6))],
+        ImageParams(resolution=800, blur=2),
+        _PLACED,
+    ),
+    _builtin(
+        "Relief",
+        [_layer("Relief", _gen("relief", spacing=6, amplitude=25, smooth=2))],
+        ImageParams(resolution=800, blur=1),
+        _PLACED,
+    ),
 ]
 
 
