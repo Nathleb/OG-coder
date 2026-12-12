@@ -166,6 +166,7 @@ L'aperçu montre exactement les tracés qui partiront dans le G-code, dessinés 
 - **APE-5** Instantané : garder un réglage pour le comparer côte à côte avec le réglage en cours.
 - **APE-6** Mise à jour en moins d'une seconde pour les contours et les hachures à 600 px.
 - **APE-7** Vue par étape : l'aperçu montre la sortie de chaque étape (image pré-traitée, tracés vectorisés, nettoyage, optimisation) avec ses compteurs. Ce qu'une étape supprime ou fusionne apparaît en couleur.
+- **APE-8** Variantes : une grille d'aperçus réduits du même document, un par préréglage ou par valeur d'un paramètre choisi (par exemple le seuil de 30 à 70 %) ; un clic adopte la variante, qui reste ensuite réglable champ par champ.
 
 ### Export
 
@@ -266,6 +267,7 @@ Le lot 1 rend visible et nettoyable ce que produit la chaîne actuelle, le lot 2
 - [ ] Atelier génératif (ENT-4, GNR-1 à GNR-5)
 - [ ] Simulation, échelle 1, instantanés, carnet (APE-4, APE-5, PRJ-4, EXP-4)
 - [ ] Pré-traitement avancé (ENT-5, PRE-2, PRE-5, PRE-6)
+- [ ] Variantes : plusieurs rendus du même document côte à côte, à partir des préréglages ou d'un paramètre (APE-8)
 
 ## Questions ouvertes
 
