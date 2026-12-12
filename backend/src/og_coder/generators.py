@@ -32,6 +32,8 @@ class ParamSpec(BaseModel):
     step: float | None = None
     unit: str = ""
     help: str = ""
+    # an int parameter may name its values: choices[0] is min, choices[1] is min + 1, ...
+    choices: list[str] | None = None
 
 
 class GeneratorSpec(BaseModel):

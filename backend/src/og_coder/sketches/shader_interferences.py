@@ -6,14 +6,14 @@ from typing import Any
 
 import numpy as np
 
-from og_coder.sketch import STYLE_HELP, Sheet, param, shader_style
+from og_coder.sketch import STYLES, Sheet, param, shader_style
 
 PARAMS = [
     param("sources", "Sources", 3, 1, 12, help="Points d'où partent les ondes."),
     param("wavelength", "Longueur d'onde", 18.0, 2, 120, 0.5, "mm"),
     param("falloff", "Atténuation", 0.5, 0, 3, 0.05, help="Les ondes faiblissent en s'éloignant."),
     param("contrast", "Contraste", 1.0, 0.2, 4, 0.1),
-    param("style", "Technique", 5, 1, 8, help=STYLE_HELP),
+    param("style", "Technique", 5, choices=STYLES, help="Ce qui trace le gris."),
     param("density", "Densité", 1.0, 0.3, 3, 0.05, help="Plus haut : plus de traits."),
     param("margin", "Marge", 10.0, 0, 50, 1, "mm"),
 ]

@@ -2423,3 +2423,8 @@ button.snippet span {
 .code-loading .pbar {
   width: 200px;
 }
+
+select.choice {
+  max-width: 62%;
+  min-width: 0;
+}

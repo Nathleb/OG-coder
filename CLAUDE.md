@@ -4,7 +4,7 @@ Turns an image, an SVG or a G-code file into G-code for the CDLC 1035 pen plotte
 
 ## Rules reference
 
-`docs/specs/spec.md` is the rules reference. Rules have IDs (MAC-1, NET-7, ...). Its roadmap maps one GitHub issue per line. Never change it without the user's approval.
+`docs/specs/spec.md` is the rules reference. Rules have IDs (MAC-1, NET-7, ...). Its roadmap maps one GitHub issue per line. Never change it without the user's approval. Rules already built but not yet approved wait in `docs/spec-proposals.md`, worded for the spec.
 
 There is no acceptance repo for this project.
 

@@ -79,6 +79,7 @@ export interface ParamSpec {
   step: number | null
   unit: string
   help: string
+  choices?: string[] | null // named values of an int parameter, from min
 }
 
 export interface GeneratorSpec {

@@ -6,7 +6,7 @@ from typing import Any
 
 import numpy as np
 
-from og_coder.sketch import STYLE_HELP, Sheet, fbm, param, shader_style
+from og_coder.sketch import STYLES, Sheet, fbm, param, shader_style
 
 PARAMS = [
     param("scale", "Échelle", 90.0, 10, 400, 5, "mm", "Taille des formes."),
@@ -14,7 +14,7 @@ PARAMS = [
     param("warp", "Torsion", 1.4, 0, 6, 0.1, help="Force du déplacement des coordonnées."),
     param("bands", "Veines", 0.0, 0, 20, 0.5, help="0 : nuages ; plus haut : marbre veiné."),
     param("contrast", "Contraste", 1.6, 0.2, 5, 0.1),
-    param("style", "Technique", 5, 1, 8, help=STYLE_HELP),
+    param("style", "Technique", 5, choices=STYLES, help="Ce qui trace le gris."),
     param("density", "Densité", 1.0, 0.3, 3, 0.05, help="Plus haut : plus de traits."),
     param("margin", "Marge", 10.0, 0, 50, 1, "mm"),
 ]

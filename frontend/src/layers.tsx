@@ -2,7 +2,7 @@
 // techniques each (GEN-3, GEN-4, GEN-12); the list order is the drawing order (CAL-1).
 import { useState } from 'react'
 import type { GeneratorChoice, GeneratorSpec, LayerSettings, ParamSpec, ParamValue } from './api'
-import { Check, NumberField } from './fields'
+import { Check, ChoiceField, NumberField } from './fields'
 import { LAYER_COLORS } from './geometry'
 import { defaults, newLayer } from './layerDefaults'
 import { TechniquePicker } from './techniquePicker'
@@ -22,6 +22,19 @@ export function GeneratorFields(props: {
           key={p.name}
           label={p.label}
           checked={Boolean(value)}
+          onChange={(v) => props.onChange(p.name, v)}
+          help={p.help}
+        />
+      )
+    }
+    if (p.choices?.length) {
+      return (
+        <ChoiceField
+          key={p.name}
+          label={p.label}
+          value={Number(value)}
+          min={p.min ?? 1}
+          choices={p.choices}
           onChange={(v) => props.onChange(p.name, v)}
           help={p.help}
         />

@@ -113,8 +113,13 @@ def param(
     step: float | None = None,
     unit: str = "",
     help: str = "",
+    choices: list[str] | None = None,
 ) -> ParamSpec:
-    """A sketch parameter (GNR-1); its type follows the default value."""
+    """A sketch parameter (GNR-1); its type follows the default value. With `choices`, an
+    int parameter shows a list of names: the first is `min` (1 by default), and so on."""
+    if choices:
+        lo = 1 if min is None else min
+        min, max, default = lo, lo + len(choices) - 1, int(default)
     kind = "bool" if isinstance(default, bool) else "int" if isinstance(default, int) else "float"
     return ParamSpec(
         name=name,
@@ -126,6 +131,7 @@ def param(
         step=step if step is not None else (1 if kind == "int" else None),
         unit=unit,
         help=help,
+        choices=choices,
     )
 
 
@@ -199,7 +205,8 @@ _DENSER = {
     "spacing_max": -1,
     "cell": -1,
 }
-STYLE_HELP = " · ".join(f"{i} {name.lower()}" for i, (name, _, _) in enumerate(_STYLES, start=1))
+STYLES = [name for name, _, _ in _STYLES]  # for param(..., choices=STYLES)
+STYLE_HELP = " · ".join(f"{i} {name.lower()}" for i, name in enumerate(STYLES, start=1))
 
 
 def shader_style(index: int, density: float = 1.0) -> tuple[str, dict[str, ParamValue]]:

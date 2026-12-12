@@ -6,7 +6,7 @@ from typing import Any
 
 import numpy as np
 
-from og_coder.sketch import STYLE_HELP, Sheet, param, shader_style
+from og_coder.sketch import STYLES, Sheet, param, shader_style
 
 PARAMS = [
     param("balls", "Boules", 7, 1, 40),
@@ -23,7 +23,7 @@ PARAMS = [
     ),
     param("softness", "Douceur", 0.5, 0.05, 3, 0.05, help="Dégradé autour de la surface."),
     param("inside", "Intérieur sombre", True, help="Décoché : les boules restent blanches."),
-    param("style", "Technique", 5, 1, 8, help=STYLE_HELP),
+    param("style", "Technique", 5, choices=STYLES, help="Ce qui trace le gris."),
     param("density", "Densité", 1.0, 0.3, 3, 0.05, help="Plus haut : plus de traits."),
     param("margin", "Marge", 10.0, 0, 50, 1, "mm"),
 ]

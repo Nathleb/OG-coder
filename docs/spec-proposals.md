@@ -1,0 +1,35 @@
+# Spec proposals waiting for approval
+
+Rules already built on the `feat/polish` branch, worded for `docs/specs/spec.md` but not
+yet written there: the spec changes only with the user's approval. Once a proposal is
+approved and copied into the spec, delete it from this file; delete the file when empty.
+
+## Générateurs à partir d'une image (table after GEN-18)
+
+| Règle | Générateur | Résultat | Paramètres principaux | Priorité |
+|---|---|---|---|---|
+| **GEN-19** | Trame de cercles | grille de disques plus grands dans les sombres, remplis de cercles ou d'une spirale | maille, cercles max, angle, en spirale, rangs décalés, contraste, blanc laissé vide | ensuite |
+| **GEN-20** | Gribouillis | trait continu en boucles, plus larges dans les sombres, qui passe par les points du pointillisme | points, taille des boucles, avance par boucle, saut max | ensuite |
+| **GEN-21** | Maillage | les points du pointillisme reliés en triangles, ou en cellules | points, cellules, arête max | ensuite |
+| **GEN-22** | Relief | lignes horizontales soulevées par les sombres, lignes cachées effacées | espacement, hauteur, douceur, lignes cachées | ensuite |
+
+## Règles communes des générateurs
+
+- **GEN-1**, ajout en fin de règle : « Un paramètre entier peut nommer ses valeurs : l'interface montre alors une liste de choix. »
+- **GEN-5**, ajout : « Un sketch en cours de dessin s'arrête aussi à l'annulation, même au milieu d'une boucle de son propre code. Le chargement d'un sketch est limité à 10 s et son dessin à 120 s, pour qu'une boucle sans fin ne bloque pas l'application. »
+
+## Atelier génératif
+
+- **GNR-5**, nouvelle rédaction : « Une galerie de départ : champ de flux sur bruit, spirales, grille déformée, cercles concentriques perturbés (plusieurs groupes, en grille ou au hasard, qui se cachent), harmonographe, tuiles de Truchet, et trois shaders : interférences, métaballes, nuages tordus. »
+- **GNR-6** La galerie livrée suit les mises à jour : un nouveau sketch arrive dans le dossier, une copie jamais modifiée prend la nouvelle version ; une copie modifiée ou supprimée n'est pas touchée.
+- **GNR-7** L'atelier a un éditeur de code du sketch, à côté du dessin. Une pause dans la frappe enregistre le fichier et recalcule le dessin. Une erreur est signalée sur sa ligne. Un aide-mémoire et la complétion insèrent les fonctions des sketches et l'appel de chaque technique.
+- **GNR-8** Un sketch peut être un shader : une fonction donne le gris de chaque point de la feuille, et une technique des tracés (GEN-6 à GEN-22) le dessine comme une image. Un nouveau sketch part d'une feuille vide ou d'un shader.
+
+## Projets et préréglages
+
+- **PRJ-2**, ajout à la liste des préréglages fournis : « trame de cercles, gribouillis, maillage, relief ».
+
+## Feuille de route (section « Ensuite »)
+
+- [ ] Trame de cercles, gribouillis, maillage, relief ; harmonographe, Truchet, cercles multiples (GEN-19 à GEN-22, GNR-5, GNR-6)
+- [ ] Éditeur de code et shaders dans l'atelier, arrêt des sketches qui bouclent (GNR-7, GNR-8, GEN-1, GEN-5)

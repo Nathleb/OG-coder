@@ -90,6 +90,40 @@ export function NumberField(props: {
   )
 }
 
+/** A setting with named values: an int from `min`, shown as a list of names. */
+export function ChoiceField(props: {
+  label: string
+  value: number
+  min: number
+  choices: string[]
+  onChange: (v: number) => void
+  help?: string
+}) {
+  const id = useId()
+  const [open, setOpen] = useState(false)
+  return (
+    <div className={`setting${open ? ' help-open' : ''}`}>
+      <div className="field">
+        <label htmlFor={id}>{props.label}</label>
+        {props.help && <InfoButton open={open} onToggle={() => setOpen((o) => !o)} label={props.label} />}
+        <select
+          id={id}
+          className="choice"
+          value={props.value}
+          onChange={(e) => props.onChange(Number(e.target.value))}
+        >
+          {props.choices.map((name, i) => (
+            <option key={name} value={props.min + i}>
+              {name}
+            </option>
+          ))}
+        </select>
+      </div>
+      {props.help && <p className="help">{props.help}</p>}
+    </div>
+  )
+}
+
 /** A setting with its description, folded behind an info button. */
 export function Help({ text, children }: { text: string; children: ReactNode }) {
   const [open, setOpen] = useState(false)
