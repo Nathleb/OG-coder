@@ -7,10 +7,7 @@ some shipped with the app, the others saved by the user next to the profiles.
 
 from __future__ import annotations
 
-import getpass
 import json
-import os
-import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -19,6 +16,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from .cleanup import CleanupParams
 from .documents import GeneratorChoice, LayerSettings
+from .folders import projects_dir, slugify
 from .generators import ParamValue
 from .image import ImageParams
 from .profiles import config_dir
@@ -42,6 +40,9 @@ class Settings(BaseModel):
     cleanup: CleanupParams = Field(default_factory=CleanupParams)
     image: ImageParams = Field(default_factory=ImageParams)
     layers: list[LayerSettings] = Field(default_factory=lambda: [LayerSettings()])
+    sketch: dict[str, ParamValue] = Field(
+        default_factory=dict, description="GNR-3: sketch parameter values and the seed"
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -64,22 +65,6 @@ class ProjectInfo(BaseModel):
     input: str
     updated: str
     thumbnail: bool
-
-
-def projects_dir() -> Path:
-    """`OG_CODER_PROJECTS_DIR`, else Documents/OG-coder on Windows (seen from WSL), else home."""
-    env = os.environ.get("OG_CODER_PROJECTS_DIR")
-    if env:
-        return Path(env)
-    documents = Path("/mnt/c/Users") / getpass.getuser() / "Documents"
-    if documents.is_dir():
-        return documents / "OG-coder"
-    return Path.home() / "OG-coder-projets"
-
-
-def slugify(name: str) -> str:
-    slug = re.sub(r"[^\w-]+", "-", name.strip().lower()).strip("-")
-    return slug or "projet"
 
 
 def _now() -> str:
@@ -142,6 +127,11 @@ class ProjectStore:
             (folder / PROJECT_FILE).read_text(encoding="utf-8")
         )
         return project, (folder / project.input).read_bytes()
+
+    def input_path(self, slug: str) -> Path:
+        """The input copy on disk: a sketch is read from there (GNR-2)."""
+        project, _ = self.load(slug)
+        return self._folder(slug) / project.input
 
     def thumbnail(self, slug: str) -> bytes | None:
         path = self._folder(slug) / THUMBNAIL

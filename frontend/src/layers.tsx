@@ -5,8 +5,8 @@ import type { GeneratorChoice, GeneratorSpec, LayerSettings, ParamSpec, ParamVal
 import { Check, NumberField } from './fields'
 import { defaults, newLayer } from './layerDefaults'
 
-/** Settings built from the parameters a generator declares (GEN-1). */
-function GeneratorFields(props: {
+/** Settings built from the parameters a generator or a sketch declares (GEN-1, GNR-3). */
+export function GeneratorFields(props: {
   spec: GeneratorSpec
   values: Record<string, ParamValue>
   onChange: (name: string, v: ParamValue) => void

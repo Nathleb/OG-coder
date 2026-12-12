@@ -56,20 +56,24 @@ class Generator:
         return self.run(gray, zone, self.values(given or {}))
 
     def values(self, given: dict[str, ParamValue]) -> dict[str, ParamValue]:
-        """Declared parameters only, defaults filled in, numbers clamped to their bounds."""
-        out: dict[str, ParamValue] = {}
-        for p in self.spec.params:
-            v = given.get(p.name, p.default)
-            if p.type == "bool":
-                out[p.name] = bool(v)
-                continue
-            num = float(v)
-            if p.min is not None:
-                num = max(num, p.min)
-            if p.max is not None:
-                num = min(num, p.max)
-            out[p.name] = round(num) if p.type == "int" else num
-        return out
+        return clamp_values(self.spec.params, given)
+
+
+def clamp_values(params: list[ParamSpec], given: dict[str, ParamValue]) -> dict[str, ParamValue]:
+    """Declared parameters only, defaults filled in, numbers clamped to their bounds."""
+    out: dict[str, ParamValue] = {}
+    for p in params:
+        v = given.get(p.name, p.default)
+        if p.type == "bool":
+            out[p.name] = bool(v)
+            continue
+        num = float(v)
+        if p.min is not None:
+            num = max(num, p.min)
+        if p.max is not None:
+            num = min(num, p.max)
+        out[p.name] = round(num) if p.type == "int" else num
+    return out
 
 
 THRESHOLD = ParamSpec(

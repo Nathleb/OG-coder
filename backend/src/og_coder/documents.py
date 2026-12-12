@@ -2,7 +2,9 @@
 
 A vector document (SVG, G-code) is already a drawing. An image document goes
 through preprocessing, then a generator; each step is cached on its own
-settings, so a change of placement or cleanup reruns neither.
+settings, so a change of placement or cleanup reruns neither. A sketch document
+runs a Python file, read again at each computation so an edited file applies
+(GNR-2), with an optional image (GNR-4).
 """
 
 from __future__ import annotations
@@ -11,6 +13,7 @@ import hashlib
 import json
 from collections import OrderedDict
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Literal
 
 import numpy as np
@@ -23,6 +26,7 @@ from .generators import ParamValue, zone_mask
 from .image import ImageParams, frame, preprocess, to_jpeg, to_png
 from .model import Drawing, Layer, Line
 from .progress import Tick, no_tick
+from .sketch import LoadedSketch, Sheet, code_version, load_sketch, run_sketch
 from .techniques import GENERATORS
 
 CACHE_SIZE = 16  # generator results: several layers and techniques at once
@@ -55,6 +59,7 @@ class Source:
     drawing: Drawing
     frame: Frame | None  # the area that placement fits and scales: the image, if any
     image_key: str | None = None
+    image_rect: Frame | None = None  # where the image lies, if not on the frame (sketches)
 
 
 def _key(*parts: object) -> str:
@@ -75,15 +80,17 @@ class _Lru(OrderedDict[str, object]):
 @dataclass
 class Document:
     name: str
-    kind: Literal["svg", "gcode", "image"]
+    kind: Literal["svg", "gcode", "image", "sketch"]
     data: bytes  # the imported file, copied into a project when saved
     drawing: Drawing | None = None  # vector documents
-    image: Image.Image | None = None  # image documents, RGB
+    image: Image.Image | None = None  # image documents, RGB; the image given to a sketch
+    path: Path | None = None  # sketch documents: the file read at each computation (GNR-2)
     _gray: _Lru = field(default_factory=_Lru)
     _png: _Lru = field(default_factory=_Lru)
     _params: _Lru = field(default_factory=_Lru)  # image settings by key, for the original view
     _lines: _Lru = field(default_factory=_Lru)
     _lab: _Lru = field(default_factory=_Lru)  # framed colour image and colour labels
+    _sketch: _Lru = field(default_factory=_Lru)  # loaded sketches and their drawings
 
     def gray(self, params: ImageParams) -> tuple[str, np.ndarray]:
         assert self.image is not None
@@ -107,6 +114,48 @@ class Document:
             self._png.put(cache_key, to_jpeg(frame(self.image, params)))
         value = self._png[cache_key]
         return value if isinstance(value, bytes) else None
+
+    def code(self) -> bytes:
+        """A sketch's code as it is on disk now; the last read if the file is gone."""
+        if self.path is not None and self.path.is_file():
+            self.data = self.path.read_bytes()
+        return self.data
+
+    def sketch(self) -> tuple[str, LoadedSketch]:
+        """The sketch loaded from its current code, and its version; raises SketchError."""
+        code = self.code()
+        version = code_version(code)
+        key = "sketch-" + version
+        if key not in self._sketch:
+            self._sketch.put(key, load_sketch(code.decode("utf-8", "replace"), self.name))
+        loaded = self._sketch[key]
+        assert isinstance(loaded, LoadedSketch)
+        return version, loaded
+
+    def _sketch_source(
+        self,
+        image: ImageParams,
+        values: dict[str, ParamValue],
+        sheet: tuple[float, float],
+        tick: Tick,
+    ) -> Source:
+        version, loaded = self.sketch()
+        image_key, gray, rect = None, None, None
+        if self.image is not None:
+            tick("Pré-traitement de l'image", None)
+            image_key, gray = self.gray(image)
+            h, w = gray.shape
+            k = min(sheet[0] / w, sheet[1] / h)  # the image fills the sheet, centred
+            x0, y0 = (sheet[0] - w * k) / 2, (sheet[1] - h * k) / 2
+            rect = (x0, y0, x0 + w * k, y0 + h * k)
+        key = _key(version, values, list(sheet), image_key)
+        drawing = self._sketch.get(key)
+        if drawing is None:
+            tick(f"Sketch : {self.name}", None)
+            drawing = run_sketch(loaded, values, Sheet(sheet[0], sheet[1], gray, rect), self.name)
+            self._sketch.put(key, drawing)
+        assert isinstance(drawing, Drawing)
+        return Source(drawing, (0.0, 0.0, *sheet), image_key, rect)
 
     def lab(self, params: ImageParams) -> np.ndarray:
         """The framed image in CIELAB, at the working resolution (GEN-12)."""
@@ -145,9 +194,12 @@ class Document:
         layers: list[LayerSettings],
         sheet: tuple[float, float],
         tick: Tick = no_tick,
+        sketch: dict[str, ParamValue] | None = None,
     ) -> Source:
         if self.drawing is not None:
             return Source(self.drawing, None)
+        if self.kind == "sketch":
+            return self._sketch_source(image, sketch or {}, sheet, tick)
         tick("Pré-traitement de l'image", None)
         image_key, gray = self.gray(image)
         # pixels to mm: the image fills the sheet before placement
