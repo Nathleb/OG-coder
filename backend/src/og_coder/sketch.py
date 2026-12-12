@@ -4,7 +4,9 @@ A sketch is a Python file, after vsketch: `PARAMS`, a list of `param(...)`
 declared like the generator parameters, and `draw(sheet, p, rng)`, which draws
 on the sheet in mm. `p` holds the parameter values, `rng` a numpy generator
 seeded by the seed of the interface (GEN-2). `sheet.gray(x, y)` reads the image
-given to the sketch, if any (GNR-4).
+given to the sketch, if any (GNR-4). `sheet.render(shade, technique, **params)` is the
+shader mode: `shade(x, y)` gives a grey for every point of a grid on the sheet, and a
+technique of the image steps (hatching, flow lines, stippling, ...) draws it.
 
     from og_coder.sketch import noise, param
 
@@ -15,13 +17,13 @@ given to the sketch, if any (GNR-4).
             sheet.circle(sheet.width / 2, sheet.height / 2, 5 + 4 * i)
 
 The files live in `Sketches/` next to the projects; the shipped gallery is
-copied there the first time, so it can be edited like any other sketch.
+copied there and kept up to date until the user edits a copy, which is then theirs.
 """
 
 from __future__ import annotations
 
 import hashlib
-import shutil
+import json
 import traceback
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -35,9 +37,53 @@ from pydantic import BaseModel
 from .folders import projects_dir, slugify
 from .generators import ParamSpec, ParamValue, clamp_values
 from .model import Drawing, Layer, Line
+from .techniques import GENERATORS
 
 SKETCH_DIR = "Sketches"
+MAX_SHADER_PIXELS = 4_000_000  # grid of sheet.render: 0.15 mm steps on an A4 sheet
+GALLERY_MANIFEST = ".galerie.json"  # sha1 of the gallery version last copied, per file
+# the gallery as shipped before the manifest existed: a copy still equal to it was never edited
+FIRST_GALLERY = {
+    "cercles_perturbes.py": "7a8581a334d5e0d6838506da7e1d183ba8c0dcc2",
+    "champ_de_flux.py": "f28f5b0701b99a336f92b6a34d469dc3b8ec20cd",
+    "grille_deformee.py": "19752fab84ecaa6c9c099f0bb1ce2424315b7e64",
+    "spirales.py": "a5c020aea08734623afa1e1cf342dc684f73da82",
+    "trame_image.py": "d8adab7ce0f71e8df3094a0b33008a4284c3b71a",
+}
 SEED_PARAM = "seed"
+SHADER_TEMPLATE = '''"""Shader : une fonction donne le gris de chaque point, une technique le trace.
+
+shade(x, y) reçoit des tableaux de positions en mm et rend un gris : 0 noir, 1 blanc.
+sheet.render(shade, "technique", réglages...) le trace avec une technique de l'étape
+Tracés : "hatching", "flow", "stipple", "tsp", "levels", "halftone", "relief", ...
+"""
+
+from typing import Any
+
+import numpy as np
+
+from og_coder.sketch import Sheet, fbm, param
+
+PARAMS = [
+    param("scale", "Échelle", 60.0, 5, 400, 5, "mm", "Taille des motifs du bruit."),
+    param("rings", "Anneaux", 8.0, 0, 40, 0.5, help="Nombre d'anneaux du centre au bord."),
+    param("levels", "Niveaux", 12, 1, 50, help="Nombre de courbes de niveau."),
+]
+
+
+def draw(sheet: Sheet, p: dict[str, Any], rng: np.random.Generator) -> None:
+    seed = int(rng.integers(1 << 30))
+    cx, cy = sheet.width / 2, sheet.height / 2
+
+    def shade(x: np.ndarray, y: np.ndarray) -> Any:
+        r = np.hypot(x - cx, y - cy) / min(cx, cy)
+        warp = fbm(x / p["scale"], y / p["scale"], octaves=4, seed=seed)
+        return 0.5 + 0.5 * np.sin(2 * np.pi * (p["rings"] * r + warp))
+
+    # les courbes de niveau tracent les lignes d'égal gris, comme une carte
+    sheet.render(shade, "levels", step=0.5, levels=p["levels"], low=2, high=98)
+'''
+
 TEMPLATE = '''"""Feuille vide (ENT-4) : dessinez ici, en mm, origine en haut à gauche."""
 
 from typing import Any
@@ -67,8 +113,13 @@ def param(
     step: float | None = None,
     unit: str = "",
     help: str = "",
+    choices: list[str] | None = None,
 ) -> ParamSpec:
-    """A sketch parameter (GNR-1); its type follows the default value."""
+    """A sketch parameter (GNR-1); its type follows the default value. With `choices`, an
+    int parameter shows a list of names: the first is `min` (1 by default), and so on."""
+    if choices:
+        lo = 1 if min is None else min
+        min, max, default = lo, lo + len(choices) - 1, int(default)
     kind = "bool" if isinstance(default, bool) else "int" if isinstance(default, int) else "float"
     return ParamSpec(
         name=name,
@@ -80,6 +131,7 @@ def param(
         step=step if step is not None else (1 if kind == "int" else None),
         unit=unit,
         help=help,
+        choices=choices,
     )
 
 
@@ -116,6 +168,57 @@ def noise(x: Any, y: Any, seed: int = 0) -> np.ndarray:
     top = n00 + u * (n10 - n00)
     bottom = n01 + u * (n11 - n01)
     return np.asarray((top + v * (bottom - top)) * np.sqrt(2))
+
+
+def fbm(x: Any, y: Any, octaves: int = 4, seed: int = 0, gain: float = 0.5) -> np.ndarray:
+    """Fractal noise: `octaves` layers of `noise`, each twice as fine and `gain` as strong;
+    about [-1, 1]. The usual ground of shaders (clouds, marble, domain warping)."""
+    x = np.asarray(x, dtype=np.float64)
+    y = np.asarray(y, dtype=np.float64)
+    total, amp, norm = np.zeros(np.broadcast(x, y).shape), 1.0, 0.0
+    for k in range(max(1, int(octaves))):
+        f = 2.0**k
+        total = total + amp * noise(x * f + 17.3 * k, y * f - 9.1 * k, seed + k)
+        norm += amp
+        amp *= gain
+    return total / norm
+
+
+# styles offered by the shader sketches of the gallery: technique and settings for a density
+# of 1, in pixels of a 0.5 mm grid
+_STYLES: tuple[tuple[str, str, dict[str, float]], ...] = (
+    ("Hachures tonales", "tonal", {"spacing": 6, "lightest": 95}),
+    ("Lignes de flux", "flow", {"spacing_min": 3, "spacing_max": 12, "edges": 100, "noise": 5}),
+    ("Pointillisme", "stipple", {"points": 9000, "radius": 0.9}),
+    ("Ligne unique", "tsp", {"points": 6000}),
+    ("Courbes de niveau", "levels", {"levels": 14, "low": 3, "high": 97}),
+    ("Relief", "relief", {"spacing": 10, "amplitude": 30}),
+    ("Trame de cercles", "halftone", {"cell": 14, "spiral": True}),
+    ("Gribouillis", "scribble", {"points": 2500, "loop": 8, "period": 6}),
+)
+# how each setting follows the density: more points, or closer lines
+_DENSER = {
+    "points": 1,
+    "levels": 1,
+    "spacing": -1,
+    "spacing_min": -1,
+    "spacing_max": -1,
+    "cell": -1,
+}
+STYLES = [name for name, _, _ in _STYLES]  # for param(..., choices=STYLES)
+STYLE_HELP = " · ".join(f"{i} {name.lower()}" for i, name in enumerate(STYLES, start=1))
+
+
+def shader_style(index: int, density: float = 1.0) -> tuple[str, dict[str, ParamValue]]:
+    """The technique and settings of style `index` (1 to 8, see STYLE_HELP) at `density`."""
+    _, technique, base = _STYLES[(int(index) - 1) % len(_STYLES)]
+    out: dict[str, ParamValue] = {}
+    for name, value in base.items():
+        if isinstance(value, bool):
+            out[name] = value
+        else:
+            out[name] = value * density ** _DENSER.get(name, 0)
+    return technique, out
 
 
 # --- the sheet -------------------------------------------------------------------------------
@@ -169,6 +272,46 @@ class Sheet:
 
     def rect(self, x: float, y: float, w: float, h: float) -> None:
         self.polygon([(x, y), (x + w, y), (x + w, y + h), (x, y + h)])
+
+    def render(
+        self,
+        shade: Callable[[np.ndarray, np.ndarray], Any],
+        technique: str = "hatching",
+        step: float = 0.5,
+        frame: tuple[float, float, float, float] | None = None,
+        **params: ParamValue,
+    ) -> None:
+        """Shader mode: `shade(x, y)` gives the grey (0 black, 1 white) at points in mm, on
+        numpy arrays; `technique` (an id of the image techniques, see GENERATORS) draws that
+        grey like an image, with its settings as keyword arguments. `step` is the size in
+        mm of one pixel of the grid, `frame` the (x0, y0, x1, y1) part of the sheet drawn."""
+        gen = GENERATORS.get(technique)
+        if gen is None:
+            raise ValueError(
+                f"Technique inconnue : {technique!r}. Connues : {', '.join(GENERATORS)}"
+            )
+        known = {p.name for p in gen.spec.params}
+        unknown = sorted(set(params) - known)
+        if unknown:
+            raise ValueError(
+                f"Réglage inconnu pour {technique} : {', '.join(unknown)}. "
+                f"Connus : {', '.join(sorted(known))}"
+            )
+        x0, y0, x1, y1 = frame or (0.0, 0.0, self.width, self.height)
+        step = max(float(step), 0.1)
+        cols, rows = max(2, int((x1 - x0) / step)), max(2, int((y1 - y0) / step))
+        if cols * rows > MAX_SHADER_PIXELS:
+            raise ValueError(
+                f"Grille de {cols} sur {rows} points : trop fine. Augmentez step "
+                f"(au moins {np.sqrt((x1 - x0) * (y1 - y0) / MAX_SHADER_PIXELS):.2f} mm)."
+            )
+        xs, ys = np.meshgrid(
+            x0 + (np.arange(cols) + 0.5) * step, y0 + (np.arange(rows) + 0.5) * step
+        )
+        values = np.broadcast_to(np.asarray(shade(xs, ys), dtype=np.float64), xs.shape)
+        gray = np.nan_to_num(np.clip(values, 0.0, 1.0), nan=1.0).astype(np.float32)
+        for ln in gen.generate(gray, params):
+            self.line(x0 + ln.real * step + 1j * (y0 + ln.imag * step))
 
     def gray(self, x: Any, y: Any) -> np.ndarray:
         """GNR-4: grey of the image at (x, y) mm, 0 black to 1 white; 1 outside or without."""
@@ -244,6 +387,10 @@ def run_sketch(
     return sheet.drawing()
 
 
+def _digest(code: bytes) -> str:
+    return hashlib.sha1(code).hexdigest()
+
+
 def code_version(code: bytes) -> str:
     return hashlib.sha1(code).hexdigest()[:12]
 
@@ -261,15 +408,34 @@ class SketchStore:
         self.root = root or projects_dir() / SKETCH_DIR
 
     def _ensure(self) -> None:
-        """The first time, the folder gets the shipped gallery (GNR-5)."""
-        if self.root.is_dir():
-            return
-        self.root.mkdir(parents=True)
-        gallery = resources.files("og_coder") / "sketches"
-        for item in gallery.iterdir():
-            if item.name.endswith(".py") and not item.name.startswith("_"):
-                with resources.as_file(item) as src:
-                    shutil.copyfile(src, self.root / item.name)
+        """The folder gets the shipped gallery (GNR-5) and keeps up with it: a new sketch of
+        the gallery is copied, and a copy the user never edited takes the new version. An
+        edited copy stays as it is, and a sketch the user deleted does not come back."""
+        self.root.mkdir(parents=True, exist_ok=True)
+        manifest = self.root / GALLERY_MANIFEST
+        shipped: dict[str, str] = (
+            json.loads(manifest.read_text("utf-8")) if manifest.exists() else {}
+        )
+        before = dict(shipped)
+        for item in (resources.files("og_coder") / "sketches").iterdir():
+            if not item.name.endswith(".py") or item.name.startswith("_"):
+                continue
+            code = item.read_bytes()
+            digest = _digest(code)
+            target = self.root / item.name
+            if target.exists():
+                mine = _digest(target.read_bytes())
+                if mine != digest:
+                    if mine != shipped.get(item.name, FIRST_GALLERY.get(item.name)):
+                        continue  # edited by the user: theirs now
+                    target.write_bytes(code)
+            elif item.name in shipped:
+                continue  # deleted by the user
+            else:
+                target.write_bytes(code)
+            shipped[item.name] = digest
+        if shipped != before:
+            manifest.write_text(json.dumps(shipped, indent=1, sort_keys=True), "utf-8")
 
     def all(self) -> list[SketchFile]:
         self._ensure()

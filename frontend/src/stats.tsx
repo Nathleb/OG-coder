@@ -1,5 +1,6 @@
 // Statistics before and after the cleanup, and the steps of the pipeline (APE-7, NET-5).
 import type { Stats, StepSummary } from './api'
+import { NumberField } from './fields'
 import { duration, SMALL_LINE_MM } from './geometry'
 
 function mm(v: number): string {
@@ -100,5 +101,71 @@ export function StepsTable(props: {
         })}
       </tbody>
     </table>
+  )
+}
+
+type Total = Stats['total']
+
+function change(before: number, after: number, format: (v: number) => string): { text: string; good: boolean } {
+  const pct = before > 0 ? Math.round(((after - before) / before) * 100) : 0
+  if (pct === 0) return { text: 'inchangé par le nettoyage', good: false }
+  return { text: `${format(before)} avant · ${pct > 0 ? '+' : ''}${pct} %`, good: after < before }
+}
+
+/** The figures that matter before plotting, as tiles, with the change made by the cleanup. */
+export function Kpis(props: { before: Total; after: Total; alert: number; onAlert: (v: number) => void }) {
+  const { before, after } = props
+  const tiles: { label: string; value: string; delta: { text: string; good: boolean }; title: string }[] = [
+    {
+      label: 'Levées de stylo',
+      value: after.lifts.toLocaleString('fr-FR'),
+      delta: change(before.lifts, after.lifts, (v) => v.toLocaleString('fr-FR')),
+      title: 'Nombre de tracés, donc de fois où le stylo se lève et se pose',
+    },
+    {
+      label: 'Durée estimée',
+      value: duration(after.duration),
+      delta: change(before.duration, after.duration, duration),
+      title: 'Temps de tracé, déplacements et temporisations du servo compris',
+    },
+    {
+      label: 'Trait',
+      value: mm(after.draw_length),
+      delta: change(before.draw_length, after.draw_length, mm),
+      title: 'Longueur tracée stylo baissé',
+    },
+    {
+      label: 'À vide',
+      value: mm(after.travel_length),
+      delta: change(before.travel_length, after.travel_length, mm),
+      title: 'Longueur des déplacements stylo levé',
+    },
+  ]
+  const smallAlert = after.small > props.alert
+  return (
+    <div className="kpis">
+      {tiles.map((t) => (
+        <div className="kpi" key={t.label} title={t.title}>
+          <span className="kpi-label">{t.label}</span>
+          <span className="kpi-value">{t.value}</span>
+          <span className={`kpi-delta${t.delta.good ? ' good' : ''}`}>{t.delta.text}</span>
+        </div>
+      ))}
+      <div
+        className={`kpi${smallAlert ? ' alert' : ''}`}
+        title="NET-5 : petits tracés, surlignés en rouge dans l'aperçu ; ce sont eux qui multiplient les levées"
+      >
+        <span className="kpi-label">Tracés &lt; {SMALL_LINE_MM} mm</span>
+        <span className="kpi-value">{after.small.toLocaleString('fr-FR')}</span>
+        <NumberField label="alerte au-delà de" step={10} slider={false} value={props.alert} onChange={props.onAlert} />
+      </div>
+      {after.out_of_sheet > 0 && (
+        <div className="kpi alert" title="PLA-3 : l'export sera refusé tant qu'un tracé sort de la feuille (MAC-1)">
+          <span className="kpi-label">Hors feuille</span>
+          <span className="kpi-value">{after.out_of_sheet}</span>
+          <span className="kpi-delta">export refusé</span>
+        </div>
+      )}
+    </div>
   )
 }

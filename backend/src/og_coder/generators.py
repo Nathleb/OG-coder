@@ -32,6 +32,8 @@ class ParamSpec(BaseModel):
     step: float | None = None
     unit: str = ""
     help: str = ""
+    # an int parameter may name its values: choices[0] is min, choices[1] is min + 1, ...
+    choices: list[str] | None = None
 
 
 class GeneratorSpec(BaseModel):
@@ -187,13 +189,6 @@ CENTERLINE = Generator(
 )
 
 
-def warm_up() -> None:
-    """skan compiles its graph code on first use (several seconds): do it ahead."""
-    CENTERLINE.generate(
-        np.pad(np.zeros((8, 8), dtype=np.float32), 4, constant_values=1), {"spurs": 1}
-    )
-
-
 def runs(inside: np.ndarray) -> list[tuple[int, int]]:
     """(start, end) index pairs of the True runs, end exclusive."""
     edges = np.diff(np.concatenate([[0], inside.astype(np.int8), [0]]))
@@ -203,7 +198,7 @@ def runs(inside: np.ndarray) -> list[tuple[int, int]]:
 GOLDEN = (5**0.5 - 1) / 2
 
 
-def _hatch_pass(
+def hatch_pass(
     gray: np.ndarray, zone: np.ndarray, angle: float, spacing: float, follow: bool
 ) -> list[Line]:
     h, w = gray.shape
@@ -236,9 +231,9 @@ def _hatch_pass(
 
 def _hatching(gray: np.ndarray, zone: np.ndarray, v: dict[str, ParamValue]) -> list[Line]:
     angle, spacing, follow = float(v["angle"]), float(v["spacing"]), bool(v["follow"])
-    lines = _hatch_pass(gray, zone, angle, spacing, follow)
+    lines = hatch_pass(gray, zone, angle, spacing, follow)
     if v["crossed"]:
-        lines += _hatch_pass(gray, zone, angle + 90, spacing, follow)
+        lines += hatch_pass(gray, zone, angle + 90, spacing, follow)
     return lines
 
 

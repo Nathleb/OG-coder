@@ -1,5 +1,7 @@
 """Image techniques: flow lines (GEN-9), waves (GEN-11) and cross-stitch (GEN-13).
 
+The point techniques are in `stipple.py`, the spiral and fills in `fills.py`.
+
 Same contract as the generators of `generators.py`: grey array (0 is black),
 zone of the layer, declared parameters; lines in pixel units. `GENERATORS`
 lists every technique, in the order the interface offers them.
@@ -7,11 +9,11 @@ lists every technique, in the order the interface offers them.
 
 from __future__ import annotations
 
-from collections import deque
-
 import numpy as np
+from numba import njit
 from scipy import ndimage
 
+from .fills import CONCENTRIC, SPIRAL, TONAL
 from .generators import (
     CENTERLINE,
     CONTOURS,
@@ -24,6 +26,8 @@ from .generators import (
     runs,
 )
 from .model import Line
+from .stipple import STIPPLE, TSP
+from .textures import HALFTONE, MESH, RELIEF, SCRIBBLE
 
 # --- GEN-9: flow lines ---------------------------------------------------------------------
 
@@ -41,125 +45,171 @@ def _orientation(
     and its opposite count the same."""
     h, w = gray.shape
     g = ndimage.gaussian_filter(gray.astype(np.float64), sigma)
-    gy, gx = ndimage.sobel(g, 0), ndimage.sobel(g, 1)
-    jxx = ndimage.gaussian_filter(gx * gx, 2 * sigma)
-    jyy = ndimage.gaussian_filter(gy * gy, 2 * sigma)
-    jxy = ndimage.gaussian_filter(gx * gy, 2 * sigma)
-    # doubled angle of the gradient; the flow is at right angles, hence the minus sign
-    ex, ey = -(jxx - jyy), -2 * jxy
-    mag = np.hypot(ex, ey)
-    scale = float(np.percentile(mag, 99)) or 1.0
-    strength = np.clip(mag / scale, 0.0, 1.0) * edges
-    safe = np.where(mag > 0, mag, 1.0)
     # smooth noise: a coarse random grid, upscaled
     rng = np.random.default_rng(seed)
     coarse = rng.standard_normal((8, 8))
     field = ndimage.zoom(coarse, (h / 8, w / 8), order=3, mode="reflect")[:h, :w]
     field = np.pad(field, ((0, h - field.shape[0]), (0, w - field.shape[1])), mode="edge")
     psi = noise * np.pi * np.clip(field / 2, -1, 1)
-    fx = strength * ex / safe + (1 - strength) * np.cos(2 * psi)
-    fy = strength * ey / safe + (1 - strength) * np.sin(2 * psi)
+    if edges <= 0:  # the noise alone: the structure tensor would weigh nothing
+        fx, fy = np.cos(2 * psi), np.sin(2 * psi)
+    else:
+        gy, gx = ndimage.sobel(g, 0), ndimage.sobel(g, 1)
+        jxx = ndimage.gaussian_filter(gx * gx, 2 * sigma)
+        jyy = ndimage.gaussian_filter(gy * gy, 2 * sigma)
+        jxy = ndimage.gaussian_filter(gx * gy, 2 * sigma)
+        # doubled angle of the gradient; the flow is at right angles, hence the minus sign
+        ex, ey = -(jxx - jyy), -2 * jxy
+        mag = np.hypot(ex, ey)
+        scale = float(np.percentile(mag, 99)) or 1.0
+        strength = np.clip(mag / scale, 0.0, 1.0) * edges
+        safe = np.where(mag > 0, mag, 1.0)
+        fx = strength * ex / safe + (1 - strength) * np.cos(2 * psi)
+        fy = strength * ey / safe + (1 - strength) * np.sin(2 * psi)
     angle = 0.5 * np.arctan2(fy, fx)
     return np.cos(angle), np.sin(angle), g
 
 
-class _Flow:
-    """Evenly spaced streamlines (Jobard and Lefer), the spacing following the grey."""
+@njit(cache=True)
+def _free(occ: np.ndarray, x: float, y: float, r: float) -> bool:
+    c, rw, k = int(x), int(y), int(np.ceil(r))
+    return not occ[max(rw - k, 0) : rw + k + 1, max(c - k, 0) : c + k + 1].any()
 
-    def __init__(self, gray: np.ndarray, zone: np.ndarray, v: dict[str, ParamValue]):
-        self.dmin, self.dmax = sorted((float(v["spacing_min"]), float(v["spacing_max"])))
-        self.max_half = float(v["length"]) / 2
-        self.ux, self.uy, g = _orientation(
-            gray, float(v["edges"]) / 100, float(v["noise"]) / 100, int(v["seed"]), self.dmin
-        )
-        # ink density follows the darkness: spacing in 1 / darkness, within its bounds
-        self.sep = np.clip(self.dmin / np.maximum(1.0 - g, 1e-3), self.dmin, self.dmax)
-        self.allowed = zone & (gray <= float(v["lightest"]) / 100)
-        self.occ = np.zeros(gray.shape, dtype=bool)
-        self.h, self.w = gray.shape
-        self.rng = np.random.default_rng(int(v["seed"]))
 
-    def free(self, x: float, y: float, r: float) -> bool:
-        c, rw, k = int(x), int(y), int(np.ceil(r))
-        return not self.occ[max(rw - k, 0) : rw + k + 1, max(c - k, 0) : c + k + 1].any()
+@njit(cache=True)
+def _ok(allowed: np.ndarray, x: float, y: float) -> bool:
+    h, w = allowed.shape
+    return 0 <= x < w and 0 <= y < h and bool(allowed[int(y), int(x)])
 
-    def ok(self, x: float, y: float) -> bool:
-        return 0 <= x < self.w and 0 <= y < self.h and bool(self.allowed[int(y), int(x)])
 
-    def direction(self, x: float, y: float, dx: float, dy: float) -> tuple[float, float]:
-        r, c = int(y), int(x)
-        u, w = float(self.ux[r, c]), float(self.uy[r, c])
-        return (u, w) if u * dx + w * dy >= 0 else (-u, -w)
+@njit(cache=True)
+def _direction(
+    ux: np.ndarray, uy: np.ndarray, x: float, y: float, dx: float, dy: float
+) -> tuple[float, float]:
+    r, c = int(y), int(x)
+    u, w = ux[r, c], uy[r, c]
+    return (u, w) if u * dx + w * dy >= 0 else (-u, -w)
 
-    def half(self, x: float, y: float, dx: float, dy: float) -> list[tuple[float, float]]:
-        pts: list[tuple[float, float]] = []
-        x0, y0 = x, y
-        for i in range(int(self.max_half / STEP)):
-            dx, dy = self.direction(x, y, dx, dy)
-            mx, my = x + dx * STEP / 2, y + dy * STEP / 2  # midpoint step
-            if not self.ok(mx, my):
-                break
-            dx, dy = self.direction(mx, my, dx, dy)
-            nx, ny = x + dx * STEP, y + dy * STEP
-            if not self.ok(nx, ny) or not self.free(nx, ny, TEST_GAP * self.sep[int(ny), int(nx)]):
-                break
-            if i > 4 and abs(nx - x0) + abs(ny - y0) < STEP:  # closed on itself
-                break
-            x, y = nx, ny
-            pts.append((x, y))
-        return pts
 
-    def trace(self, x: float, y: float) -> Line | None:
-        r, c = int(y), int(x)
-        ux, uy = float(self.ux[r, c]), float(self.uy[r, c])
-        back = self.half(x, y, -ux, -uy)
-        fwd = self.half(x, y, ux, uy)
-        pts = [*back[::-1], (x, y), *fwd]
-        if len(pts) * STEP < MIN_LENGTH * self.dmin:
-            return None
-        arr = np.array(pts)
-        return arr[:, 0] + 1j * arr[:, 1]
+@njit(cache=True)
+def _half(
+    ux: np.ndarray,
+    uy: np.ndarray,
+    sep: np.ndarray,
+    allowed: np.ndarray,
+    occ: np.ndarray,
+    max_half: float,
+    x: float,
+    y: float,
+    dx: float,
+    dy: float,
+) -> list[tuple[float, float]]:
+    """One half of a streamline, from the seed, until it leaves the zone, comes too close to
+    a line already drawn, closes on itself or reaches the maximum length."""
+    pts = [(x, y)][:0]
+    x0, y0 = x, y
+    for i in range(int(max_half / STEP)):
+        dx, dy = _direction(ux, uy, x, y, dx, dy)
+        mx, my = x + dx * STEP / 2, y + dy * STEP / 2  # midpoint step
+        if not _ok(allowed, mx, my):
+            break
+        dx, dy = _direction(ux, uy, mx, my, dx, dy)
+        nx, ny = x + dx * STEP, y + dy * STEP
+        if not _ok(allowed, nx, ny) or not _free(occ, nx, ny, TEST_GAP * sep[int(ny), int(nx)]):
+            break
+        if i > 4 and abs(nx - x0) + abs(ny - y0) < STEP:  # closed on itself
+            break
+        x, y = nx, ny
+        pts.append((x, y))
+    return pts
 
-    def seeds_beside(self, line: Line) -> list[tuple[float, float]]:
-        out = []
-        every = max(1, int(self.dmin / STEP))
-        for i in range(0, len(line) - 1, every):
-            p, q = line[i], line[i + 1]
-            d = q - p
-            if d == 0:
+
+@njit(cache=True)
+def _flow_kernel(
+    ux: np.ndarray,
+    uy: np.ndarray,
+    sep: np.ndarray,
+    allowed: np.ndarray,
+    candidates: np.ndarray,
+    dmin: float,
+    max_half: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Evenly spaced streamlines (Jobard and Lefer), the spacing following the grey.
+
+    Returns the points of all lines, one after the other, and the index where each line
+    ends: compiled, as a pure Python loop took seconds on large images."""
+    h, w = allowed.shape
+    occ = np.zeros((h, w), dtype=np.bool_)
+    xs = [0.0][:0]
+    ys = [0.0][:0]
+    ends = [0][:0]
+    every = max(1, int(dmin / STEP))
+    for ci in range(len(candidates)):
+        queue = [(candidates[ci, 0], candidates[ci, 1])]
+        head = 0
+        while head < len(queue):
+            x, y = queue[head]
+            head += 1
+            if not _ok(allowed, x, y) or not _free(occ, x, y, SEED_GAP * sep[int(y), int(x)]):
                 continue
-            n = d / abs(d) * 1j
-            s = float(self.sep[int(p.imag), int(p.real)])
-            for side in (n, -n):
-                o = p + side * s
-                out.append((o.real, o.imag))
-        return out
-
-    def run(self) -> list[Line]:
-        lines: list[Line] = []
-        grid = max(self.dmin, 2.0)
-        ys, xs = np.mgrid[grid / 2 : self.h : grid, grid / 2 : self.w : grid]
-        candidates = np.stack([xs.ravel(), ys.ravel()], axis=1)
-        candidates = candidates[self.rng.permutation(len(candidates))]
-        for cx, cy in candidates:
-            queue = deque([(float(cx), float(cy))])
-            while queue:
-                x, y = queue.popleft()
-                if not self.ok(x, y) or not self.free(x, y, SEED_GAP * self.sep[int(y), int(x)]):
+            r, c = int(y), int(x)
+            u0, w0 = ux[r, c], uy[r, c]
+            back = _half(ux, uy, sep, allowed, occ, max_half, x, y, -u0, -w0)
+            fwd = _half(ux, uy, sep, allowed, occ, max_half, x, y, u0, w0)
+            n = len(back) + 1 + len(fwd)
+            if n * STEP < MIN_LENGTH * dmin:
+                continue
+            lx = np.empty(n)
+            ly = np.empty(n)
+            for i in range(len(back)):
+                lx[i], ly[i] = back[len(back) - 1 - i]
+            lx[len(back)], ly[len(back)] = x, y
+            for i in range(len(fwd)):
+                lx[len(back) + 1 + i], ly[len(back) + 1 + i] = fwd[i]
+            for i in range(n):
+                occ[min(max(int(ly[i]), 0), h - 1), min(max(int(lx[i]), 0), w - 1)] = True
+                xs.append(lx[i])
+                ys.append(ly[i])
+            ends.append(len(xs))
+            # seeds one local spacing away on both sides, every minimum spacing
+            for i in range(0, n - 1, every):
+                ddx, ddy = lx[i + 1] - lx[i], ly[i + 1] - ly[i]
+                if ddx == 0 and ddy == 0:
                     continue
-                line = self.trace(x, y)
-                if line is None:
-                    continue
-                cols = np.clip(line.real.astype(int), 0, self.w - 1)
-                rows = np.clip(line.imag.astype(int), 0, self.h - 1)
-                self.occ[rows, cols] = True
-                lines.append(line)
-                queue.extend(self.seeds_beside(line))
-        return lines
+                d = np.hypot(ddx, ddy)
+                nx, ny = -(ddy / d), ddx / d
+                s = sep[int(ly[i]), int(lx[i])]
+                queue.append((lx[i] + nx * s, ly[i] + ny * s))
+                queue.append((lx[i] - nx * s, ly[i] - ny * s))
+    pts = np.empty((len(xs), 2))
+    for i in range(len(xs)):
+        pts[i, 0], pts[i, 1] = xs[i], ys[i]
+    return pts, np.array(ends, dtype=np.int64)
 
 
 def _flow_lines(gray: np.ndarray, zone: np.ndarray, v: dict[str, ParamValue]) -> list[Line]:
-    return _Flow(gray, zone, v).run()
+    dmin, dmax = sorted((float(v["spacing_min"]), float(v["spacing_max"])))
+    seed = int(v["seed"])
+    ux, uy, g = _orientation(gray, float(v["edges"]) / 100, float(v["noise"]) / 100, seed, dmin)
+    # ink density follows the darkness: spacing in 1 / darkness, within its bounds
+    sep = np.clip(dmin / np.maximum(1.0 - g, 1e-3), dmin, dmax)
+    allowed = zone & (gray <= float(v["lightest"]) / 100)
+    h, w = gray.shape
+    grid = max(dmin, 2.0)
+    ys, xs = np.mgrid[grid / 2 : h : grid, grid / 2 : w : grid]
+    candidates = np.stack([xs.ravel(), ys.ravel()], axis=1)
+    candidates = candidates[np.random.default_rng(seed).permutation(len(candidates))]
+    pts, ends = _flow_kernel(
+        np.ascontiguousarray(ux, dtype=np.float64),
+        np.ascontiguousarray(uy, dtype=np.float64),
+        np.ascontiguousarray(sep, dtype=np.float64),
+        np.ascontiguousarray(allowed, dtype=np.bool_),
+        np.ascontiguousarray(candidates, dtype=np.float64),
+        dmin,
+        float(v["length"]) / 2,
+    )
+    z = pts[:, 0] + 1j * pts[:, 1]
+    return np.split(z, ends[:-1]) if len(ends) else []
 
 
 SEED = ParamSpec(
@@ -414,5 +464,31 @@ CROSS_STITCH = Generator(
 )
 
 GENERATORS: dict[str, Generator] = {
-    g.spec.id: g for g in (CENTERLINE, CONTOURS, HATCHING, LEVELS, FLOW, WAVES, CROSS_STITCH)
+    g.spec.id: g
+    for g in (
+        CENTERLINE,
+        CONTOURS,
+        HATCHING,
+        TONAL,
+        LEVELS,
+        CONCENTRIC,
+        FLOW,
+        WAVES,
+        SPIRAL,
+        RELIEF,
+        HALFTONE,
+        STIPPLE,
+        TSP,
+        SCRIBBLE,
+        MESH,
+        CROSS_STITCH,
+    )
 }
+
+
+def warm_up() -> None:
+    """skan and the numba kernels compile on first use (seconds): run every technique once
+    on a small image, ahead of the first real computation."""
+    gray = np.pad(np.zeros((16, 16), dtype=np.float32), 8, constant_values=1)
+    for gen in GENERATORS.values():
+        gen.generate(gray, {"spurs": 1})

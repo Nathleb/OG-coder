@@ -79,6 +79,7 @@ export interface ParamSpec {
   step: number | null
   unit: string
   help: string
+  choices?: string[] | null // named values of an int parameter, from min
 }
 
 export interface GeneratorSpec {
@@ -348,7 +349,14 @@ export interface SketchInfo {
 
 export const sketches = {
   list: () => call<SketchFile[]>('/api/sketches'),
-  create: (name: string) => post<ImportResult>('/api/sketches', { name }),
+  create: (name: string, shader = false) => post<ImportResult>('/api/sketches', { name, shader }),
+  code: (docId: string) => call<{ code: string; version: string }>(`/api/sketch/${docId}/code`),
+  saveCode: (docId: string, code: string) =>
+    call<SketchInfo>(`/api/sketch/${docId}/code`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code }),
+    }),
   open: (name: string) => call<ImportResult>(`/api/sketches/${encodeURIComponent(name)}/open`, { method: 'POST' }),
   info: (docId: string) => call<SketchInfo>(`/api/sketch/${docId}`),
   setImage: (docId: string, file: File) => {

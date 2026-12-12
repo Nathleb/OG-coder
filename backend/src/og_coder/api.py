@@ -28,9 +28,16 @@ from .lift_target import LiftTargetResult, suggest
 from .model import Drawing, Layer, Line, line_length
 from .notebook import Notebook, NotebookEntry
 from .profiles import MachineProfile, ProfileStore
-from .progress import Cancelled, Jobs, Progress, Tick, no_tick
+from .progress import STOPPED, Jobs, Progress, Tick, no_tick
 from .projects import Preset, PresetStore, ProjectInfo, ProjectStore, Settings
-from .sketch import SketchError, SketchFile, SketchStore, code_version
+from .sketch import (
+    SHADER_TEMPLATE,
+    TEMPLATE,
+    SketchError,
+    SketchFile,
+    SketchStore,
+    code_version,
+)
 from .stats import SMALL_LINE_MM, LayerStats, Stats, compute_stats
 from .svg_export import write_svg
 from .techniques import GENERATORS
@@ -122,6 +129,14 @@ class NoteRequest(BaseModel):
 class NewSketchRequest(BaseModel):
     name: str = Field(min_length=1)
     profile_id: str | None = None
+    shader: bool = False  # start from the shader template rather than a blank sheet
+
+
+class SketchCode(BaseModel):
+    """The code of an open sketch, read and written by the editor of the workshop."""
+
+    code: str
+    version: str = ""
 
 
 class SketchInfo(BaseModel):
@@ -395,7 +410,7 @@ def create_app(
     @app.post("/api/sketches")
     def new_sketch(req: NewSketchRequest) -> ImportResult:
         """ENT-4: a new sketch on a blank sheet, opened at once."""
-        path = sketches.create(req.name)
+        path = sketches.create(req.name, SHADER_TEMPLATE if req.shader else TEMPLATE)
         return register(Document(path.name, "sketch", path.read_bytes(), path=path))
 
     @app.post("/api/sketches/{name}/open")
@@ -430,6 +445,21 @@ def create_app(
     @app.get("/api/sketch/{doc_id}")
     def get_sketch(doc_id: str) -> SketchInfo:
         return sketch_info(sketch_doc(doc_id))
+
+    @app.get("/api/sketch/{doc_id}/code")
+    def get_sketch_code(doc_id: str) -> SketchCode:
+        code = sketch_doc(doc_id).code()
+        return SketchCode(code=code.decode("utf-8", "replace"), version=code_version(code))
+
+    @app.put("/api/sketch/{doc_id}/code")
+    def put_sketch_code(doc_id: str, req: SketchCode) -> SketchInfo:
+        """The editor saves the sketch to its file, as an outside editor would (GNR-2)."""
+        doc = sketch_doc(doc_id)
+        data = req.code.encode("utf-8")
+        if doc.path is not None:
+            doc.path.write_bytes(data)
+        doc.data = data
+        return sketch_info(doc)
 
     @app.post("/api/sketch/{doc_id}/image")
     async def set_sketch_image(doc_id: str, file: UploadFile) -> SketchInfo:
@@ -499,7 +529,7 @@ def create_app(
         job = jobs.start(req.doc_id)  # cancels the previous computation of this document
         try:
             return _process(req, job.tick)
-        except Cancelled as exc:
+        except STOPPED as exc:
             raise HTTPException(409, "Calcul annulé.") from exc
         finally:
             jobs.finish(req.doc_id, job)
@@ -560,7 +590,7 @@ def create_app(
                 layers=_geometry(thin),
                 total=compute_stats(drawing, profile).total,
             )
-        except Cancelled as exc:
+        except STOPPED as exc:
             raise HTTPException(409, "Calcul annulé.") from exc
         finally:
             jobs.finish(key, job)

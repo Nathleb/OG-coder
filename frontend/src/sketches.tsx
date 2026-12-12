@@ -13,31 +13,69 @@ function windowsPath(path: string): string {
   return m ? `${m[1].toUpperCase()}:\\${m[2].replaceAll('/', '\\')}` : path
 }
 
+/** File name to a readable title: champ_de_flux.py becomes Champ de flux. */
+function label(file: string): string {
+  const words = file.replace(/\.py$/, '').replaceAll('_', ' ')
+  return words.charAt(0).toUpperCase() + words.slice(1)
+}
+
+/** The sketches as cards, on the first screen of the workshop. */
+export function SketchCards({ files, onOpen }: { files: SketchFile[]; onOpen: (name: string) => void }) {
+  return (
+    <div className="recent">
+      <h2>Galerie</h2>
+      <div className="recent-grid">
+        {files.map((f) => (
+          <button key={f.name} className="recent-card sketch-card" onClick={() => onOpen(f.name)}>
+            <svg viewBox="0 0 64 40" aria-hidden="true">
+              <path
+                d="M6 30c8-20 14-24 20-14s8 14 14 2 10-14 18-6"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+              />
+            </svg>
+            <strong>{label(f.name)}</strong>
+            <small className="muted">{new Date(f.updated * 1000).toLocaleDateString('fr-FR')}</small>
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 export function SketchGallery(props: {
   files: SketchFile[]
   onOpen: (name: string) => void
-  onCreate: (name: string) => void
+  onCreate: (name: string, shader: boolean) => void
 }) {
   const [name, setName] = useState('')
   return (
     <>
-      <div className="sketch-list">
+      <ul className="project-list">
         {props.files.map((f) => (
-          <button key={f.name} className="link" onClick={() => props.onOpen(f.name)} title="Ouvrir ce sketch">
-            {f.name.replace(/\.py$/, '')}
-          </button>
+          <li key={f.name}>
+            <button className="link" onClick={() => props.onOpen(f.name)} title="Ouvrir ce sketch">
+              {label(f.name)}
+            </button>
+          </li>
         ))}
-      </div>
+      </ul>
       <div className="row">
         <input value={name} placeholder="Nom du sketch" onChange={(e) => setName(e.target.value)} />
-        <button disabled={!name.trim()} onClick={() => props.onCreate(name.trim())}>
+        <button disabled={!name.trim()} onClick={() => props.onCreate(name.trim(), false)} title="Un sketch qui dessine des traits">
           Feuille vide
+        </button>
+        <button disabled={!name.trim()} onClick={() => props.onCreate(name.trim(), true)} title="Un sketch qui calcule un gris par point, tracé par une technique">
+          Shader
         </button>
       </div>
       <p className="help">
         GNR-1 : un sketch est un fichier Python avec PARAMS et draw(sheet, p, rng), rangé dans
-        Documents\OG-coder\Sketches. Un fichier .py importé y est copié. « Feuille vide » (ENT-4) crée un sketch de
-        départ à modifier.
+        Documents\OG-coder\Sketches. Un fichier .py importé y est copié. « Feuille vide » (ENT-4) crée un sketch qui
+        trace des traits ; « Shader » un sketch où une fonction donne le gris de chaque point, tracé ensuite par une
+        technique (courbes de niveau, hachures, pointillisme…). Le bouton Code ou la touche E ouvre l'éditeur.
       </p>
     </>
   )
@@ -48,6 +86,7 @@ export function SketchPanel(props: {
   values: Record<string, ParamValue>
   onChange: (values: Record<string, ParamValue>) => void
   onImage: (file: File | null) => void
+  editorOpen: boolean // the editor shows the error on its line
 }) {
   const { info, values } = props
   const seed = Number(values.seed ?? 1)
@@ -55,12 +94,12 @@ export function SketchPanel(props: {
   return (
     <>
       {info?.path && (
-        <p className="help">
-          Fichier : <code>{windowsPath(info.path)}</code>. Enregistrez-le dans votre éditeur : le dessin se recalcule
-          aussitôt (GNR-2).
+        <p className="muted small">
+          Fichier : <code>{windowsPath(info.path)}</code>. Modifiez-le dans l'éditeur intégré (bouton Code, touche E) ou
+          dans le vôtre : le dessin se recalcule dès l'enregistrement (GNR-2).
         </p>
       )}
-      {info?.error && <div className="error">{info.error}</div>}
+      {info?.error && !props.editorOpen && <div className="error">{info.error}</div>}
       <div className="row">
         <NumberField
           label="Graine"
