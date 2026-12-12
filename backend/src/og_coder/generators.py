@@ -3,7 +3,7 @@
 A generator works on the preprocessed image (float array, 0 is black) and
 the zone of its layer (GEN-4, boolean array), and returns lines in pixel
 units, x right and y down, the image covering [0, width] x [0, height]. The
-interface builds its settings from `spec`.
+interface builds its settings from `spec`. The full list is `techniques.GENERATORS`.
 """
 
 from __future__ import annotations
@@ -190,7 +190,7 @@ def warm_up() -> None:
     )
 
 
-def _runs(inside: np.ndarray) -> list[tuple[int, int]]:
+def runs(inside: np.ndarray) -> list[tuple[int, int]]:
     """(start, end) index pairs of the True runs, end exclusive."""
     edges = np.diff(np.concatenate([[0], inside.astype(np.int8), [0]]))
     return list(zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1), strict=True))
@@ -224,7 +224,7 @@ def _hatch_pass(
             draw &= gray[r, c] < (k * GOLDEN) % 1.0
         ok = np.zeros(len(pts), dtype=bool)
         ok[inside] = draw
-        for start, end in _runs(ok):
+        for start, end in runs(ok):
             if end - start >= 2:
                 lines.append(np.array([pts[start], pts[end - 1]]))
     return lines
@@ -297,7 +297,7 @@ def clip_to_mask(lines: list[Line], mask: np.ndarray) -> list[Line]:
     for ln in lines:
         col = np.clip(np.floor(ln.real).astype(int), 0, w - 1)
         row = np.clip(np.floor(ln.imag).astype(int), 0, h - 1)
-        for start, end in _runs(mask[row, col]):
+        for start, end in runs(mask[row, col]):
             if end - start >= 2:
                 out.append(ln[start:end])
     return out
@@ -357,5 +357,3 @@ LEVELS = Generator(
     ),
     _levels,
 )
-
-GENERATORS: dict[str, Generator] = {g.spec.id: g for g in (CENTERLINE, CONTOURS, HATCHING, LEVELS)}

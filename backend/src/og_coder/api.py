@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 from .cleanup import CleanupResult, Step, place, run_cleanup
 from .documents import Document, Source
 from .gcode import GcodeIssue, validate_gcode, write_gcode
-from .generators import GENERATORS, GeneratorSpec
+from .generators import GeneratorSpec
 from .image import IMAGE_SUFFIXES, load_image
 from .importers import import_gcode, import_svg
 from .lift_target import LiftTargetResult, suggest
@@ -28,6 +28,7 @@ from .progress import Cancelled, Jobs, Progress, Tick, no_tick
 from .projects import Preset, PresetStore, ProjectInfo, ProjectStore, Settings
 from .stats import SMALL_LINE_MM, Stats, compute_stats
 from .svg_export import write_svg
+from .techniques import GENERATORS
 
 FRONTEND_DIST = Path(__file__).resolve().parents[3] / "frontend" / "dist"
 MAX_ISSUES = 50

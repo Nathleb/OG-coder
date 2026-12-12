@@ -18,10 +18,11 @@ from PIL import Image
 from pydantic import BaseModel, Field
 
 from .cleanup import Frame
-from .generators import GENERATORS, ParamValue, zone_mask
+from .generators import ParamValue, zone_mask
 from .image import ImageParams, frame, preprocess, to_jpeg, to_png
 from .model import Drawing, Layer, Line
 from .progress import Tick, no_tick
+from .techniques import GENERATORS
 
 CACHE_SIZE = 16  # generator results: several layers and techniques at once
 
