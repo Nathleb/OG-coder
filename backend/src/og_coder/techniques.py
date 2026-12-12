@@ -35,6 +35,7 @@ from .textures import HALFTONE, MESH, RELIEF, SCRIBBLE, SHAPES_ON_POINTS
 STEP = 1.0  # px between two points of a flow line
 SEED_GAP = 0.7  # a seed one spacing away from its line must pass the square window test
 MIN_LENGTH = 4  # shorter flow lines, in minimum spacings, are dropped: one lift each
+FLAT = 0.05  # tensor strength, as a share of the strongest, below which the flow follows the noise
 TEST_GAP = 0.5  # lines may close in to half their spacing before they stop (Jobard, Lefer)
 
 
@@ -63,7 +64,8 @@ def _orientation(
         ex, ey = -(jxx - jyy), -2 * jxy
         mag = np.hypot(ex, ey)
         scale = float(np.percentile(mag, 99)) or 1.0
-        strength = np.clip(mag / scale, 0.0, 1.0) * edges
+        # follow the shapes wherever the image has a slope, not only along its sharpest edges
+        strength = mag / (mag + FLAT * scale) * edges
         safe = np.where(mag > 0, mag, 1.0)
         fx = strength * ex / safe + (1 - strength) * np.cos(2 * psi)
         fy = strength * ey / safe + (1 - strength) * np.sin(2 * psi)
