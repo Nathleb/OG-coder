@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .cleanup import CleanupResult, Step, place, run_cleanup
+from .cleanup import CleanupResult, Step, place, run_cleanup, simplify
 from .documents import Document, Source
 from .gcode import GcodeIssue, validate_gcode, write_gcode
 from .generators import GeneratorSpec, ParamSpec
@@ -31,12 +31,15 @@ from .profiles import MachineProfile, ProfileStore
 from .progress import Cancelled, Jobs, Progress, Tick, no_tick
 from .projects import Preset, PresetStore, ProjectInfo, ProjectStore, Settings
 from .sketch import SketchError, SketchFile, SketchStore, code_version
-from .stats import SMALL_LINE_MM, Stats, compute_stats
+from .stats import SMALL_LINE_MM, LayerStats, Stats, compute_stats
 from .svg_export import write_svg
 from .techniques import GENERATORS
 
 FRONTEND_DIST = Path(__file__).resolve().parents[3] / "frontend" / "dist"
 MAX_ISSUES = 50
+
+
+VARIANT_TOLERANCE = 0.2  # mm, thumbnail lines
 
 
 class ImportResult(BaseModel):
@@ -87,6 +90,14 @@ class ProcessResult(BaseModel):
     joined: list[LayerGeometry]  # lines the shown step made by joining others
     steps: list[StepSummary]
     step: str  # the step shown
+
+
+class VariantResult(BaseModel):
+    """APE-8: a small preview of the document under other settings."""
+
+    sheet: tuple[float, float]
+    layers: list[LayerGeometry]  # simplified to VARIANT_TOLERANCE, enough for a thumbnail
+    total: LayerStats
 
 
 class LiftTargetRequest(ProcessRequest):
@@ -529,6 +540,30 @@ def create_app(
             steps=[_step_summary(st) for st in result.steps],
             step=shown.id,
         )
+
+    @app.post("/api/variant")
+    def variant(req: ProcessRequest) -> VariantResult:
+        """APE-8: one cell of the variants grid. The grid asks for its cells one by one;
+        a new grid cancels the cell of an older one still running."""
+        session(req.doc_id)
+        key = "variants:" + req.doc_id
+        job = jobs.start(key)
+        try:
+            profile = profiles.get(req.profile_id)
+            drawing = clean(req, profile, job.tick)[1].drawing
+            thin = [
+                replace(la, lines=[simplify(ln, VARIANT_TOLERANCE) for ln in la.lines])
+                for la in drawing.layers
+            ]
+            return VariantResult(
+                sheet=(profile.width, profile.height),
+                layers=_geometry(thin),
+                total=compute_stats(drawing, profile).total,
+            )
+        except Cancelled as exc:
+            raise HTTPException(409, "Calcul annulé.") from exc
+        finally:
+            jobs.finish(key, job)
 
     @app.post("/api/lift-target")
     def lift_target(req: LiftTargetRequest) -> LiftTargetResult:

@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -70,11 +72,34 @@ def _key(*parts: object) -> str:
 
 
 class _Lru(OrderedDict[str, object]):
+    """A small cache shared by the requests of one document, which run in threads:
+    the main computation and the variants (APE-8) of the same document at once."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._lock = threading.Lock()
+
     def put(self, key: str, value: object) -> None:
-        self[key] = value
-        self.move_to_end(key)
-        while len(self) > CACHE_SIZE:
-            self.popitem(last=False)
+        with self._lock:
+            self[key] = value
+            self.move_to_end(key)
+            while len(self) > CACHE_SIZE:
+                self.popitem(last=False)
+
+    def peek(self, key: str) -> object | None:
+        with self._lock:
+            value = self.get(key)
+            if value is not None:
+                self.move_to_end(key)
+            return value
+
+    def fetch(self, key: str, make: Callable[[], object]) -> object:
+        """The cached value, or `make()` stored; computed outside the lock."""
+        value = self.peek(key)
+        if value is None:
+            value = make()
+            self.put(key, value)
+        return value
 
 
 @dataclass
@@ -94,25 +119,19 @@ class Document:
 
     def gray(self, params: ImageParams) -> tuple[str, np.ndarray]:
         assert self.image is not None
+        image = self.image
         key = _key(params)
         self._params.put(key, params)
-        if key not in self._gray:
-            self._gray.put(key, preprocess(self.image, params))
-        else:
-            self._gray.move_to_end(key)
-        value = self._gray[key]
+        value = self._gray.fetch(key, lambda: preprocess(image, params))
         assert isinstance(value, np.ndarray)
         return key, value
 
     def original(self, key: str) -> bytes | None:
         """The image as imported, framed like the processed image `key` (PRE-6)."""
-        params = self._params.get(key)
-        if self.image is None or not isinstance(params, ImageParams):
+        params, image = self._params.peek(key), self.image
+        if image is None or not isinstance(params, ImageParams):
             return None
-        cache_key = "original-" + key
-        if cache_key not in self._png:
-            self._png.put(cache_key, to_jpeg(frame(self.image, params)))
-        value = self._png[cache_key]
+        value = self._png.fetch("original-" + key, lambda: to_jpeg(frame(image, params)))
         return value if isinstance(value, bytes) else None
 
     def code(self) -> bytes:
@@ -125,10 +144,9 @@ class Document:
         """The sketch loaded from its current code, and its version; raises SketchError."""
         code = self.code()
         version = code_version(code)
-        key = "sketch-" + version
-        if key not in self._sketch:
-            self._sketch.put(key, load_sketch(code.decode("utf-8", "replace"), self.name))
-        loaded = self._sketch[key]
+        loaded = self._sketch.fetch(
+            "sketch-" + version, lambda: load_sketch(code.decode("utf-8", "replace"), self.name)
+        )
         assert isinstance(loaded, LoadedSketch)
         return version, loaded
 
@@ -149,7 +167,7 @@ class Document:
             x0, y0 = (sheet[0] - w * k) / 2, (sheet[1] - h * k) / 2
             rect = (x0, y0, x0 + w * k, y0 + h * k)
         key = _key(version, values, list(sheet), image_key)
-        drawing = self._sketch.get(key)
+        drawing = self._sketch.peek(key)
         if drawing is None:
             tick(f"Sketch : {self.name}", None)
             drawing = run_sketch(loaded, values, Sheet(sheet[0], sheet[1], gray, rect), self.name)
@@ -160,10 +178,10 @@ class Document:
     def lab(self, params: ImageParams) -> np.ndarray:
         """The framed image in CIELAB, at the working resolution (GEN-12)."""
         assert self.image is not None
-        key = "lab-" + _key(params)
-        if key not in self._lab:
-            self._lab.put(key, to_lab(np.asarray(frame(self.image, params))))
-        value = self._lab[key]
+        image = self.image
+        value = self._lab.fetch(
+            "lab-" + _key(params), lambda: to_lab(np.asarray(frame(image, params)))
+        )
         assert isinstance(value, np.ndarray)
         return value
 
@@ -172,20 +190,20 @@ class Document:
         return dominant_colors(self.lab(params), count)
 
     def _color_labels(self, params: ImageParams, colors: list[str]) -> np.ndarray:
-        key = "labels-" + _key(params, colors)
-        if key not in self._lab:
-            self._lab.put(key, nearest_color(self.lab(params), colors))
-        value = self._lab[key]
+        value = self._lab.fetch(
+            "labels-" + _key(params, colors), lambda: nearest_color(self.lab(params), colors)
+        )
         assert isinstance(value, np.ndarray)
         return value
 
     def png(self, key: str) -> bytes | None:
-        if key not in self._png:
-            gray = self._gray.get(key)
-            if not isinstance(gray, np.ndarray):
-                return None
-            self._png.put(key, to_png(gray))
-        value = self._png[key]
+        cached = self._png.peek(key)
+        if isinstance(cached, bytes):
+            return cached
+        gray = self._gray.peek(key)
+        if not isinstance(gray, np.ndarray):
+            return None
+        value = self._png.fetch(key, lambda: to_png(gray))
         return value if isinstance(value, bytes) else None
 
     def source(
@@ -234,7 +252,7 @@ class Document:
             values,
             {"generator": choice.id, "zone": list(zone), "color": color, "colors": colors},
         )
-        cached = self._lines.get(key)
+        cached = self._lines.peek(key)
         if cached is None:
             tick(f"{layer.name} : {gen.spec.name}", None)
             mask = (
@@ -244,7 +262,5 @@ class Document:
                 mask &= self._color_labels(image, colors) == colors.index(color)
             cached = gen.run(gray, mask, values)
             self._lines.put(key, cached)
-        else:
-            self._lines.move_to_end(key)
         assert isinstance(cached, list)
         return cached
