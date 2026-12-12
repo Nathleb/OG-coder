@@ -27,8 +27,15 @@ from .colors import dominant_colors, nearest_color, to_lab
 from .generators import ParamValue, zone_mask
 from .image import ImageParams, frame, preprocess, to_jpeg, to_png
 from .model import Drawing, Layer, Line
-from .progress import Tick, no_tick
-from .sketch import LoadedSketch, Sheet, code_version, load_sketch, run_sketch
+from .progress import Tick, interruptible, no_tick, time_limit
+from .sketch import (
+    LoadedSketch,
+    Sheet,
+    SketchError,
+    code_version,
+    load_sketch,
+    run_sketch,
+)
 from .techniques import GENERATORS
 
 CACHE_SIZE = 16  # generator results: several layers and techniques at once
@@ -102,6 +109,32 @@ class _Lru(OrderedDict[str, object]):
         return value
 
 
+# the user's code may loop forever: loading a sketch and drawing it have a time limit, and
+# cancelling the computation stops the drawing at once
+LOAD_SECONDS = 10.0
+DRAW_SECONDS = 120.0
+
+
+def _load(code: str, name: str) -> LoadedSketch:
+    try:
+        with time_limit(LOAD_SECONDS):
+            return load_sketch(code, name)
+    except TimeoutError:
+        raise SketchError(
+            f"le chargement dépasse {LOAD_SECONDS:.0f} s : une boucle sans fin hors de draw ?"
+        ) from None
+
+
+def _run(sketch: LoadedSketch, values: dict[str, ParamValue], sheet: Sheet, name: str) -> Drawing:
+    try:
+        with time_limit(DRAW_SECONDS), interruptible():
+            return run_sketch(sketch, values, sheet, name)
+    except TimeoutError:
+        raise SketchError(
+            f"le dessin dépasse {DRAW_SECONDS:.0f} s : une boucle sans fin, ou trop de calcul ?"
+        ) from None
+
+
 @dataclass
 class Document:
     name: str
@@ -145,7 +178,7 @@ class Document:
         code = self.code()
         version = code_version(code)
         loaded = self._sketch.fetch(
-            "sketch-" + version, lambda: load_sketch(code.decode("utf-8", "replace"), self.name)
+            "sketch-" + version, lambda: _load(code.decode("utf-8", "replace"), self.name)
         )
         assert isinstance(loaded, LoadedSketch)
         return version, loaded
@@ -170,7 +203,7 @@ class Document:
         drawing = self._sketch.peek(key)
         if drawing is None:
             tick(f"Sketch : {self.name}", None)
-            drawing = run_sketch(loaded, values, Sheet(sheet[0], sheet[1], gray, rect), self.name)
+            drawing = _run(loaded, values, Sheet(sheet[0], sheet[1], gray, rect), self.name)
             self._sketch.put(key, drawing)
         assert isinstance(drawing, Drawing)
         return Source(drawing, (0.0, 0.0, *sheet), image_key, rect)

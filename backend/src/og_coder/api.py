@@ -28,7 +28,7 @@ from .lift_target import LiftTargetResult, suggest
 from .model import Drawing, Layer, Line, line_length
 from .notebook import Notebook, NotebookEntry
 from .profiles import MachineProfile, ProfileStore
-from .progress import Cancelled, Jobs, Progress, Tick, no_tick
+from .progress import STOPPED, Jobs, Progress, Tick, no_tick
 from .projects import Preset, PresetStore, ProjectInfo, ProjectStore, Settings
 from .sketch import (
     SHADER_TEMPLATE,
@@ -529,7 +529,7 @@ def create_app(
         job = jobs.start(req.doc_id)  # cancels the previous computation of this document
         try:
             return _process(req, job.tick)
-        except Cancelled as exc:
+        except STOPPED as exc:
             raise HTTPException(409, "Calcul annulé.") from exc
         finally:
             jobs.finish(req.doc_id, job)
@@ -590,7 +590,7 @@ def create_app(
                 layers=_geometry(thin),
                 total=compute_stats(drawing, profile).total,
             )
-        except Cancelled as exc:
+        except STOPPED as exc:
             raise HTTPException(409, "Calcul annulé.") from exc
         finally:
             jobs.finish(key, job)
