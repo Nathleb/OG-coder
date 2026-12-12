@@ -8,6 +8,7 @@ export interface ShortcutActions {
   sheet: () => void
   save: () => void
   fullscreen: () => void
+  code: () => void
   escape: () => void
 }
 
@@ -26,6 +27,11 @@ export function useShortcuts(actions: ShortcutActions) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const a = ref.current
+      // the code editor keeps its own keys (Ctrl+S runs the sketch, Échap closes a list)
+      if (e.defaultPrevented || (e.target instanceof Element && e.target.closest('.cm-editor'))) {
+        if (e.key === 'Escape' && !e.defaultPrevented) a.escape()
+        return
+      }
       if (e.key === 'Escape') return a.escape()
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault()
@@ -39,6 +45,7 @@ export function useShortcuts(actions: ShortcutActions) {
       if (/^[1-9]$/.test(e.key)) return a.step(Number(e.key) - 1)
       if (e.key === 'h' || e.key === 'H') return a.help()
       if (e.key === 'f' || e.key === 'F') return a.fullscreen()
+      if (e.key === 'e' || e.key === 'E') return a.code()
       if (e.key === '?') return a.sheet()
     }
     window.addEventListener('keydown', onKey)

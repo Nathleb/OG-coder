@@ -44,6 +44,15 @@ export function Shortcuts({ steps, onClose }: { steps: string[]; onClose: () => 
           </dt>
           <dd>Aperçu en plein écran, et retour (Échap aussi)</dd>
           <dt>
+            <kbd>E</kbd>
+          </dt>
+          <dd>Atelier : ouvrir ou fermer l'éditeur de code du sketch</dd>
+          <dt>
+            <kbd>Ctrl</kbd>
+            <kbd>Entrée</kbd>
+          </dt>
+          <dd>Dans l'éditeur : enregistrer et exécuter le sketch (Ctrl+S aussi)</dd>
+          <dt>
             <kbd>Maj</kbd>+ glisser
           </dt>
           <dd>Déplacer le dessin dans l'aperçu</dd>

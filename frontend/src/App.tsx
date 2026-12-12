@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels'
 import {
   api,
@@ -43,6 +43,10 @@ import { useHistory } from './useHistory'
 import { Shortcuts } from './shortcuts'
 import { useShortcuts } from './useShortcuts'
 import { useFullscreen } from './useFullscreen'
+import { ProgressBar } from './progressBar'
+
+// CodeMirror is large: the editor loads the first time it opens
+const CodeEditor = lazy(() => import('./codeEditor').then((m) => ({ default: m.CodeEditor })))
 
 const ACCEPT = '.svg,.gcode,.nc,.ngc,.gc,.tap,.txt,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff'
 
@@ -79,6 +83,16 @@ export default function App() {
   const [entries, setEntries] = useState<NotebookEntry[]>([])
   const [sketchFiles, setSketchFiles] = useState<SketchFile[]>([])
   const [sketchInfo, setSketchInfo] = useState<SketchInfo | null>(null)
+  // a sketch that fails to load keeps the settings of its last good version on screen, so
+  // the sidebar does not jump while the code is being typed
+  const takeSketchInfo = useCallback(
+    (info: SketchInfo) =>
+      setSketchInfo((old) => {
+        if (old && old.version === info.version && old.error === info.error) return old
+        return info.error && !info.params.length && old ? { ...info, params: old.params } : info
+      }),
+    [],
+  )
   const [sketch, setSketch] = useState<Record<string, ParamValue>>({ seed: 1 }) // GNR-3
   // APE-5: settings and result kept to compare with the current ones
   const [instant, setInstant] = useState<{
@@ -98,10 +112,17 @@ export default function App() {
   const [toast, setToast] = useState<{ id: number; text: string } | null>(null)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [fullscreen, setFullscreen] = useFullscreen()
+  // the code editor of the workshop, open or not, kept between sessions
+  const [codeOpen, setCodeOpenState] = useState(() => localStorage.getItem('og-code') === '1')
+  const setCodeOpen = (open: boolean) => {
+    localStorage.setItem('og-code', open ? '1' : '0')
+    setCodeOpenState(open)
+  }
   // sizes of the zones, kept between sessions
   const mainLayout = useDefaultLayout({ id: 'og-main', storage: localStorage })
   const workLayout = useDefaultLayout({ id: 'og-work', storage: localStorage })
   const compareLayout = useDefaultLayout({ id: 'og-compare', storage: localStorage })
+  const codeLayout = useDefaultLayout({ id: 'og-code', storage: localStorage })
 
   // APE-7: each step shows its own output in the preview
   const goTo = useCallback((id: StepId) => {
@@ -230,7 +251,7 @@ export default function App() {
     const poll = () =>
       sketches
         .info(doc.doc_id)
-        .then((info) => !stop && setSketchInfo((old) => (old && old.version === info.version ? old : info)))
+        .then((info) => !stop && takeSketchInfo(info))
         .catch(() => undefined)
     void poll()
     const timer = setInterval(poll, 1000)
@@ -238,7 +259,7 @@ export default function App() {
       stop = true
       clearInterval(timer)
     }
-  }, [doc])
+  }, [doc, takeSketchInfo])
 
   // Long computations show where they are (ARC-3, GEN-5).
   useEffect(() => {
@@ -291,7 +312,7 @@ export default function App() {
   )
 
   const openSketch = (name: string) => void importFrom(() => sketches.open(name))
-  const createSketch = (name: string) => void importFrom(() => sketches.create(name))
+  const createSketch = (name: string, shader: boolean) => void importFrom(() => sketches.create(name, shader))
   const setSketchImage = async (file: File | null) => {
     if (!doc) return
     try {
@@ -459,6 +480,9 @@ export default function App() {
     save: () => {
       if (doc && result && projectName.trim()) void saveProject()
     },
+    code: () => {
+      if (doc?.kind === 'sketch') setCodeOpen(!codeOpen)
+    },
     fullscreen: () => {
       if (fullscreen || (result && !variants)) setFullscreen(!fullscreen)
     },
@@ -477,6 +501,58 @@ export default function App() {
       fileName={stem}
       title={shot && compare ? `En cours · ${result!.after.total.lifts} levées · ${duration(result!.after.total.duration)}` : undefined}
     />
+  )
+
+  // the preview with what floats over it: loading bar, progress, full-screen exit
+  const previewZone = (
+    <div className={`preview-zone${busy ? ' computing' : ''}`}>
+      {busy && (
+        <div className="preview-loader">
+          <ProgressBar fraction={progress?.fraction} label="Calcul" />
+        </div>
+      )}
+      {fullscreen && (
+        <button className="fs-exit" onClick={() => setFullscreen(false)} title="Quitter le plein écran (F ou Échap)">
+          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path d="M6 2v4H2M14 6h-4V2M10 14v-4h4M2 10h4v4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          Quitter
+        </button>
+      )}
+      {busy && progress && progress.elapsed > 0.4 && (
+        <div className="status-pill" role="status">
+          <div className="status-text">
+            <span className="status-stage">{progress.stage}</span>
+            <span className="muted">
+              {progress.fraction !== null && `${Math.round(progress.fraction * 100)} % · `}
+              {progress.elapsed.toFixed(0)} s
+            </span>
+            <ProgressBar fraction={progress.fraction} label={progress.stage} />
+          </div>
+          <button onClick={cancelCompute}>Annuler</button>
+        </div>
+      )}
+      {shot && compare ? (
+        <Group orientation="horizontal" className="compare" id="og-compare" {...compareLayout}>
+          <Panel id="snapshot" minSize="15%">
+            <Preview
+              result={shot.result}
+              options={preview}
+              timing={timing}
+              title={`Instantané · ${shot.result.after.total.lifts} levées · ${duration(shot.result.after.total.duration)}`}
+              role="snapshot"
+              fileName={`${stem}_instantane`}
+            />
+          </Panel>
+          <Separator className="resize-handle vertical" />
+          <Panel id="current" minSize="15%">
+            {preview1}
+          </Panel>
+        </Group>
+      ) : (
+        preview1
+      )}
+    </div>
   )
 
   return (
@@ -647,7 +723,13 @@ export default function App() {
             {current === 'sketch' && (
               <section>
                 <h2>Sketch</h2>
-                <SketchPanel info={sketchInfo} values={sketch} onChange={setSketch} onImage={setSketchImage} />
+                <SketchPanel
+                  info={sketchInfo}
+                  values={sketch}
+                  onChange={setSketch}
+                  onImage={setSketchImage}
+                  editorOpen={codeOpen}
+                />
               </section>
             )}
 
@@ -770,7 +852,7 @@ export default function App() {
         <Separator className="resize-handle vertical" />
         <Panel id="work" minSize="30%">
           <main>
-            {error && (
+            {error && !(codeOpen && doc?.kind === 'sketch' && error.startsWith('Sketch')) && (
               <div className="error" role="alert">
                 {error}
                 <button className="icon" onClick={() => setError(null)} title="Fermer">
@@ -783,7 +865,15 @@ export default function App() {
                 {busy ? (
                   <div className="computing">
                     <span className="spinner" />
-                    Calcul en cours{progress ? ` : ${progress.stage}, ${progress.elapsed.toFixed(0)} s` : '…'}
+                    <div className="computing-text">
+                      <strong>{progress ? progress.stage : 'Calcul en cours'}</strong>
+                      <span className="muted small">
+                        {progress
+                          ? `${progress.fraction !== null ? `${Math.round(progress.fraction * 100)} % · ` : ''}${progress.elapsed.toFixed(0)} s`
+                          : 'premier calcul du document'}
+                      </span>
+                      <ProgressBar fraction={progress?.fraction} label="Calcul" />
+                    </div>
                   </div>
                 ) : mode === 'file' ? (
                   <>
@@ -832,6 +922,17 @@ export default function App() {
             {result && !variants && (
               <>
             <div className="toolbar">
+              {doc?.kind === 'sketch' && (
+                <>
+                  <Chip
+                    label="Code"
+                    hint="Éditer le code du sketch ici, à côté du dessin (touche E)"
+                    on={codeOpen}
+                    onChange={setCodeOpen}
+                  />
+                  <span className="sep" />
+                </>
+              )}
               {result.layers.length > 1 &&
                 result.layers.map((l, i) => (
                   <Chip
@@ -902,46 +1003,38 @@ export default function App() {
             </div>
                 <Group orientation="vertical" className="work-split" id="og-work" {...workLayout}>
                   <Panel id="preview" minSize={150}>
-                    <div className="preview-zone">
-                    {fullscreen && (
-                      <button className="fs-exit" onClick={() => setFullscreen(false)} title="Quitter le plein écran (F ou Échap)">
-                        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-                          <path d="M6 2v4H2M14 6h-4V2M10 14v-4h4M2 10h4v4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-                        </svg>
-                        Quitter
-                      </button>
-                    )}
-                    {busy && progress && progress.elapsed > 0.6 && (
-                      <div className="status-pill" role="status">
-                        <span>
-                          {progress.stage}
-                          {progress.fraction !== null && ` · ${Math.round(progress.fraction * 100)} %`} · {progress.elapsed.toFixed(0)} s
-                        </span>
-                        {progress.fraction !== null && <progress value={progress.fraction} max={1} />}
-                        <button onClick={cancelCompute}>Annuler</button>
-                      </div>
-                    )}
-                    {shot && compare ? (
-                      <Group orientation="horizontal" className="compare" id="og-compare" {...compareLayout}>
-                        <Panel id="snapshot" minSize="15%">
-                          <Preview
-                            result={shot.result}
-                            options={preview}
-                            timing={timing}
-                            title={`Instantané · ${shot.result.after.total.lifts} levées · ${duration(shot.result.after.total.duration)}`}
-                            role="snapshot"
-                            fileName={`${stem}_instantane`}
+                    {doc?.kind === 'sketch' && codeOpen ? (
+                      <Group orientation="horizontal" className="code-split" id="og-code" {...codeLayout}>
+                        <Panel id="code" defaultSize="42%" minSize="22%">
+                          <Suspense
+                            fallback={
+                              <div className="code-panel code-loading">
+                                <span className="muted small">Ouverture de l'éditeur…</span>
+                                <ProgressBar fraction={null} label="Chargement de l'éditeur" />
+                              </div>
+                            }
+                          >
+                          <CodeEditor
+                            key={doc.doc_id}
+                            docId={doc.doc_id}
+                            fileName={doc.name}
+                            version={sketchInfo?.version}
+                            error={sketchInfo?.error ?? (error?.startsWith('Sketch') ? error : null)}
+                            busy={busy}
+                            generators={generators}
+                            onSaved={takeSketchInfo}
+                            onClose={() => setCodeOpen(false)}
                           />
+                          </Suspense>
                         </Panel>
                         <Separator className="resize-handle vertical" />
-                        <Panel id="current" minSize="15%">
-                          {preview1}
+                        <Panel id="drawing" minSize="25%">
+                          {previewZone}
                         </Panel>
                       </Group>
                     ) : (
-                      preview1
+                      previewZone
                     )}
-                    </div>
                   </Panel>
                   <Separator className="resize-handle horizontal" />
                   <Panel id="stats" defaultSize={240} minSize={40} collapsible collapsedSize={0}>

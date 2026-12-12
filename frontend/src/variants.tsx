@@ -1,5 +1,6 @@
 // APE-8: a grid of small previews of the same document, one per preset or per value
 // of a chosen parameter; a click adopts the variant, which stays adjustable.
+import { ProgressBar } from './progressBar'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type {
   CleanupParams,
@@ -332,6 +333,11 @@ export function VariantsGrid(props: {
         <span className="muted small">
           {done < variants.length ? `calcul ${done + 1} / ${variants.length}…` : 'cliquez sur une variante pour l\'adopter'}
         </span>
+        {done < variants.length && (
+          <span className="variants-progress">
+            <ProgressBar fraction={done / variants.length} label="Variantes calculées" />
+          </span>
+        )}
         <button onClick={props.onClose}>Fermer</button>
       </div>
       <div className="variants-grid">
@@ -345,7 +351,7 @@ export function VariantsGrid(props: {
               onClick={() => props.onAdopt(v)}
               title="Adopter cette variante (Ctrl+Z pour revenir)"
             >
-              {cell.state === 'ok' ? <Thumb result={cell.result} /> : <div className="variant-wait">{cell.state === 'wait' ? 'calcul…' : cell.message}</div>}
+              {cell.state === 'ok' ? <Thumb result={cell.result} /> : <div className="variant-wait">{cell.state === 'wait' ? <ProgressBar fraction={null} label="Calcul de la variante" /> : cell.message}</div>}
               <span className="variant-label">{v.label}</span>
               {cell.state === 'ok' && (
                 <span className="muted small">
