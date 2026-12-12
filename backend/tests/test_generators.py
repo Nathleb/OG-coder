@@ -3,6 +3,7 @@
 import time
 
 import numpy as np
+import pytest
 from scipy import ndimage
 
 from og_coder.generators import CENTERLINE, CONTOURS, HATCHING, LEVELS, zone_mask
@@ -97,3 +98,43 @@ def test_settings_saved_with_one_generator_become_one_layer():
     old = {"generator": {"id": "contours", "params": {"threshold": 40}}}
     layers = Settings.model_validate(old).layers
     assert len(layers) == 1 and layers[0].generators[0].id == "contours"
+
+
+def _ink_by_quarter(lines: list) -> np.ndarray:
+    ink = np.zeros(4)
+    for ln in lines:
+        np.add.at(ink, np.minimum(ln[:-1].real // 100, 3).astype(int), np.abs(np.diff(ln)))
+    return ink
+
+
+def test_flow_lines_are_closer_in_the_darks_and_repeatable():
+    from og_coder.techniques import FLOW
+
+    gray = np.tile(np.linspace(0.0, 0.9, 400, dtype=np.float32), (300, 1))
+    params = {"lightest": 100, "noise": 0}
+    lines = FLOW.generate(gray, params)
+    ink = _ink_by_quarter(lines)
+    assert ink[0] > ink[1] > ink[2] > ink[3]
+    again = FLOW.generate(gray, params)
+    assert len(lines) == len(again)
+    assert all(np.array_equal(x, y) for x, y in zip(lines, again, strict=True))
+
+
+def test_waves_swing_wider_in_the_darks():
+    from og_coder.techniques import WAVES
+
+    gray = np.tile(np.linspace(0.0, 1.0, 400, dtype=np.float32), (60, 1))
+    lines = WAVES.generate(gray, {"spacing": 20, "amplitude": 5})
+    ink = _ink_by_quarter(lines)
+    assert ink[0] > ink[1] > ink[2] > ink[3]
+
+
+def test_cross_stitch_draws_each_row_of_crosses_as_two_lines():
+    from og_coder.techniques import CROSS_STITCH
+
+    gray = np.ones((100, 100), dtype=np.float32)
+    gray[20:60, 10:90] = 0.0  # 4 rows of 8 cells of 10 px
+    lines = CROSS_STITCH.generate(gray, {"mesh": 10})
+    assert len(lines) == 8
+    assert all(len(ln) == 9 for ln in lines)
+    assert sum(line_length(ln) for ln in lines) == pytest.approx(4 * 8 * 2 * 10 * 2**0.5)

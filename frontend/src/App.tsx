@@ -22,7 +22,7 @@ import {
 } from './api'
 import { Check, NumberField } from './fields'
 import { Histogram } from './Histogram'
-import { newLayer } from './layerDefaults'
+import { defaults, newLayer } from './layerDefaults'
 import { LayersEditor } from './layers'
 import { LAYER_COLORS, SMALL_LINE_MM } from './geometry'
 import { Preview, type PreviewOptions } from './Preview'
@@ -385,6 +385,26 @@ export default function App() {
     setPresets(await api.deletePreset(name))
   }
 
+  // GEN-12: one layer per dominant colour, with the techniques of the first layer
+  const separateColors = async (count: number) => {
+    if (!doc) return
+    try {
+      const colors = await api.palette(doc.doc_id, image, count)
+      const techniques = layers[0]?.generators ?? (generators[0] ? [defaults(generators[0])] : [])
+      setLayers(
+        colors.map((color, i) => ({
+          name: `Couleur ${i + 1}`,
+          darker_than: 100,
+          lighter_than: 0,
+          color,
+          generators: techniques,
+        })),
+      )
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+
   const runLiftTarget = async () => {
     if (!doc) return
     setLiftBusy(true)
@@ -658,7 +678,13 @@ export default function App() {
 
             <section>
               <h2>Calques et techniques</h2>
-              <LayersEditor layers={layers} onChange={setLayers} generators={generators} mmPerPx={mmPerPx} />
+              <LayersEditor
+                layers={layers}
+                onChange={setLayers}
+                generators={generators}
+                mmPerPx={mmPerPx}
+                onSeparate={separateColors}
+              />
             </section>
           </>
         )}
@@ -842,7 +868,7 @@ export default function App() {
                   label={l.name}
                   checked={preview.visible[l.id] !== false}
                   onChange={(v) => setPreview((p) => ({ ...p, visible: { ...p.visible, [l.id]: v } }))}
-                  hint={`Couleur ${LAYER_COLORS[i % LAYER_COLORS.length]}`}
+                  hint={`Couleur ${l.color ?? LAYER_COLORS[i % LAYER_COLORS.length]}`}
                 />
               ))}
               <span className="sep" />
