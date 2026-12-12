@@ -4,7 +4,9 @@ import {
   DEFAULT_CLEANUP,
   DEFAULT_IMAGE,
   exportFile,
+  notebook,
   type CleanupParams,
+  type NotebookEntry,
   type GeneratorSpec,
   type ImageParams,
   type LayerSettings,
@@ -24,7 +26,8 @@ import { Check, NumberField } from './fields'
 import { Histogram } from './Histogram'
 import { defaults, newLayer } from './layerDefaults'
 import { LayersEditor } from './layers'
-import { LAYER_COLORS, SMALL_LINE_MM } from './geometry'
+import { NotebookPanel } from './notebook'
+import { duration, LAYER_COLORS, SMALL_LINE_MM } from './geometry'
 import { Preview, type PreviewOptions } from './Preview'
 import { PresetPanel, ProjectPanel, RecentProjects } from './projects'
 import { captureThumbnail } from './thumbnail'
@@ -34,12 +37,6 @@ const ACCEPT = '.svg,.gcode,.nc,.ngc,.gc,.tap,.txt,.png,.jpg,.jpeg,.webp,.bmp,.t
 
 function mm(v: number): string {
   return v >= 1000 ? `${(v / 1000).toFixed(2)} m` : `${v.toFixed(0)} mm`
-}
-
-function duration(s: number): string {
-  const h = Math.floor(s / 3600)
-  const m = Math.round((s % 3600) / 60)
-  return h ? `${h} h ${m.toString().padStart(2, '0')}` : `${m} min`
 }
 
 function StatsTable({ before, after, alert, feed }: { before: Stats; after: Stats; alert: number; feed: number }) {
@@ -197,6 +194,16 @@ export default function App() {
   const [projectName, setProjectName] = useState('')
   const [projectMsg, setProjectMsg] = useState<string | null>(null)
   const [presets, setPresets] = useState<Preset[]>([])
+  const [entries, setEntries] = useState<NotebookEntry[]>([])
+  // APE-5: settings and result kept to compare with the current ones
+  const [instant, setInstant] = useState<{
+    docId: string
+    cleanup: CleanupParams
+    image: ImageParams
+    layers: LayerSettings[]
+    result: ProcessResult
+  } | null>(null)
+  const [compare, setCompare] = useState(true)
 
   const snapshot = useMemo(() => ({ cleanup, image, layers }), [cleanup, image, layers])
   const restore = useCallback((snap: typeof snapshot) => {
@@ -236,6 +243,7 @@ export default function App() {
       .catch((e: Error) => setError(e.message))
     api.projects().then(setProjects).catch(() => setProjects([]))
     api.presets().then(setPresets).catch(() => setPresets([]))
+    notebook.list().then(setEntries).catch(() => setEntries([]))
     api
       .generators()
       .then((g) => {
@@ -246,6 +254,12 @@ export default function App() {
   }, [])
 
   const profile = profiles.find((p) => p.id === profileId)
+  const timing = useMemo(
+    () => (profile ? { feed: profile.feed, travel: profile.travel_speed, dwell: profile.servo_dwell } : undefined),
+    [profile],
+  )
+  const shot = instant && instant.docId === doc?.doc_id ? instant : null
+  const stem = (doc?.name ?? 'dessin').replace(/\.[^.]+$/, '') // EXP-4: PNG file name
   const settings: Settings = { profile_id: profileId, cleanup, image, layers }
   // size on the paper of one pixel of the working image, to show px settings in mm
   const mmPerPx =
@@ -366,6 +380,12 @@ export default function App() {
     }
   }
 
+  const applySettings = (s: { cleanup: CleanupParams; image: ImageParams; layers: LayerSettings[] }) => {
+    setCleanup(s.cleanup)
+    setImage(s.image)
+    setLayers(s.layers)
+  }
+
   const applyPreset = (preset: Preset) => {
     setCleanup(preset.cleanup)
     setImage(preset.image)
@@ -425,8 +445,14 @@ export default function App() {
       doc_id: doc.doc_id,
       ...settings,
       split_layers: split,
+      thumbnail: captureThumbnail(),
     })
-    if (out.ok) setExportMsg(kind === 'gcode' ? 'G-code validé et téléchargé.' : 'SVG téléchargé.')
+    if (out.ok) {
+      setExportMsg(
+        `${kind === 'gcode' ? 'G-code validé et téléchargé' : 'SVG téléchargé'}, inscrit au carnet.`,
+      )
+      notebook.list().then(setEntries).catch(() => undefined)
+    }
     else if (out.refused) setRefused(out.refused)
     else setError(out.error ?? 'Export impossible')
   }
@@ -845,6 +871,16 @@ export default function App() {
             </div>
           )}
         </section>
+
+        <section>
+          <h2>Carnet</h2>
+          <NotebookPanel
+            entries={entries}
+            onEntries={setEntries}
+            onApply={(e) => applySettings(e.settings)}
+            onError={setError}
+          />
+        </section>
       </aside>
 
       <main>
@@ -897,6 +933,25 @@ export default function App() {
                 </label>
               )}
               <NumberField label="Trait" unit="mm" step={0.05} hint="Largeur du trait dans l'aperçu : mettez celle de votre stylo pour juger la densité" value={preview.penWidth} onChange={(v) => setPreview((p) => ({ ...p, penWidth: v }))} />
+              <span className="sep" />
+              <button
+                disabled={!doc || busy}
+                onClick={() => doc && setInstant({ docId: doc.doc_id, cleanup, image, layers, result })}
+                title="APE-5 : garde ce réglage et son résultat pour les comparer côte à côte au réglage en cours"
+              >
+                Instantané
+              </button>
+              {shot && (
+                <>
+                  <Check label="Comparer" hint="Instantané à gauche, réglage en cours à droite" checked={compare} onChange={setCompare} />
+                  <button onClick={() => applySettings(shot)} title="Revient aux réglages de l'instantané (Ctrl+Z pour annuler)">
+                    Reprendre
+                  </button>
+                  <button className="danger" onClick={() => setInstant(null)} title="Oublier l'instantané">
+                    ✕
+                  </button>
+                </>
+              )}
               {busy && (
                 <span className="progress">
                   {progress && progress.elapsed > 0.8 ? (
@@ -915,7 +970,34 @@ export default function App() {
                 </span>
               )}
             </div>
-            <Preview result={result} options={{ ...preview, imageOnly: viewStep === 'image' }} onMove={shiftBy} />
+            {shot && compare ? (
+              <div className="compare">
+                <Preview
+                  result={shot.result}
+                  options={preview}
+                  timing={timing}
+                  title={`Instantané · ${shot.result.after.total.lifts} levées · ${duration(shot.result.after.total.duration)}`}
+                  role="snapshot"
+                  fileName={`${stem}_instantane`}
+                />
+                <Preview
+                  result={result}
+                  options={{ ...preview, imageOnly: viewStep === 'image' }}
+                  onMove={shiftBy}
+                  timing={timing}
+                  title={`En cours · ${result.after.total.lifts} levées · ${duration(result.after.total.duration)}`}
+                  fileName={stem}
+                />
+              </div>
+            ) : (
+              <Preview
+                result={result}
+                options={{ ...preview, imageOnly: viewStep === 'image' }}
+                onMove={shiftBy}
+                timing={timing}
+                fileName={stem}
+              />
+            )}
             <div className="bottom">
               <div>
                 <div className={`small-counter${result.after.total.small > smallAlert ? ' alert' : ''}`}>
