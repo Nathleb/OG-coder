@@ -140,11 +140,15 @@ export function TechniquePicker(props: {
   onChange: (id: string) => void
 }) {
   const [open, setOpen] = useState(false)
+  // the menu opens where the window has room for it: below the button, or above when low
+  const [place, setPlace] = useState({ up: false, max: 600 })
   const ref = useRef<HTMLDivElement>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
   const current = props.generators.find((g) => g.id === props.value)
 
   useEffect(() => {
     if (!open) return
+    menuRef.current?.querySelector('.selected')?.scrollIntoView({ block: 'nearest' })
     const close = (e: MouseEvent | KeyboardEvent) => {
       if (e instanceof KeyboardEvent ? e.key === 'Escape' : !ref.current?.contains(e.target as Node)) setOpen(false)
     }
@@ -156,15 +160,32 @@ export function TechniquePicker(props: {
     }
   }, [open])
 
+  const toggle = () => {
+    if (!open && ref.current) {
+      const r = ref.current.getBoundingClientRect()
+      const below = window.innerHeight - r.bottom - 16
+      const above = r.top - 64 // under the top bar
+      const up = below < 360 && above > below
+      setPlace({ up, max: Math.min(600, Math.max(160, up ? above : below)) })
+    }
+    setOpen((o) => !o)
+  }
+
   return (
     <div className="picker" ref={ref}>
-      <button type="button" className="picker-current" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+      <button type="button" className="picker-current" onClick={toggle} aria-expanded={open}>
         <TechniqueIcon id={props.value} />
         <span className="picker-name">{current?.name ?? props.value}</span>
         <span className="chevron" aria-hidden="true" />
       </button>
       {open && (
-        <div className="picker-menu" role="listbox" aria-label="Technique">
+        <div
+          className={`picker-menu${place.up ? ' up' : ''}`}
+          style={{ maxHeight: place.max }}
+          role="listbox"
+          aria-label="Technique"
+          ref={menuRef}
+        >
           {props.generators.map((g) => (
             <button
               type="button"

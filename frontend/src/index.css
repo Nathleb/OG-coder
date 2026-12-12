@@ -1000,6 +1000,11 @@ input.layer-name:focus {
   transition: transform var(--mid) var(--ease);
 }
 
+.picker-menu.up {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+
 .picker-current[aria-expanded='true'] .chevron {
   transform: translateY(1px) rotate(-135deg);
 }
@@ -1010,7 +1015,6 @@ input.layer-name:focus {
   top: calc(100% + 6px);
   left: 0;
   right: 0;
-  max-height: min(70vh, 600px);
   overflow-y: auto;
   display: grid;
   grid-template-columns: 1fr;
