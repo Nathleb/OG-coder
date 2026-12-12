@@ -7,8 +7,10 @@ import io
 import re
 import uuid
 import zipfile
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 from fastapi import FastAPI, HTTPException, UploadFile
@@ -23,7 +25,8 @@ from .generators import GeneratorSpec
 from .image import IMAGE_SUFFIXES, ImageParams, load_image
 from .importers import import_gcode, import_svg
 from .lift_target import LiftTargetResult, suggest
-from .model import Layer, Line, line_length
+from .model import Drawing, Layer, Line, line_length
+from .notebook import Notebook, NotebookEntry
 from .profiles import MachineProfile, ProfileStore
 from .progress import Cancelled, Jobs, Progress, Tick, no_tick
 from .projects import Preset, PresetStore, ProjectInfo, ProjectStore, Settings
@@ -97,6 +100,11 @@ class PaletteRequest(BaseModel):
 
 class ExportRequest(ProcessRequest):
     split_layers: bool = False
+    thumbnail: str | None = None  # data URL of the preview, PNG, for the notebook (PRJ-4)
+
+
+class NoteRequest(BaseModel):
+    note: str
 
 
 class SaveProjectRequest(BaseModel):
@@ -158,6 +166,12 @@ def _machine_bounds(
     return (round(x0, 3), round(height - y1, 3), round(x1, 3), round(height - y0, 3))
 
 
+def _png(data_url: str | None) -> bytes | None:
+    if data_url and data_url.startswith("data:image/png;base64,"):
+        return base64.b64decode(data_url.split(",", 1)[1])
+    return None
+
+
 def _safe_name(name: str) -> str:
     stem = Path(name).stem or "dessin"
     return re.sub(r"[^\w.-]+", "_", stem)
@@ -194,11 +208,13 @@ def create_app(
     store: ProfileStore | None = None,
     project_store: ProjectStore | None = None,
     preset_store: PresetStore | None = None,
+    notebook: Notebook | None = None,
 ) -> FastAPI:
     app = FastAPI(title="OG-coder")
     profiles = store or ProfileStore()
     projects = project_store or ProjectStore()
     presets = preset_store or PresetStore()
+    carnet = notebook or Notebook()
     sessions: dict[str, Document] = {}
     jobs = Jobs()
 
@@ -221,6 +237,61 @@ def create_app(
         src = source(req, profile, tick)
         sheet = (profile.width, profile.height)
         return src, run_cleanup(src.drawing, req.cleanup, sheet, src.frame, tick)
+
+    def record(
+        req: ExportRequest,
+        doc: Document,
+        profile: MachineProfile,
+        drawing: Drawing,
+        fmt: Literal["gcode", "svg"],
+    ) -> None:
+        """PRJ-4: the export goes into the notebook with its settings."""
+        total = compute_stats(drawing, profile).total
+        entry = NotebookEntry(
+            id="",
+            date="",
+            document=doc.name,
+            format=fmt,
+            profile=profile.name,
+            settings=Settings.model_validate(req.model_dump()),
+            traces=total.traces,
+            draw_length=total.draw_length,
+            duration=total.duration,
+        )
+        carnet.add(entry, _png(req.thumbnail))
+
+    @app.get("/api/notebook")
+    def list_notebook() -> list[NotebookEntry]:
+        return carnet.all()
+
+    def entry_call[T](fn: Callable[[], T]) -> T:
+        try:
+            return fn()
+        except KeyError as exc:
+            raise HTTPException(404, "Entrée du carnet introuvable.") from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.put("/api/notebook/{entry_id}/note")
+    def set_note(entry_id: str, req: NoteRequest) -> NotebookEntry:
+        return entry_call(lambda: carnet.set_note(entry_id, req.note))
+
+    @app.post("/api/notebook/{entry_id}/photo")
+    async def set_photo(entry_id: str, file: UploadFile) -> NotebookEntry:
+        data = await file.read()
+        return entry_call(lambda: carnet.set_photo(entry_id, file.filename or "photo.jpg", data))
+
+    @app.get("/api/notebook/{entry_id}/{kind}", include_in_schema=False)
+    def notebook_file(entry_id: str, kind: Literal["photo", "thumbnail"]) -> FileResponse:
+        path = entry_call(lambda: carnet.file(entry_id, kind))
+        if path is None:
+            raise HTTPException(404, "Pas de fichier.")
+        return FileResponse(path, headers={"Cache-Control": "no-cache"})
+
+    @app.delete("/api/notebook/{entry_id}")
+    def delete_entry(entry_id: str) -> list[NotebookEntry]:
+        entry_call(lambda: carnet.delete(entry_id))
+        return carnet.all()
 
     @app.get("/api/progress/{doc_id}")
     def progress(doc_id: str) -> Progress | None:
@@ -283,10 +354,7 @@ def create_app(
     @app.post("/api/projects")
     def save_project(req: SaveProjectRequest) -> ProjectInfo:
         doc = session(req.doc_id)
-        thumbnail = None
-        if req.thumbnail and req.thumbnail.startswith("data:image/png;base64,"):
-            thumbnail = base64.b64decode(req.thumbnail.split(",", 1)[1])
-        return projects.save(req.name, doc.name, doc.data, req.settings, thumbnail)
+        return projects.save(req.name, doc.name, doc.data, req.settings, _png(req.thumbnail))
 
     @app.get("/api/projects/{slug}/apercu.png", include_in_schema=False)
     def project_thumbnail(slug: str) -> Response:
@@ -397,6 +465,7 @@ def create_app(
                 total=len(issues),
             )
             return Response(refused.model_dump_json(), 422, media_type="application/json")
+        record(req, s, profile, drawing, "gcode")
         stem = _safe_name(s.name)
         if len(files) == 1:
             return Response(
@@ -415,10 +484,11 @@ def create_app(
         )
 
     @app.post("/api/export/svg")
-    def export_svg(req: ProcessRequest) -> Response:
+    def export_svg(req: ExportRequest) -> Response:
         s = session(req.doc_id)
         profile = profiles.get(req.profile_id)
         drawing = clean(req, profile)[1].drawing
+        record(req, s, profile, drawing, "svg")
         return Response(
             write_svg(drawing, (profile.width, profile.height)),
             media_type="image/svg+xml",
