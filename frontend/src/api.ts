@@ -108,6 +108,7 @@ export interface Settings {
   cleanup: CleanupParams
   image: ImageParams
   layers: LayerSettings[]
+  sketch: Record<string, ParamValue> // GNR-3: sketch parameters and the seed
 }
 
 export interface MachineProfile {
@@ -125,7 +126,7 @@ export interface MachineProfile {
 export interface ImportResult {
   doc_id: string
   name: string
-  kind: 'svg' | 'gcode' | 'image'
+  kind: 'svg' | 'gcode' | 'image' | 'sketch'
   layers: number
   bounds: [number, number, number, number] | null
   size: [number, number] | null
@@ -318,6 +319,35 @@ export interface NotebookEntry {
   note: string
   photo: string | null
   thumbnail: boolean
+}
+
+/** GNR-2: a sketch file of the Sketches folder. */
+export interface SketchFile {
+  name: string
+  updated: number
+}
+
+/** GNR-2, GNR-3: an open sketch; the version changes when its file is saved. */
+export interface SketchInfo {
+  path: string | null
+  version: string
+  params: ParamSpec[]
+  error: string | null
+  has_image: boolean
+  image_size: [number, number] | null
+}
+
+export const sketches = {
+  list: () => call<SketchFile[]>('/api/sketches'),
+  create: (name: string) => post<ImportResult>('/api/sketches', { name }),
+  open: (name: string) => call<ImportResult>(`/api/sketches/${encodeURIComponent(name)}/open`, { method: 'POST' }),
+  info: (docId: string) => call<SketchInfo>(`/api/sketch/${docId}`),
+  setImage: (docId: string, file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    return call<SketchInfo>(`/api/sketch/${docId}/image`, { method: 'POST', body: form })
+  },
+  dropImage: (docId: string) => call<SketchInfo>(`/api/sketch/${docId}/image`, { method: 'DELETE' }),
 }
 
 export const notebook = {

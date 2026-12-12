@@ -645,3 +645,15 @@ main {
   height: auto;
   border: 1px solid var(--border);
 }
+
+/* GNR-2: the sketches folder */
+.sketch-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-bottom: 6px;
+}
+
+.help code {
+  word-break: break-all;
+}

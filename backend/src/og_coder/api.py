@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 from .cleanup import CleanupResult, Step, place, run_cleanup
 from .documents import Document, Source
 from .gcode import GcodeIssue, validate_gcode, write_gcode
-from .generators import GeneratorSpec
+from .generators import GeneratorSpec, ParamSpec
 from .image import IMAGE_SUFFIXES, ImageParams, load_image
 from .importers import import_gcode, import_svg
 from .lift_target import LiftTargetResult, suggest
@@ -30,6 +30,7 @@ from .notebook import Notebook, NotebookEntry
 from .profiles import MachineProfile, ProfileStore
 from .progress import Cancelled, Jobs, Progress, Tick, no_tick
 from .projects import Preset, PresetStore, ProjectInfo, ProjectStore, Settings
+from .sketch import SketchError, SketchFile, SketchStore, code_version
 from .stats import SMALL_LINE_MM, Stats, compute_stats
 from .svg_export import write_svg
 from .techniques import GENERATORS
@@ -105,6 +106,22 @@ class ExportRequest(ProcessRequest):
 
 class NoteRequest(BaseModel):
     note: str
+
+
+class NewSketchRequest(BaseModel):
+    name: str = Field(min_length=1)
+    profile_id: str | None = None
+
+
+class SketchInfo(BaseModel):
+    """GNR-2, GNR-3: what the interface needs to show a sketch and follow its file."""
+
+    path: str | None  # where to edit it
+    version: str  # changes when the file is saved
+    params: list[ParamSpec]
+    error: str | None
+    has_image: bool
+    image_size: tuple[int, int] | None
 
 
 class SaveProjectRequest(BaseModel):
@@ -188,6 +205,8 @@ def make_document(name: str, data: bytes, sheet_height: float) -> Document:
             return Document(name, "gcode", data, drawing=drawing)
         if suffix in IMAGE_SUFFIXES:
             return Document(name, "image", data, image=load_image(data))
+        if suffix == ".py":
+            return Document(name, "sketch", data)
     except Exception as exc:  # parser errors become a readable message
         raise HTTPException(422, f"Lecture impossible : {exc}") from exc
     raise HTTPException(415, f"Format non pris en charge : {suffix or name}")
@@ -209,12 +228,14 @@ def create_app(
     project_store: ProjectStore | None = None,
     preset_store: PresetStore | None = None,
     notebook: Notebook | None = None,
+    sketch_store: SketchStore | None = None,
 ) -> FastAPI:
     app = FastAPI(title="OG-coder")
     profiles = store or ProfileStore()
     projects = project_store or ProjectStore()
     presets = preset_store or PresetStore()
     carnet = notebook or Notebook()
+    sketches = sketch_store or SketchStore()
     sessions: dict[str, Document] = {}
     jobs = Jobs()
 
@@ -226,10 +247,12 @@ def create_app(
     def source(req: ProcessRequest, profile: MachineProfile, tick: Tick = no_tick) -> Source:
         try:
             return session(req.doc_id).source(
-                req.image, req.layers, (profile.width, profile.height), tick
+                req.image, req.layers, (profile.width, profile.height), tick, req.sketch
             )
         except KeyError as exc:
             raise HTTPException(422, str(exc)) from exc
+        except SketchError as exc:
+            raise HTTPException(422, f"Sketch : {exc}") from exc
 
     def clean(
         req: ProcessRequest, profile: MachineProfile, tick: Tick = no_tick
@@ -342,10 +365,76 @@ def create_app(
     @app.post("/api/import")
     async def import_file(file: UploadFile, profile_id: str | None = None) -> ImportResult:
         name = file.filename or "dessin"
-        doc = make_document(name, await file.read(), profiles.get(profile_id).height)
+        data = await file.read()
+        doc = make_document(name, data, profiles.get(profile_id).height)
+        if doc.kind == "sketch":  # GNR-2: it joins the sketches folder, where it is edited
+            doc.path = sketches.create(name, data.decode("utf-8", "replace"))
+            doc.name = doc.path.name
+        return register(doc)
+
+    def register(doc: Document) -> ImportResult:
         doc_id = uuid.uuid4().hex
         sessions[doc_id] = doc
         return _import_result(doc_id, doc)
+
+    @app.get("/api/sketches")
+    def list_sketches() -> list[SketchFile]:
+        return sketches.all()
+
+    @app.post("/api/sketches")
+    def new_sketch(req: NewSketchRequest) -> ImportResult:
+        """ENT-4: a new sketch on a blank sheet, opened at once."""
+        path = sketches.create(req.name)
+        return register(Document(path.name, "sketch", path.read_bytes(), path=path))
+
+    @app.post("/api/sketches/{name}/open")
+    def open_sketch(name: str) -> ImportResult:
+        try:
+            path = sketches.path(name)
+        except KeyError as exc:
+            raise HTTPException(404, "Sketch introuvable.") from exc
+        return register(Document(path.name, "sketch", path.read_bytes(), path=path))
+
+    def sketch_info(doc: Document) -> SketchInfo:
+        try:
+            version, loaded = doc.sketch()
+            params, error = loaded.params, None
+        except SketchError as exc:
+            version, params, error = code_version(doc.data), [], str(exc)
+        return SketchInfo(
+            path=str(doc.path) if doc.path else None,
+            version=version,
+            params=params,
+            error=error,
+            has_image=doc.image is not None,
+            image_size=doc.image.size if doc.image else None,
+        )
+
+    def sketch_doc(doc_id: str) -> Document:
+        doc = session(doc_id)
+        if doc.kind != "sketch":
+            raise HTTPException(422, "Ce document n'est pas un sketch.")
+        return doc
+
+    @app.get("/api/sketch/{doc_id}")
+    def get_sketch(doc_id: str) -> SketchInfo:
+        return sketch_info(sketch_doc(doc_id))
+
+    @app.post("/api/sketch/{doc_id}/image")
+    async def set_sketch_image(doc_id: str, file: UploadFile) -> SketchInfo:
+        """GNR-4: the image the sketch reads with sheet.gray."""
+        doc = sketch_doc(doc_id)
+        try:
+            doc.image = load_image(await file.read())
+        except Exception as exc:
+            raise HTTPException(422, f"Image illisible : {exc}") from exc
+        return sketch_info(doc)
+
+    @app.delete("/api/sketch/{doc_id}/image")
+    def drop_sketch_image(doc_id: str) -> SketchInfo:
+        doc = sketch_doc(doc_id)
+        doc.image = None
+        return sketch_info(doc)
 
     @app.get("/api/projects")
     def list_projects() -> list[ProjectInfo]:
@@ -374,11 +463,9 @@ def create_app(
             raise HTTPException(404, f"Projet illisible : {exc}") from exc
         height = profiles.get(project.settings.profile_id).height
         doc = make_document(project.input, data, height)
-        doc_id = uuid.uuid4().hex
-        sessions[doc_id] = doc
-        return OpenedProject(
-            document=_import_result(doc_id, doc), settings=project.settings, name=project.name
-        )
+        if doc.kind == "sketch":  # GNR-2: the project's copy is the file followed
+            doc.path = projects.input_path(slug)
+        return OpenedProject(document=register(doc), settings=project.settings, name=project.name)
 
     @app.get("/api/presets")
     def list_presets() -> list[Preset]:
@@ -415,11 +502,12 @@ def create_app(
         placed, _ = place(src.drawing, req.cleanup, sheet, src.frame)
         bounds = result.drawing.bounds()
         view = None
-        if src.image_key and src.frame:
+        image_rect = src.image_rect or src.frame
+        if src.image_key and image_rect:
             view = ImageView(
                 url=f"/api/image/{req.doc_id}/{src.image_key}.png",
                 original_url=f"/api/original/{req.doc_id}/{src.image_key}.jpg",
-                rect=result.transform.frame(src.frame),
+                rect=result.transform.frame(image_rect),
             )
         shown = next((st for st in result.steps if st.id == req.step), result.steps[-1])
         out_layers = result.drawing.layers

@@ -5,7 +5,11 @@ import {
   DEFAULT_IMAGE,
   exportFile,
   notebook,
+  sketches,
   type CleanupParams,
+  type ParamValue,
+  type SketchFile,
+  type SketchInfo,
   type NotebookEntry,
   type GeneratorSpec,
   type ImageParams,
@@ -27,6 +31,7 @@ import { Histogram } from './Histogram'
 import { defaults, newLayer } from './layerDefaults'
 import { LayersEditor } from './layers'
 import { NotebookPanel } from './notebook'
+import { SketchGallery, SketchPanel } from './sketches'
 import { duration, LAYER_COLORS, SMALL_LINE_MM } from './geometry'
 import { Preview, type PreviewOptions } from './Preview'
 import { PresetPanel, ProjectPanel, RecentProjects } from './projects'
@@ -195,6 +200,9 @@ export default function App() {
   const [projectMsg, setProjectMsg] = useState<string | null>(null)
   const [presets, setPresets] = useState<Preset[]>([])
   const [entries, setEntries] = useState<NotebookEntry[]>([])
+  const [sketchFiles, setSketchFiles] = useState<SketchFile[]>([])
+  const [sketchInfo, setSketchInfo] = useState<SketchInfo | null>(null)
+  const [sketch, setSketch] = useState<Record<string, ParamValue>>({ seed: 1 }) // GNR-3
   // APE-5: settings and result kept to compare with the current ones
   const [instant, setInstant] = useState<{
     docId: string
@@ -205,11 +213,12 @@ export default function App() {
   } | null>(null)
   const [compare, setCompare] = useState(true)
 
-  const snapshot = useMemo(() => ({ cleanup, image, layers }), [cleanup, image, layers])
+  const snapshot = useMemo(() => ({ cleanup, image, layers, sketch }), [cleanup, image, layers, sketch])
   const restore = useCallback((snap: typeof snapshot) => {
     setCleanup(snap.cleanup)
     setImage(snap.image)
     setLayers(snap.layers)
+    setSketch(snap.sketch)
   }, [])
   const history = useHistory(snapshot, restore)
   const resetHistory = history.reset
@@ -244,6 +253,7 @@ export default function App() {
     api.projects().then(setProjects).catch(() => setProjects([]))
     api.presets().then(setPresets).catch(() => setPresets([]))
     notebook.list().then(setEntries).catch(() => setEntries([]))
+    sketches.list().then(setSketchFiles).catch(() => setSketchFiles([]))
     api
       .generators()
       .then((g) => {
@@ -260,7 +270,8 @@ export default function App() {
   )
   const shot = instant && instant.docId === doc?.doc_id ? instant : null
   const stem = (doc?.name ?? 'dessin').replace(/\.[^.]+$/, '') // EXP-4: PNG file name
-  const settings: Settings = { profile_id: profileId, cleanup, image, layers }
+  const settings: Settings = { profile_id: profileId, cleanup, image, layers, sketch }
+  const sketchVersion = sketchInfo?.version
   // size on the paper of one pixel of the working image, to show px settings in mm
   const mmPerPx =
     result?.image && doc?.size
@@ -279,7 +290,7 @@ export default function App() {
       api
         .process(
           doc.doc_id,
-          { profile_id: profileId, cleanup, image, layers },
+          { profile_id: profileId, cleanup, image, layers, sketch },
           viewStep === 'image' ? null : viewStep,
           ctrl.signal,
         )
@@ -299,7 +310,25 @@ export default function App() {
         })
     }, 200)
     return () => clearTimeout(timer)
-  }, [doc, profileId, cleanup, image, layers, viewStep])
+    // sketchVersion: an edited sketch file recomputes (GNR-2)
+  }, [doc, profileId, cleanup, image, layers, sketch, sketchVersion, viewStep])
+
+  // GNR-2: follow the sketch file; a new version reloads its parameters and recomputes
+  useEffect(() => {
+    if (doc?.kind !== 'sketch') return
+    let stop = false
+    const poll = () =>
+      sketches
+        .info(doc.doc_id)
+        .then((info) => !stop && setSketchInfo((old) => (old && old.version === info.version ? old : info)))
+        .catch(() => undefined)
+    void poll()
+    const timer = setInterval(poll, 1000)
+    return () => {
+      stop = true
+      clearInterval(timer)
+    }
+  }, [doc])
 
   // Long computations show where they are (ARC-3, GEN-5).
   useEffect(() => {
@@ -321,14 +350,14 @@ export default function App() {
     setProgress(null)
   }
 
-  const importFile = useCallback(
-    async (file: File) => {
+  const importFrom = useCallback(
+    async (load: () => Promise<ImportResult>) => {
       setError(null)
       setLift(null)
       setResult(null)
       setExportMsg(null)
       try {
-        const res = await api.importFile(file, profileId)
+        const res = await load()
         const sheet = profile ?? { width: 300, height: 210 }
         const b = res.bounds
         const outside = b !== null && (b[0] < 0 || b[1] < 0 || b[2] > sheet.width || b[3] > sheet.height)
@@ -337,14 +366,29 @@ export default function App() {
         setViewStep(null)
         setProjectName(res.name.replace(/\.[^.]+$/, ''))
         setProjectMsg(null)
+        setSketch({ seed: 1 })
+        setSketchInfo(null)
         resetHistory()
         setDoc(res)
+        if (res.kind === 'sketch') sketches.list().then(setSketchFiles).catch(() => undefined)
       } catch (e) {
         setError((e as Error).message)
       }
     },
-    [profileId, profile, resetHistory],
+    [profile, resetHistory],
   )
+
+  const openSketch = (name: string) => void importFrom(() => sketches.open(name))
+  const createSketch = (name: string) => void importFrom(() => sketches.create(name))
+  const setSketchImage = async (file: File | null) => {
+    if (!doc) return
+    try {
+      setSketchInfo(file ? await sketches.setImage(doc.doc_id, file) : await sketches.dropImage(doc.doc_id))
+      setSketch((v) => ({ ...v })) // recompute with or without the image
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
 
   const openProject = async (slug: string) => {
     setError(null)
@@ -357,6 +401,8 @@ export default function App() {
       setCleanup(st.cleanup)
       setImage(st.image)
       setLayers(st.layers)
+      setSketch(st.sketch ?? { seed: 1 })
+      setSketchInfo(null)
       setPreview((p) => ({ ...p, visible: {} }))
       setViewStep(null)
       setProjectName(opened.name)
@@ -490,7 +536,7 @@ export default function App() {
         e.preventDefault()
         setDragging(false)
         const file = e.dataTransfer.files[0]
-        if (file) void importFile(file)
+        if (file) void importFrom(() => api.importFile(file, profileId))
       }}
     >
       <aside className="sidebar">
@@ -517,7 +563,7 @@ export default function App() {
               accept={ACCEPT}
               onChange={(e) => {
                 const file = e.target.files?.[0]
-                if (file) void importFile(file)
+                if (file) void importFrom(() => api.importFile(file, profileId))
                 e.target.value = ''
               }}
             />
@@ -528,7 +574,9 @@ export default function App() {
               <strong>{doc.name}</strong> ·{' '}
               {doc.kind === 'image' && doc.size
                 ? `image ${doc.size[0]} × ${doc.size[1]} px`
-                : `${doc.kind === 'svg' ? 'SVG' : 'G-code'} · ${doc.layers} calque${doc.layers > 1 ? 's' : ''}`}
+                : doc.kind === 'sketch'
+                  ? 'sketch'
+                  : `${doc.kind === 'svg' ? 'SVG' : 'G-code'} · ${doc.layers} calque${doc.layers > 1 ? 's' : ''}`}
             </p>
           )}
         </section>
@@ -608,7 +656,19 @@ export default function App() {
           )}
         </section>
 
-        {doc?.kind === 'image' && (
+        <section>
+          <h2>Atelier génératif</h2>
+          <SketchGallery files={sketchFiles} onOpen={openSketch} onCreate={createSketch} />
+        </section>
+
+        {doc?.kind === 'sketch' && (
+          <section>
+            <h2>Sketch</h2>
+            <SketchPanel info={sketchInfo} values={sketch} onChange={setSketch} onImage={setSketchImage} />
+          </section>
+        )}
+
+        {(doc?.kind === 'image' || (doc?.kind === 'sketch' && sketchInfo?.has_image)) && (
           <>
             <section>
               <h2>Image</h2>
@@ -702,16 +762,18 @@ export default function App() {
               />
             </section>
 
-            <section>
-              <h2>Calques et techniques</h2>
-              <LayersEditor
-                layers={layers}
-                onChange={setLayers}
-                generators={generators}
-                mmPerPx={mmPerPx}
-                onSeparate={separateColors}
-              />
-            </section>
+            {doc?.kind === 'image' && (
+              <section>
+                <h2>Calques et techniques</h2>
+                <LayersEditor
+                  layers={layers}
+                  onChange={setLayers}
+                  generators={generators}
+                  mmPerPx={mmPerPx}
+                  onSeparate={separateColors}
+                />
+              </section>
+            )}
           </>
         )}
 

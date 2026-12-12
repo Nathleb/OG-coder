@@ -13,7 +13,8 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from .projects import Settings, projects_dir, slugify
+from .folders import projects_dir, slugify
+from .projects import Settings
 
 NOTEBOOK_DIR = "Carnet"
 ENTRY_FILE = "entry.json"
