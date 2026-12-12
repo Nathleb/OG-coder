@@ -1,0 +1,45 @@
+"""TST-1: the validator refuses what could harm the machine or the sheet."""
+
+import numpy as np
+
+from og_coder.gcode import validate_gcode, write_gcode
+from og_coder.importers import import_gcode
+from og_coder.model import Layer
+from og_coder.profiles import DEFAULT_PROFILE as PROFILE
+
+SQUARE = np.array([10 + 10j, 50 + 10j, 50 + 50j, 10 + 50j, 10 + 10j])
+
+
+def rules(text: str) -> set[str]:
+    return {issue.rule for issue in validate_gcode(text, PROFILE)}
+
+
+def test_written_gcode_follows_the_profile_and_passes():
+    text = write_gcode([Layer(1, "a", [SQUARE])], PROFILE)
+    assert text.startswith("G21\nG90\nM5\nG4 P0.2\n(LAYER 1)\nG0 X10.000 Y200.000\nM3 S1000\n")
+    assert text.endswith("M5\nG4 P0.2\nM5\nG4 P0.2\nG0 X0 Y0\n")
+    assert validate_gcode(text, PROFILE) == []
+
+
+def test_mac1_refuses_coordinates_outside_the_work_area():
+    text = write_gcode([Layer(1, "a", [SQUARE - 20])], PROFILE)
+    assert rules(text) == {"MAC-1"}
+
+
+def test_mac2_refuses_g1_pen_up_and_g0_pen_down():
+    base = "G21\nG90\nF1500\n"
+    assert rules(base + "G0 X1 Y1\nG1 X2 Y2\n") == {"MAC-2"}
+    assert rules(base + "M3 S1000\nG1 X2 Y2\nG0 X3 Y3\nM5\n") == {"MAC-2"}
+
+
+def test_tst1_refuses_foreign_commands_missing_feed_and_pen_down_at_end():
+    assert rules("G21\nG90\nG28\n") == {"TST-1"}
+    assert rules("G21\nG90\nM3\nG1 X1 Y1\nM5\n") == {"TST-1"}
+    assert rules("G21\nG90\nM3\nG1 X1 Y1 F1500\n") == {"TST-1"}
+
+
+def test_gcode_round_trip_keeps_the_lines():
+    text = write_gcode([Layer(1, "a", [SQUARE])], PROFILE)
+    drawing = import_gcode(text, sheet_height=PROFILE.height)
+    assert len(drawing.all_lines()) == 1
+    np.testing.assert_allclose(drawing.all_lines()[0], SQUARE, atol=1e-3)

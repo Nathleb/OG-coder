@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Start OG-coder (ARC-4): build the interface when its sources changed, start the
+# server and open the browser. Extra arguments go to the server (--port, --no-browser).
+set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+dist="$root/frontend/dist/index.html"
+if [ ! -f "$dist" ] || [ -n "$(find "$root/frontend/src" "$root/frontend/index.html" -newer "$dist" -print -quit)" ]; then
+  (cd "$root/frontend" && { [ -d node_modules ] || npm ci; } && npm run build)
+fi
+exec uv run --project "$root/backend" og-coder "$@"
