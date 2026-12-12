@@ -55,7 +55,7 @@ export function SketchPanel(props: {
   return (
     <>
       {info?.path && (
-        <p className="help">
+        <p className="muted small">
           Fichier : <code>{windowsPath(info.path)}</code>. Enregistrez-le dans votre éditeur : le dessin se recalcule
           aussitôt (GNR-2).
         </p>

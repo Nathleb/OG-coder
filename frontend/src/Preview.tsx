@@ -5,6 +5,7 @@ import type { ProcessResult } from './api'
 
 import { clock, LAYER_COLORS, lineLength, SMALL_LINE_MM } from './geometry'
 import { buildTimeline, drawAt, type Timeline, type Timing } from './simulation'
+import { thumbnailSource } from './thumbnail'
 
 const CSS_PX_PER_MM = 96 / 25.4 // scale 1 assumes the browser's 96 px per inch
 const PNG_PX_PER_MM = 10 // EXP-4: about 250 dpi
@@ -275,6 +276,14 @@ export function Preview({
     ctx.fillRect(0, 0, canvas.width, canvas.height)
     ctx.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * x, dpr * y)
     const px = 1 / scale // one CSS pixel in mm
+    // the sheet lifts off the table a little
+    ctx.save()
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.22)'
+    ctx.shadowBlur = 16 * dpr
+    ctx.shadowOffsetY = 3 * dpr
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(0, 0, sheetW, sheetH)
+    ctx.restore()
     const simScene = timeline && sim && timing ? { timeline, t: sim.t, feed: timing.feed } : null
     drawScene(ctx, { result, paths, options, bitmap, shift, px, sim: simScene })
     // machine origin, bottom-left corner
@@ -282,7 +291,27 @@ export function Preview({
     ctx.beginPath()
     ctx.arc(0, sheetH, 3 * px, 0, Math.PI * 2)
     ctx.fill()
-  }, [current, size, paths, options, result, sheetH, shift, bitmap, timeline, sim, timing])
+  }, [current, size, paths, options, result, sheetW, sheetH, shift, bitmap, timeline, sim, timing])
+
+  // PRJ-5: the thumbnail of a saved project is the whole sheet, whatever the zoom
+  useEffect(() => {
+    if (role !== 'current') return
+    const draw = (width: number) => {
+      const k = width / sheetW
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.round(sheetW * k)
+      canvas.height = Math.round(sheetH * k)
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return null
+      ctx.setTransform(k, 0, 0, k, 0, 0)
+      drawScene(ctx, { result, paths, options, bitmap, shift: null, px: 1 / k, sim: null })
+      return canvas
+    }
+    thumbnailSource.draw = draw
+    return () => {
+      if (thumbnailSource.draw === draw) thumbnailSource.draw = null
+    }
+  }, [role, result, paths, options, bitmap, sheetW, sheetH])
 
   // EXP-4: the whole sheet as it is shown, at about 250 dpi
   const savePng = () => {

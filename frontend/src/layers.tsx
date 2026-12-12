@@ -3,7 +3,9 @@
 import { useState } from 'react'
 import type { GeneratorChoice, GeneratorSpec, LayerSettings, ParamSpec, ParamValue } from './api'
 import { Check, NumberField } from './fields'
+import { LAYER_COLORS } from './geometry'
 import { defaults, newLayer } from './layerDefaults'
+import { TechniquePicker } from './techniquePicker'
 
 /** Settings built from the parameters a generator or a sketch declares (GEN-1, GNR-3). */
 export function GeneratorFields(props: {
@@ -26,13 +28,13 @@ export function GeneratorFields(props: {
       )
     }
     // a length in image pixels also shows its size on the paper
-    const unit =
-      p.unit === 'px' && props.mmPerPx ? `px ≈ ${(Number(value) * props.mmPerPx).toFixed(2)} mm` : p.unit
+    const note = p.unit === 'px' && props.mmPerPx ? `≈ ${(Number(value) * props.mmPerPx).toFixed(2)} mm` : undefined
     return (
       <NumberField
         key={p.name}
         label={p.label}
-        unit={unit}
+        unit={p.unit}
+        note={note}
         value={Number(value)}
         step={p.step ?? (p.type === 'int' ? 1 : 0.1)}
         min={p.min ?? undefined}
@@ -66,26 +68,39 @@ export function LayersEditor(props: {
     <>
       {layers.map((layer, i) => (
         <div className="layer" key={i}>
-          <div className="row layer-head">
+          <div className="layer-head">
+            <span
+              className="layer-dot"
+              style={{ background: layer.color ?? LAYER_COLORS[i % LAYER_COLORS.length] }}
+              aria-hidden="true"
+            />
             <input
+              className="layer-name"
               value={layer.name}
               onChange={(e) => update(i, { ...layer, name: e.target.value })}
               aria-label="Nom du calque"
             />
-            <button disabled={i === 0} onClick={() => move(i, -1)} title="Tracer plus tôt">
-              ↑
-            </button>
-            <button disabled={i === layers.length - 1} onClick={() => move(i, 1)} title="Tracer plus tard">
-              ↓
-            </button>
-            <button
-              className="danger"
-              disabled={layers.length === 1}
-              onClick={() => props.onChange(layers.filter((_, k) => k !== i))}
-              title="Supprimer le calque"
-            >
-              ✕
-            </button>
+            <span className="icon-group">
+              <button className="icon" disabled={i === 0} onClick={() => move(i, -1)} title="Tracer plus tôt">
+                ↑
+              </button>
+              <button
+                className="icon"
+                disabled={i === layers.length - 1}
+                onClick={() => move(i, 1)}
+                title="Tracer plus tard"
+              >
+                ↓
+              </button>
+              <button
+                className="icon danger"
+                disabled={layers.length === 1}
+                onClick={() => props.onChange(layers.filter((_, k) => k !== i))}
+                title="Supprimer le calque"
+              >
+                ✕
+              </button>
+            </span>
           </div>
           <NumberField
             label="Plus sombre que"
@@ -127,22 +142,18 @@ export function LayersEditor(props: {
               update(i, { ...layer, generators: layer.generators.map((c, k) => (k === g ? next : c)) })
             return (
               <div className="technique" key={g}>
-                <div className="row">
-                  <select
+                <div className="technique-head">
+                  <TechniquePicker
+                    generators={generators}
                     value={choice.id}
-                    onChange={(e) => {
-                      const next = generators.find((s) => s.id === e.target.value)
+                    onChange={(id) => {
+                      const next = generators.find((s) => s.id === id)
                       if (next) setChoice(defaults(next))
                     }}
-                  >
-                    {generators.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name}
-                      </option>
-                    ))}
-                  </select>
+                  />
                   <button
-                    className="danger"
+                    className="icon danger"
+                    disabled={layer.generators.length === 1}
                     onClick={() => update(i, { ...layer, generators: layer.generators.filter((_, k) => k !== g) })}
                     title="Retirer cette technique"
                   >
@@ -151,7 +162,7 @@ export function LayersEditor(props: {
                 </div>
                 {spec && (
                   <>
-                    <p className="help">{spec.description}</p>
+                    <p className="technique-desc">{spec.description}</p>
                     <GeneratorFields
                       spec={spec}
                       values={choice.params}
@@ -164,22 +175,35 @@ export function LayersEditor(props: {
             )
           })}
           <button
+            className="ghost add"
             disabled={!generators.length}
             onClick={() => update(i, { ...layer, generators: [...layer.generators, defaults(generators[0])] })}
+            title="GEN-3 : cumuler une autre technique dans ce calque, par exemple des contours et des hachures"
           >
             + Technique
           </button>
         </div>
       ))}
-      <button onClick={() => props.onChange([...layers, newLayer(layers.length + 1, generators[0])])}>
+      <button
+        className="ghost add wide"
+        onClick={() => props.onChange([...layers, newLayer(layers.length + 1, generators[0])])}
+      >
         + Calque
       </button>
       <p className="help">
         Chaque calque a sa zone de gris et ses techniques, cumulées (contours et hachures par exemple). Les calques
         sont tracés dans l'ordre de la liste.
       </p>
-      <div className="row">
-        <NumberField label="Couleurs" step={1} min={1} max={12} value={colorCount} onChange={setColorCount} />
+      <div className="row separate">
+        <NumberField
+          label="Couleurs"
+          step={1}
+          min={1}
+          max={12}
+          slider={false}
+          value={colorCount}
+          onChange={setColorCount}
+        />
         <button
           disabled={separating}
           onClick={() => {

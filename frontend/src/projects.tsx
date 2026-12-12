@@ -47,7 +47,7 @@ export function ProjectPanel(props: {
 
 /** Saved projects, most recent first, as a compact list for the entry step (PRJ-5). */
 export function ProjectList({ projects, onOpen }: { projects: ProjectInfo[]; onOpen: (slug: string) => void }) {
-  if (!projects.length) return <p className="help">Aucun projet enregistré pour l'instant.</p>
+  if (!projects.length) return <p className="muted small">Aucun projet enregistré pour l'instant.</p>
   return (
     <ul className="project-list">
       {projects.map((p) => (
@@ -96,7 +96,15 @@ export function PresetPanel(props: {
   return (
     <>
       <div className="row">
-        <select value={selected} onChange={(e) => setSelected(e.target.value)}>
+        <select
+          value={selected}
+          onChange={(e) => {
+            setSelected(e.target.value)
+            const chosen = props.presets.find((p) => p.name === e.target.value)
+            if (chosen) props.onApply(chosen) // applied at once; Ctrl+Z goes back
+          }}
+          aria-label="Préréglage"
+        >
           <option value="">Choisir un préréglage…</option>
           {props.presets.map((p) => (
             <option key={p.name} value={p.name}>
@@ -105,8 +113,8 @@ export function PresetPanel(props: {
             </option>
           ))}
         </select>
-        <button disabled={!preset} onClick={() => preset && props.onApply(preset)}>
-          Appliquer
+        <button disabled={!preset} onClick={() => preset && props.onApply(preset)} title="Appliquer de nouveau">
+          ↻
         </button>
         {preset && !preset.builtin && (
           <button className="danger" onClick={() => props.onDelete(preset.name)}>
@@ -129,7 +137,7 @@ export function PresetPanel(props: {
       </div>
       <p className="help">
         Un préréglage garde les réglages d'image, de vectorisation, de nettoyage et de placement, sans le fichier. Il
-        s'applique à n'importe quelle image. Annuler (Ctrl+Z) revient aux réglages d'avant.
+        s'applique dès qu'on le choisit, à n'importe quelle image. Annuler (Ctrl+Z) revient aux réglages d'avant.
       </p>
     </>
   )

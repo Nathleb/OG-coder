@@ -76,7 +76,7 @@ export function NotebookPanel(props: {
   const shown = all ? entries : entries.slice(0, SHOWN)
   return (
     <>
-      {!entries.length && <p className="help">Chaque export G-code ou SVG s'inscrit ici avec ses réglages.</p>}
+      {!entries.length && <p className="muted small">Chaque export G-code ou SVG s'inscrit ici avec ses réglages.</p>}
       {shown.map((entry) => (
         <Entry
           key={entry.id}
