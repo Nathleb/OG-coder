@@ -15,13 +15,13 @@ given to the sketch, if any (GNR-4).
             sheet.circle(sheet.width / 2, sheet.height / 2, 5 + 4 * i)
 
 The files live in `Sketches/` next to the projects; the shipped gallery is
-copied there the first time, so it can be edited like any other sketch.
+copied there and kept up to date until the user edits a copy, which is then theirs.
 """
 
 from __future__ import annotations
 
 import hashlib
-import shutil
+import json
 import traceback
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -37,6 +37,15 @@ from .generators import ParamSpec, ParamValue, clamp_values
 from .model import Drawing, Layer, Line
 
 SKETCH_DIR = "Sketches"
+GALLERY_MANIFEST = ".galerie.json"  # sha1 of the gallery version last copied, per file
+# the gallery as shipped before the manifest existed: a copy still equal to it was never edited
+FIRST_GALLERY = {
+    "cercles_perturbes.py": "7a8581a334d5e0d6838506da7e1d183ba8c0dcc2",
+    "champ_de_flux.py": "f28f5b0701b99a336f92b6a34d469dc3b8ec20cd",
+    "grille_deformee.py": "19752fab84ecaa6c9c099f0bb1ce2424315b7e64",
+    "spirales.py": "a5c020aea08734623afa1e1cf342dc684f73da82",
+    "trame_image.py": "d8adab7ce0f71e8df3094a0b33008a4284c3b71a",
+}
 SEED_PARAM = "seed"
 TEMPLATE = '''"""Feuille vide (ENT-4) : dessinez ici, en mm, origine en haut à gauche."""
 
@@ -244,6 +253,10 @@ def run_sketch(
     return sheet.drawing()
 
 
+def _digest(code: bytes) -> str:
+    return hashlib.sha1(code).hexdigest()
+
+
 def code_version(code: bytes) -> str:
     return hashlib.sha1(code).hexdigest()[:12]
 
@@ -261,15 +274,34 @@ class SketchStore:
         self.root = root or projects_dir() / SKETCH_DIR
 
     def _ensure(self) -> None:
-        """The first time, the folder gets the shipped gallery (GNR-5)."""
-        if self.root.is_dir():
-            return
-        self.root.mkdir(parents=True)
-        gallery = resources.files("og_coder") / "sketches"
-        for item in gallery.iterdir():
-            if item.name.endswith(".py") and not item.name.startswith("_"):
-                with resources.as_file(item) as src:
-                    shutil.copyfile(src, self.root / item.name)
+        """The folder gets the shipped gallery (GNR-5) and keeps up with it: a new sketch of
+        the gallery is copied, and a copy the user never edited takes the new version. An
+        edited copy stays as it is, and a sketch the user deleted does not come back."""
+        self.root.mkdir(parents=True, exist_ok=True)
+        manifest = self.root / GALLERY_MANIFEST
+        shipped: dict[str, str] = (
+            json.loads(manifest.read_text("utf-8")) if manifest.exists() else {}
+        )
+        before = dict(shipped)
+        for item in (resources.files("og_coder") / "sketches").iterdir():
+            if not item.name.endswith(".py") or item.name.startswith("_"):
+                continue
+            code = item.read_bytes()
+            digest = _digest(code)
+            target = self.root / item.name
+            if target.exists():
+                mine = _digest(target.read_bytes())
+                if mine != digest:
+                    if mine != shipped.get(item.name, FIRST_GALLERY.get(item.name)):
+                        continue  # edited by the user: theirs now
+                    target.write_bytes(code)
+            elif item.name in shipped:
+                continue  # deleted by the user
+            else:
+                target.write_bytes(code)
+            shipped[item.name] = digest
+        if shipped != before:
+            manifest.write_text(json.dumps(shipped, indent=1, sort_keys=True), "utf-8")
 
     def all(self) -> list[SketchFile]:
         self._ensure()
