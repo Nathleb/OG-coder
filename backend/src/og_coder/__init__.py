@@ -29,7 +29,7 @@ def main() -> None:
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args()
     url = f"http://localhost:{args.port}"
-    from .generators import warm_up
+    from .techniques import warm_up
 
     threading.Thread(target=warm_up, daemon=True).start()
     if not args.no_browser:

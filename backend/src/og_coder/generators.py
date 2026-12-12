@@ -187,13 +187,6 @@ CENTERLINE = Generator(
 )
 
 
-def warm_up() -> None:
-    """skan compiles its graph code on first use (several seconds): do it ahead."""
-    CENTERLINE.generate(
-        np.pad(np.zeros((8, 8), dtype=np.float32), 4, constant_values=1), {"spurs": 1}
-    )
-
-
 def runs(inside: np.ndarray) -> list[tuple[int, int]]:
     """(start, end) index pairs of the True runs, end exclusive."""
     edges = np.diff(np.concatenate([[0], inside.astype(np.int8), [0]]))

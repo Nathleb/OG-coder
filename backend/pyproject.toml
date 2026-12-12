@@ -8,6 +8,7 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.167.0",
+    "numba>=0.68.1",
     "numpy>=2.5.5",
     "pillow>=13.0.0",
     "python-multipart>=0.0.34",
