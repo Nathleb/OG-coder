@@ -791,3 +791,67 @@ main {
 .help code {
   word-break: break-all;
 }
+
+/* APE-8: variants grid */
+.variants {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.variants-head {
+  gap: 12px;
+}
+
+.variants-head button {
+  margin-left: auto;
+}
+
+.variants-grid {
+  flex: 1;
+  overflow: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  align-content: start;
+}
+
+.variant {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  padding: 6px;
+  text-align: left;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.variant:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.variant canvas {
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--border);
+}
+
+.variant-wait {
+  aspect-ratio: 10 / 7;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  border: 1px dashed var(--border);
+  font-size: 0.85em;
+  padding: 6px;
+}
+
+.variant-label {
+  font-weight: 600;
+  font-size: 0.9em;
+}

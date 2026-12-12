@@ -37,6 +37,7 @@ import { CleanupSettings, ExportSettings, ImageSettings, LiftTarget, MachineSett
 import { PresetPanel, ProjectList, ProjectPanel, RecentProjects } from './projects'
 import { StatsTable, StepsTable } from './stats'
 import { firstStep, stepsFor, viewFor, type Mode, type StepId } from './steps'
+import { VariantsGrid, VariantsPanel, type Variant } from './variants'
 import { captureThumbnail } from './thumbnail'
 import { useHistory } from './useHistory'
 
@@ -88,6 +89,7 @@ export default function App() {
   const [mode, setMode] = useState<Mode>('file')
   const [step, setStep] = useState<StepId>('entry')
   const [machineOpen, setMachineOpen] = useState(false)
+  const [variants, setVariants] = useState<Variant[] | null>(null) // APE-8
   // sizes of the zones, kept between sessions
   const mainLayout = useDefaultLayout({ id: 'og-main', storage: localStorage })
   const workLayout = useDefaultLayout({ id: 'og-work', storage: localStorage })
@@ -256,6 +258,7 @@ export default function App() {
         setPreview((p) => ({ ...p, visible: {} }))
         setMode(res.kind === 'sketch' ? 'workshop' : 'file')
         goTo(firstStep(res))
+        setVariants(null)
         setProjectName(res.name.replace(/\.[^.]+$/, ''))
         setProjectMsg(null)
         setSketch({ seed: 1 })
@@ -298,6 +301,7 @@ export default function App() {
       setPreview((p) => ({ ...p, visible: {} }))
       setMode(opened.document.kind === 'sketch' ? 'workshop' : 'file')
       goTo(firstStep(opened.document))
+      setVariants(null)
       setProjectName(opened.name)
       setProjectMsg(null)
       resetHistory()
@@ -323,6 +327,14 @@ export default function App() {
     setCleanup(s.cleanup)
     setImage(s.image)
     setLayers(s.layers)
+  }
+
+  const adoptVariant = (v: Variant) => {
+    setCleanup(v.look.cleanup)
+    setImage(v.look.image)
+    setLayers(v.look.layers)
+    setSketch(v.look.sketch)
+    setVariants(null)
   }
 
   const applyPreset = (preset: Preset) => {
@@ -505,6 +517,24 @@ export default function App() {
       <Group orientation="horizontal" className="workspace" id="og-main" {...mainLayout}>
         <Panel id="side" defaultSize={340} minSize={220} maxSize="60%">
           <aside className="sidebar">
+            {doc && ['traces', 'sketch', 'image', 'cleanup'].includes(current) && (
+              <section>
+                <h2>Variantes</h2>
+                <VariantsPanel
+                  key={doc.doc_id}
+                  look={{ cleanup, image, layers, sketch }}
+                  presets={presets}
+                  generators={generators}
+                  sketchParams={doc.kind === 'sketch' ? (sketchInfo?.params ?? []) : null}
+                  hasImage={doc.kind === 'image' || Boolean(sketchInfo?.has_image)}
+                  hasLayers={doc.kind === 'image'}
+                  preferGroup={
+                    current === 'image' ? 'Image' : current === 'cleanup' ? 'Nettoyage' : current === 'sketch' ? 'Sketch' : ''
+                  }
+                  onShow={setVariants}
+                />
+              </section>
+            )}
             {current === 'entry' && (
               <section>
                 <h2>Entrée</h2>
@@ -669,7 +699,16 @@ export default function App() {
                 </p>
               </div>
             )}
-            {result && (
+            {doc && variants && (
+              <VariantsGrid
+                docId={doc.doc_id}
+                profileId={profileId}
+                variants={variants}
+                onAdopt={adoptVariant}
+                onClose={() => setVariants(null)}
+              />
+            )}
+            {result && !variants && (
               <>
             <div className="toolbar">
               {result.layers.map((l, i) => (

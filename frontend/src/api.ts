@@ -173,6 +173,13 @@ export interface ProcessResult {
   step: string // the step shown
 }
 
+/** APE-8: a small preview of the document under other settings. */
+export interface VariantResult {
+  sheet: [number, number]
+  layers: LayerGeometry[]
+  total: LayerStats
+}
+
 export interface ProjectInfo {
   slug: string
   name: string
@@ -301,6 +308,8 @@ export const api = {
     post<ProcessResult>('/api/process', { doc_id: docId, ...settings, step }, signal),
   palette: (docId: string, image: ImageParams, count: number) =>
     post<string[]>('/api/palette', { doc_id: docId, image, count }),
+  variant: (docId: string, settings: Settings, signal?: AbortSignal) =>
+    post<VariantResult>('/api/variant', { doc_id: docId, ...settings }, signal),
   liftTarget: (docId: string, settings: Settings, target: number) =>
     post<LiftTargetResult>('/api/lift-target', { doc_id: docId, ...settings, target }),
 }
