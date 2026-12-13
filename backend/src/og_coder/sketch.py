@@ -84,6 +84,25 @@ def draw(sheet: Sheet, p: dict[str, Any], rng: np.random.Generator) -> None:
     sheet.render(shade, "levels", step=0.5, levels=p["levels"], low=2, high=98)
 '''
 
+COMPOSITION_TEMPLATE = '''"""Composition : ce sketch ne trace rien, les couches font le dessin.
+
+Ajoutez des couches (effets, autres sketches) dans le panneau Sketch ; ce fichier peut
+aussi dessiner, il est alors une couche comme les autres.
+"""
+
+from typing import Any
+
+import numpy as np
+
+from og_coder.sketch import Sheet
+
+PARAMS: list[Any] = []
+
+
+def draw(sheet: Sheet, p: dict[str, Any], rng: np.random.Generator) -> None:
+    pass
+'''
+
 TEMPLATE = '''"""Feuille vide (ENT-4) : dessinez ici, en mm, origine en haut à gauche."""
 
 from typing import Any
@@ -104,6 +123,12 @@ def draw(sheet: Sheet, p: dict[str, Any], rng: np.random.Generator) -> None:
 '''
 
 
+def sketch_label(file: str) -> str:
+    """File name to a readable title: champ_de_flux.py becomes Champ de flux."""
+    words = file.removesuffix(".py").replace("_", " ")
+    return words[:1].upper() + words[1:]
+
+
 def param(
     name: str,
     label: str,
@@ -120,7 +145,15 @@ def param(
     if choices:
         lo = 1 if min is None else min
         min, max, default = lo, lo + len(choices) - 1, int(default)
-    kind = "bool" if isinstance(default, bool) else "int" if isinstance(default, int) else "float"
+    kind = (
+        "bool"
+        if isinstance(default, bool)
+        else "int"
+        if isinstance(default, int)
+        else "text"
+        if isinstance(default, str)
+        else "float"
+    )
     return ParamSpec(
         name=name,
         label=label,
@@ -242,6 +275,8 @@ class Sheet:
     _image_rect: tuple[float, float, float, float] | None = None  # where it lies, mm
     _layers: dict[int, list[Line]] = field(default_factory=dict)
     _current: int = 1
+    region: Callable[[np.ndarray], np.ndarray] | None = None  # see set_region
+    solid: bool = True  # closed lines cover their inside in a mask; False for text
 
     @property
     def has_image(self) -> bool:
@@ -309,9 +344,67 @@ class Sheet:
             x0 + (np.arange(cols) + 0.5) * step, y0 + (np.arange(rows) + 0.5) * step
         )
         values = np.broadcast_to(np.asarray(shade(xs, ys), dtype=np.float64), xs.shape)
+        self.render_gray(values, technique, step, (x0, y0), **params)
+
+    def render_gray(
+        self,
+        values: np.ndarray,
+        technique: str,
+        step: float,
+        origin: tuple[float, float] = (0.0, 0.0),
+        **params: ParamValue,
+    ) -> None:
+        """A grid of greys (0 black, 1 white), one cell every `step` mm from `origin`, drawn
+        by a technique of the image steps."""
+        gen = GENERATORS[technique]
         gray = np.nan_to_num(np.clip(values, 0.0, 1.0), nan=1.0).astype(np.float32)
+        x0, y0 = origin
         for ln in gen.generate(gray, params):
             self.line(x0 + ln.real * step + 1j * (y0 + ln.imag * step))
+
+    def set_region(self, inside: Callable[[np.ndarray], np.ndarray] | None) -> None:
+        """What the drawing covers, for the masks of a composition: `inside(z)` says for
+        complex points in mm whether they are inside. Without it, the closed lines and the
+        strokes make the region."""
+        self.region = inside
+
+    def text(
+        self,
+        text: str,
+        x: float,
+        y: float,
+        size: float = 10.0,
+        font: str = "futural",
+        align: str = "left",
+        angle: float = 0.0,
+        spacing: float = 0.0,
+    ) -> float:
+        """A line of single-stroke text (Hershey fonts of vpype): `size` mm high, from (x, y),
+        y the middle of the letters; `align` left, center or right; `angle` in degrees.
+        Returns its width in mm."""
+        from .glyphs import text_line
+
+        strokes, width = text_line(text, font, size, spacing)
+        shift = {"left": 0.0, "center": -width / 2, "right": -width}.get(align, 0.0)
+        rot = np.exp(1j * np.radians(angle))
+        for s in strokes:
+            self.line(complex(x, y) + rot * (s + shift))
+        return width
+
+    def effect(
+        self, effect_id: str, rng: np.random.Generator | None = None, **params: ParamValue
+    ) -> None:
+        """Draw a built-in effect of the composition (see og_coder.effects.EFFECTS) with
+        these settings, on the current layer."""
+        from .effects import EFFECTS
+
+        eff = EFFECTS.get(effect_id)
+        if eff is None:
+            raise ValueError(f"Effet inconnu : {effect_id!r}. Connus : {', '.join(EFFECTS)}")
+        sub = Sheet(self.width, self.height, self._gray, self._image_rect)
+        eff.draw(sub, clamp_values(eff.params, params), rng or np.random.default_rng(1))
+        for lines in sub._layers.values():
+            self.lines(lines)
 
     def gray(self, x: Any, y: Any) -> np.ndarray:
         """GNR-4: grey of the image at (x, y) mm, 0 black to 1 white; 1 outside or without."""
@@ -347,7 +440,8 @@ class LoadedSketch:
     draw: Callable[[Sheet, dict[str, ParamValue], np.random.Generator], object]
 
 
-def _error(exc: BaseException, filename: str) -> SketchError:
+def sketch_error(exc: BaseException, filename: str) -> SketchError:
+    """The error of a sketch, naming the line of the sketch's file where it happened."""
     frames = [f for f in traceback.extract_tb(exc.__traceback__) if f.filename == filename]
     where = f"ligne {frames[-1].lineno} : " if frames else ""
     if isinstance(exc, SyntaxError) and exc.lineno:
@@ -361,7 +455,7 @@ def load_sketch(code: str, filename: str) -> LoadedSketch:
         # the user's own file, run like any script they start themselves
         exec(compile(code, filename, "exec"), namespace)
     except Exception as exc:
-        raise _error(exc, filename) from exc
+        raise sketch_error(exc, filename) from exc
     draw = namespace.get("draw")
     if not callable(draw):
         raise SketchError("Le sketch doit définir une fonction draw(sheet, p, rng).")
@@ -383,7 +477,7 @@ def run_sketch(
     try:
         sketch.draw(sheet, values, rng)
     except Exception as exc:
-        raise _error(exc, filename) from exc
+        raise sketch_error(exc, filename) from exc
     return sheet.drawing()
 
 

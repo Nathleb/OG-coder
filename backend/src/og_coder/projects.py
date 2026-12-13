@@ -15,6 +15,7 @@ from typing import Any
 from pydantic import BaseModel, Field, model_validator
 
 from .cleanup import CleanupParams
+from .compose import Couche
 from .documents import GeneratorChoice, LayerSettings
 from .folders import projects_dir, slugify
 from .generators import ParamValue
@@ -42,6 +43,9 @@ class Settings(BaseModel):
     layers: list[LayerSettings] = Field(default_factory=lambda: [LayerSettings()])
     sketch: dict[str, ParamValue] = Field(
         default_factory=dict, description="GNR-3: sketch parameter values and the seed"
+    )
+    composition: list[Couche] | None = Field(
+        None, description="CMP-1: the couches of a sketch; None draws the sketch alone"
     )
 
     @model_validator(mode="before")

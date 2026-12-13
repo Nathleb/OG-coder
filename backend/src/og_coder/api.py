@@ -19,24 +19,29 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .cleanup import CleanupResult, Step, place, run_cleanup, simplify
-from .documents import Document, Source
+from .compose import EXAMPLES, SKETCH_PREFIX, Example
+from .documents import Document, Source, load_with_limit
+from .effects import EffectSpec, effect_specs
 from .gcode import GcodeIssue, validate_gcode, write_gcode
 from .generators import GeneratorSpec, ParamSpec
 from .image import IMAGE_SUFFIXES, ImageParams, load_image
 from .importers import import_gcode, import_svg
 from .lift_target import LiftTargetResult, suggest
 from .model import Drawing, Layer, Line, line_length
+from .modifiers import modifier_specs
 from .notebook import Notebook, NotebookEntry
 from .profiles import MachineProfile, ProfileStore
 from .progress import STOPPED, Jobs, Progress, Tick, no_tick
 from .projects import Preset, PresetStore, ProjectInfo, ProjectStore, Settings
 from .sketch import (
+    COMPOSITION_TEMPLATE,
     SHADER_TEMPLATE,
     TEMPLATE,
     SketchError,
     SketchFile,
     SketchStore,
     code_version,
+    sketch_label,
 )
 from .stats import SMALL_LINE_MM, LayerStats, Stats, compute_stats
 from .svg_export import write_svg
@@ -130,6 +135,13 @@ class NewSketchRequest(BaseModel):
     name: str = Field(min_length=1)
     profile_id: str | None = None
     shader: bool = False  # start from the shader template rather than a blank sheet
+    composition: bool = False  # CMP-1: a sketch that draws nothing, for couches only
+
+
+class EffectCatalogue(BaseModel):
+    effects: list[EffectSpec]
+    modifiers: list[EffectSpec]
+    examples: list[Example]
 
 
 class SketchCode(BaseModel):
@@ -273,7 +285,13 @@ def create_app(
     def source(req: ProcessRequest, profile: MachineProfile, tick: Tick = no_tick) -> Source:
         try:
             return session(req.doc_id).source(
-                req.image, req.layers, (profile.width, profile.height), tick, req.sketch
+                req.image,
+                req.layers,
+                (profile.width, profile.height),
+                tick,
+                req.sketch,
+                req.composition,
+                lambda name: sketches.path(name).read_bytes(),
             )
         except KeyError as exc:
             raise HTTPException(422, str(exc)) from exc
@@ -407,10 +425,38 @@ def create_app(
     def list_sketches() -> list[SketchFile]:
         return sketches.all()
 
+    @app.get("/api/effects")
+    def list_effects() -> EffectCatalogue:
+        """CMP-2, CMP-3: what a couche can draw and how it can be modified; the sketches of
+        the folder are effects too, with the parameters they declare."""
+        own: list[EffectSpec] = []
+        for f in sketches.all():
+            try:
+                loaded = load_with_limit(
+                    sketches.path(f.name).read_text("utf-8", "replace"), f.name
+                )
+            except (SketchError, KeyError, OSError):
+                continue  # a broken sketch is not offered; opening it shows its error
+            own.append(
+                EffectSpec(
+                    id=SKETCH_PREFIX + f.name,
+                    name=sketch_label(f.name),
+                    category="Sketches",
+                    description=f"Le sketch {f.name} du dossier.",
+                    params=loaded.params,
+                )
+            )
+        return EffectCatalogue(
+            effects=effect_specs() + own, modifiers=modifier_specs(), examples=EXAMPLES
+        )
+
     @app.post("/api/sketches")
     def new_sketch(req: NewSketchRequest) -> ImportResult:
         """ENT-4: a new sketch on a blank sheet, opened at once."""
-        path = sketches.create(req.name, SHADER_TEMPLATE if req.shader else TEMPLATE)
+        template = (
+            COMPOSITION_TEMPLATE if req.composition else SHADER_TEMPLATE if req.shader else TEMPLATE
+        )
+        path = sketches.create(req.name, template)
         return register(Document(path.name, "sketch", path.read_bytes(), path=path))
 
     @app.post("/api/sketches/{name}/open")

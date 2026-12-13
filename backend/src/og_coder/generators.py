@@ -19,13 +19,14 @@ from skimage import measure, morphology
 
 from .model import Line
 
-ParamValue = float | int | bool
+ParamValue = float | int | bool | str
+MAX_TEXT = 20_000  # characters of a text parameter
 
 
 class ParamSpec(BaseModel):
     name: str
     label: str
-    type: Literal["float", "int", "bool"]
+    type: Literal["float", "int", "bool", "text"]
     default: ParamValue
     min: float | None = None
     max: float | None = None
@@ -68,6 +69,9 @@ def clamp_values(params: list[ParamSpec], given: dict[str, ParamValue]) -> dict[
         v = given.get(p.name, p.default)
         if p.type == "bool":
             out[p.name] = bool(v)
+            continue
+        if p.type == "text":
+            out[p.name] = str(v)[:MAX_TEXT]
             continue
         num = float(v)
         if p.min is not None:

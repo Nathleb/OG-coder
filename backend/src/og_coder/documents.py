@@ -24,17 +24,22 @@ from pydantic import BaseModel, Field
 
 from .cleanup import Frame
 from .colors import dominant_colors, nearest_color, to_lab
-from .generators import ParamValue, zone_mask
+from .compose import SELF, SKETCH_PREFIX, Couche, Drawn, compose, couche_rng
+from .effects import EFFECTS, Effect
+from .generators import ParamValue, clamp_values, zone_mask
 from .image import ImageParams, frame, preprocess, to_jpeg, to_png
 from .model import Drawing, Layer, Line
 from .progress import Tick, interruptible, no_tick, time_limit
 from .sketch import (
+    SEED_PARAM,
     LoadedSketch,
     Sheet,
     SketchError,
     code_version,
     load_sketch,
     run_sketch,
+    sketch_error,
+    sketch_values,
 )
 from .techniques import GENERATORS
 
@@ -82,15 +87,16 @@ class _Lru(OrderedDict[str, object]):
     """A small cache shared by the requests of one document, which run in threads:
     the main computation and the variants (APE-8) of the same document at once."""
 
-    def __init__(self) -> None:
+    def __init__(self, size: int = CACHE_SIZE) -> None:
         super().__init__()
         self._lock = threading.Lock()
+        self._size = size
 
     def put(self, key: str, value: object) -> None:
         with self._lock:
             self[key] = value
             self.move_to_end(key)
-            while len(self) > CACHE_SIZE:
+            while len(self) > self._size:
                 self.popitem(last=False)
 
     def peek(self, key: str) -> object | None:
@@ -115,7 +121,7 @@ LOAD_SECONDS = 10.0
 DRAW_SECONDS = 120.0
 
 
-def _load(code: str, name: str) -> LoadedSketch:
+def load_with_limit(code: str, name: str) -> LoadedSketch:
     try:
         with time_limit(LOAD_SECONDS):
             return load_sketch(code, name)
@@ -126,13 +132,24 @@ def _load(code: str, name: str) -> LoadedSketch:
 
 
 def _run(sketch: LoadedSketch, values: dict[str, ParamValue], sheet: Sheet, name: str) -> Drawing:
+    return _limited(lambda: run_sketch(sketch, values, sheet, name))
+
+
+def _limited[T](job: Callable[[], T]) -> T:
     try:
         with time_limit(DRAW_SECONDS), interruptible():
-            return run_sketch(sketch, values, sheet, name)
+            return job()
     except TimeoutError:
         raise SketchError(
             f"le dessin dépasse {DRAW_SECONDS:.0f} s : une boucle sans fin, ou trop de calcul ?"
         ) from None
+
+
+SketchCode = Callable[[str], bytes]  # file name of a sketch of the folder -> its code
+
+
+def _no_sketches(name: str) -> bytes:
+    raise KeyError(name)
 
 
 @dataclass
@@ -148,7 +165,8 @@ class Document:
     _params: _Lru = field(default_factory=_Lru)  # image settings by key, for the original view
     _lines: _Lru = field(default_factory=_Lru)
     _lab: _Lru = field(default_factory=_Lru)  # framed colour image and colour labels
-    _sketch: _Lru = field(default_factory=_Lru)  # loaded sketches and their drawings
+    # loaded sketches and their drawings, and the drawing of each couche (CMP-1)
+    _sketch: _Lru = field(default_factory=lambda: _Lru(64))
 
     def gray(self, params: ImageParams) -> tuple[str, np.ndarray]:
         assert self.image is not None
@@ -178,7 +196,7 @@ class Document:
         code = self.code()
         version = code_version(code)
         loaded = self._sketch.fetch(
-            "sketch-" + version, lambda: _load(code.decode("utf-8", "replace"), self.name)
+            "sketch-" + version, lambda: load_with_limit(code.decode("utf-8", "replace"), self.name)
         )
         assert isinstance(loaded, LoadedSketch)
         return version, loaded
@@ -189,6 +207,8 @@ class Document:
         values: dict[str, ParamValue],
         sheet: tuple[float, float],
         tick: Tick,
+        composition: list[Couche] | None = None,
+        sketch_code: SketchCode = _no_sketches,
     ) -> Source:
         version, loaded = self.sketch()
         image_key, gray, rect = None, None, None
@@ -199,14 +219,103 @@ class Document:
             k = min(sheet[0] / w, sheet[1] / h)  # the image fills the sheet, centred
             x0, y0 = (sheet[0] - w * k) / 2, (sheet[1] - h * k) / 2
             rect = (x0, y0, x0 + w * k, y0 + h * k)
-        key = _key(version, values, list(sheet), image_key)
-        drawing = self._sketch.peek(key)
-        if drawing is None:
-            tick(f"Sketch : {self.name}", None)
-            drawing = _run(loaded, values, Sheet(sheet[0], sheet[1], gray, rect), self.name)
-            self._sketch.put(key, drawing)
-        assert isinstance(drawing, Drawing)
+
+        def new_sheet() -> Sheet:
+            return Sheet(sheet[0], sheet[1], gray, rect)
+
+        if composition is None:
+            key = _key(version, values, list(sheet), image_key)
+            drawing = self._sketch.peek(key)
+            if drawing is None:
+                tick(f"Sketch : {self.name}", None)
+                drawing = _run(loaded, values, new_sheet(), self.name)
+                self._sketch.put(key, drawing)
+            assert isinstance(drawing, Drawing)
+            return Source(drawing, (0.0, 0.0, *sheet), image_key, rect)
+
+        seed = int(values.get(SEED_PARAM, 1))
+
+        def draw(couche: Couche, index: int) -> Drawn:
+            eff = couche.effect
+            if eff.id == SELF:
+                # the open sketch keeps its own settings and the seed of the sketch
+                params: dict[str, ParamValue] = sketch_values(loaded, values)
+                own = np.random.default_rng(seed)
+                code_key = version
+                run = lambda: self._draw_sketch(loaded, params, own, new_sheet(), self.name)  # noqa: E731
+            elif eff.id.startswith(SKETCH_PREFIX):
+                name = eff.id[len(SKETCH_PREFIX) :]
+                try:
+                    code = sketch_code(name)
+                except KeyError as exc:
+                    raise SketchError(f"couche {index + 1} : sketch introuvable, {name}") from exc
+                code_key = code_version(code)
+                other = self._sketch.fetch(
+                    "sketch-" + code_key,
+                    lambda: load_with_limit(code.decode("utf-8", "replace"), name),
+                )
+                assert isinstance(other, LoadedSketch)
+                rng = couche_rng(seed, couche)
+                params = sketch_values(other, eff.params)
+                run = lambda: self._draw_sketch(other, params, rng, new_sheet(), name)  # noqa: E731
+            else:
+                effect = EFFECTS.get(eff.id)
+                if effect is None:
+                    raise SketchError(f"couche {index + 1} : effet inconnu, {eff.id}")
+                code_key = "builtin"
+                params = clamp_values(effect.params, eff.params)
+                rng = couche_rng(seed, couche)
+                run = lambda: self._draw_effect(effect, params, rng, new_sheet())  # noqa: E731
+            key = _key(
+                "couche",
+                eff.id,
+                code_key,
+                params,
+                seed,
+                couche.seed,
+                couche.uid,
+                list(sheet),
+                image_key,
+            )
+            cached = self._sketch.peek(key)
+            if cached is None:
+                tick(f"Couche {index + 1}", None)
+                try:
+                    cached = _limited(run)
+                except SketchError as exc:
+                    raise SketchError(f"couche {index + 1} : {exc}") from exc
+                self._sketch.put(key, cached)
+            assert isinstance(cached, Drawn)
+            return cached
+
+        drawing = compose(composition, sheet, draw, tick)
         return Source(drawing, (0.0, 0.0, *sheet), image_key, rect)
+
+    @staticmethod
+    def _draw_sketch(
+        loaded: LoadedSketch,
+        values: dict[str, ParamValue],
+        rng: np.random.Generator,
+        sheet: Sheet,
+        name: str,
+    ) -> Drawn:
+        try:
+            loaded.draw(sheet, values, rng)
+        except SketchError:
+            raise
+        except Exception as exc:
+            raise sketch_error(exc, name) from exc
+        return Drawn(dict(sheet._layers), {}, sheet.region, sheet.solid)
+
+    @staticmethod
+    def _draw_effect(
+        effect: Effect, values: dict[str, ParamValue], rng: np.random.Generator, sheet: Sheet
+    ) -> Drawn:
+        try:
+            effect.draw(sheet, values, rng)
+        except Exception as exc:
+            raise SketchError(f"{effect.name} : {type(exc).__name__}: {exc}") from exc
+        return Drawn(dict(sheet._layers), {}, sheet.region, sheet.solid)
 
     def lab(self, params: ImageParams) -> np.ndarray:
         """The framed image in CIELAB, at the working resolution (GEN-12)."""
@@ -246,11 +355,13 @@ class Document:
         sheet: tuple[float, float],
         tick: Tick = no_tick,
         sketch: dict[str, ParamValue] | None = None,
+        composition: list[Couche] | None = None,
+        sketch_code: SketchCode = _no_sketches,
     ) -> Source:
         if self.drawing is not None:
             return Source(self.drawing, None)
         if self.kind == "sketch":
-            return self._sketch_source(image, sketch or {}, sheet, tick)
+            return self._sketch_source(image, sketch or {}, sheet, tick, composition, sketch_code)
         tick("Pré-traitement de l'image", None)
         image_key, gray = self.gray(image)
         # pixels to mm: the image fills the sheet before placement
