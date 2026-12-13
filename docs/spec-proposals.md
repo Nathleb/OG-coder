@@ -14,6 +14,7 @@ approved and copied into the spec, delete it from this file; delete the file whe
 | **GEN-22** | Relief | lignes horizontales soulevées par les sombres, lignes cachées effacées | espacement, hauteur, douceur, lignes cachées | ensuite |
 | **GEN-23** | Traits au plus sombre | des gribouillis partent du plus sombre et vont vers les pixels les plus foncés en les éclaircissant, comme un croquis au crayon ; peu de levées | densité, longueur min et max des traits, essais d'angle, longueur des gribouillis, écart toléré, effacement et rayon, tonalité, directionnalité, courbes, graine | ensuite |
 | **GEN-24** | Formes sur points | une forme (cercle, carré, triangle, étoile, croix, ×, spirale, au hasard) sur chaque point du pointillisme, plus grande et plus remplie dans les sombres | points, forme, taille min et max, remplissage, rotation (alignée, au hasard, selon le dégradé), graine | ensuite |
+| **GEN-25** | Aplats | la zone du calque (bande de gris ou couleur séparée) remplie d'une couleur unie au feutre ou au surligneur : allers-retours de la largeur de la pointe, qui restent dans la forme, avec très peu de levées ; chaque couleur a son aplat | largeur de la pointe (mm), chevauchement, angle, contour, seuil, taches minimales (mm²) | ensuite |
 
 ## Machine, stylos et calques
 
@@ -34,10 +35,12 @@ approved and copied into the spec, delete it from this file; delete the file whe
 - **GNR-6** La galerie livrée suit les mises à jour : un nouveau sketch arrive dans le dossier, une copie jamais modifiée prend la nouvelle version ; une copie modifiée ou supprimée n'est pas touchée.
 - **GNR-7** L'atelier a un éditeur de code du sketch, à côté du dessin. Une pause dans la frappe enregistre le fichier et recalcule le dessin. Une erreur est signalée sur sa ligne. Un aide-mémoire et la complétion insèrent les fonctions des sketches et l'appel de chaque technique.
 - **GNR-5**, ajout : « une mire de calibration : une ligne par valeur S, une colonne par vitesse ; chaque case est un calque à son S et sa vitesse (carré hachuré, trait, cercle, zigzag) ; les étiquettes sont tracées d'abord ; un cadre de la zone utile avec des croix d'angle est en option. »
+- **GNR-5**, ajout : « une mire d'aplats au feutre : des carrés remplis, une colonne par chevauchement, une ligne par angle (0°, 45°, 90°) et une avec contour ; chaque carré est un calque à sa vitesse, les étiquettes sont sur le calque 1. »
 - **GNR-8** Un sketch peut être un shader : une fonction donne le gris de chaque point de la feuille, et une technique des tracés (GEN-6 à GEN-22) le dessine comme une image. Un nouveau sketch part d'une feuille vide ou d'un shader.
 
 ## Composition de l'atelier
 
+- **CMP-3**, ajout : « Le remplissage propose aussi l'aplat au feutre (largeur de la pointe, chevauchement, angle, contour) : des allers-retours qui restent dans la forme, en un seul trait par morceau. »
 - **CMP-2**, ajout : « Les effets de texte proposent, en plus des polices Hershey (sans accents), des polices SVG d'un seul trait (EMS, licence SIL OFL) qui dessinent les accents du français. Une taille donne la même hauteur de capitales dans toutes les polices ; un caractère absent d'une police est dessiné sans son accent. »
 
 ## Projets et préréglages
@@ -48,5 +51,5 @@ approved and copied into the spec, delete it from this file; delete the file whe
 
 - [ ] Trame de cercles, gribouillis, maillage, relief ; harmonographe, Truchet, cercles multiples (GEN-19 à GEN-22, GNR-5, GNR-6)
 - [ ] Mire de calibration, essai de pression, S et vitesse par calque (MAC-3, MAC-4, CAL-5, TST-1, GNR-5)
-- [ ] Traits au plus sombre, formes sur points (GEN-23, GEN-24)
+- [ ] Traits au plus sombre, formes sur points, aplats au feutre (GEN-23 à GEN-25, CMP-3, GNR-5)
 - [ ] Éditeur de code et shaders dans l'atelier, arrêt des sketches qui bouclent (GNR-7, GNR-8, GEN-1, GEN-5)
