@@ -172,6 +172,7 @@ export default function App() {
   const goTo = useCallback((id: StepId) => {
     setStep(id)
     setViewStep(viewFor(id))
+    setCropping(false) // the crop editor belongs to the image step
   }, [])
 
   const snapshot = useMemo(
