@@ -182,6 +182,17 @@ export function CropEditor(props: {
           onLoad={(e) => setNatural({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
           style={{ left, top, width: fitW, height: fitH }}
         />
+        {/* what the crop leaves out, dimmed */}
+        {(
+          [
+            [0, 0, 1, y0],
+            [0, y1, 1, 1],
+            [0, y0, x0, y1],
+            [x1, y0, 1, y1],
+          ] as Rect[]
+        ).map((r, k) => (
+          <div key={k} className="crop-shade" style={style(r)} />
+        ))}
         {/* the whole image: a drag draws the frame; a crop: a drag inside moves it */}
         <div className={`crop-rect${whole ? ' whole' : ''}`} style={style(rect)} onPointerDown={begin(whole ? 'new' : 'move')}>
           <span className="crop-third v1" />

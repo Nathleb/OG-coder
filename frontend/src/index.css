@@ -1016,9 +1016,13 @@ input[type='range']:active::-webkit-slider-thumb {
   position: absolute;
   cursor: move;
   outline: 1.5px solid #fff;
-  box-shadow:
-    0 0 0 1px rgba(0, 0, 0, 0.5),
-    0 0 0 9999px rgba(10, 12, 16, 0.55);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5);
+}
+
+.crop-shade {
+  position: absolute;
+  background: rgba(10, 12, 16, 0.6);
+  pointer-events: none;
 }
 
 .crop-rect.whole {
