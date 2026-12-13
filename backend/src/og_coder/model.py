@@ -26,6 +26,14 @@ class Layer:
     feed: float | None = None  # drawing speed, mm/min; None: the profile's feed
 
 
+@dataclass(frozen=True)
+class LayerPen:
+    """What a layer asks of the pen; None keeps the machine profile's value."""
+
+    servo: int | None = None  # S of the pen-down M3
+    feed: float | None = None  # drawing speed, mm/min
+
+
 @dataclass
 class Drawing:
     layers: list[Layer]
