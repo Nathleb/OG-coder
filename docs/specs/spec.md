@@ -139,6 +139,13 @@ Précisions sur GEN-14 à GEN-18 :
 - **GNR-4** Un sketch peut aussi recevoir l'image du projet, pour mêler génératif et image.
 - **GNR-5** Une galerie de départ : champ de flux sur bruit, spirales, grille déformée, cercles concentriques perturbés.
 
+### Composition de l'atelier
+
+- **CMP-1** Un sketch peut recevoir des couches, empilées comme les calques d'un logiciel de dessin, la première de la liste par-dessus. Chaque couche trace un effet : le sketch ouvert, un autre sketch du dossier ou un effet intégré, avec ses réglages, une graine propre ajoutée à celle du sketch, et un calque de sortie. Son mode dit comment elle se combine avec les couches du dessous : tracer ; tracer et cacher le dessous sous sa surface ; masque qui garde le dessous dans sa surface ; masque qui efface le dessous dans sa surface. La surface d'une couche est l'intérieur de ses formes fermées et l'épaisseur de ses traits (un texte : ses traits seuls), élargie ou rétrécie d'un écart. Une couche peut être masquée ou repliée. Ctrl+Z annule.
+- **CMP-2** Effets intégrés : forme (cercle, polygone, étoile, cœur, rectangle, goutte), zones d'un gris, trame (lignes, grille, cercles, spirale, rayons, zigzag, vagues, hexagones, damier), spirographe, labyrinthe ; texte en polices d'un seul trait, texte sur un chemin (spirale, cercles, vagues), mosaïque de caractères (pavage carré, en briques, hexagonal ou en cercles ; caractère au hasard, dans l'ordre ou selon le gris ; rotation), art ASCII, portrait typographique ; réaction-diffusion, croissance différentielle, attracteur étrange, ramifications ; empilement de cercles, subdivision ; gris tracé par une technique des tracés. Un effet qui suit un gris lit l'image jointe ou un motif calculé (bruit, nuages, anneaux, dégradés, interférences, métaballes, cellules).
+- **CMP-3** Modificateurs d'une couche, appliqués dans l'ordre de sa liste : déformation par bruit, tourbillon, ondulation, loupe, enroulement polaire, transformation, répétition, kaléidoscope, symétrie, main levée, pointillés, gras, remplissage des formes fermées (hachures, croisées, contours concentriques, points), cadre.
+- **CMP-4** Des exemples de compositions se chargent en un clic. Un nouveau sketch peut partir d'une composition vide. Le code d'un sketch appelle aussi les effets et le texte (`sheet.effect`, `sheet.text`) et déclare sa surface pour les masques (`sheet.set_region`).
+
 ## Nettoyage, placement et optimisation
 
 Les petits points sont traités à trois niveaux (taches de l'image, tracés trop courts, segments superposés), et l'utilisateur voit leur nombre avant d'exporter.
@@ -285,6 +292,7 @@ Le lot 1 rend visible et nettoyable ce que produit la chaîne actuelle, le lot 2
 - [ ] Variantes : plusieurs rendus du même document côte à côte, à partir des préréglages ou d'un paramètre (APE-8)
 - [ ] Pointillisme, ligne unique, spirale, remplissage concentrique, hachures tonales (GEN-14 à GEN-18, PRJ-2)
 - [ ] Aperçu en plein écran (APE-9)
+- [ ] Composition de l'atelier : couches, masques, effets intégrés, texte, modificateurs, exemples (CMP-1 à CMP-4)
 
 ## Questions ouvertes
 
