@@ -26,7 +26,7 @@ approved and copied into the spec, delete it from this file; delete the file whe
 ## Règles communes des générateurs
 
 - **GEN-1**, ajout en fin de règle : « Un paramètre entier peut nommer ses valeurs : l'interface montre alors une liste de choix. »
-- **GEN-1**, ajout (built on `feat/composition`) : « Un paramètre peut être un texte. »
+- **GEN-1**, ajout : « Un paramètre peut être un texte, jusqu'à 100 000 caractères ; il se remplit aussi d'un fichier texte (.txt), choisi ou déposé sur le champ. »
 - **GEN-5**, ajout : « Un sketch en cours de dessin s'arrête aussi à l'annulation, même au milieu d'une boucle de son propre code. Le chargement d'un sketch est limité à 10 s et son dessin à 120 s, pour qu'une boucle sans fin ne bloque pas l'application. »
 
 ## Atelier génératif

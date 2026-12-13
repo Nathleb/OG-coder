@@ -21,7 +21,7 @@ from skimage import morphology
 from .model import Line
 
 ParamValue = float | int | bool | str
-MAX_TEXT = 20_000  # characters of a text parameter
+MAX_TEXT = 100_000  # characters of a text parameter: a whole .txt file for a text portrait
 
 
 class ParamSpec(BaseModel):

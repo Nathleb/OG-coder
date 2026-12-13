@@ -1,6 +1,6 @@
 // Form fields: a label, a slider when the range is known, a number, and a description
 // folded behind an info button (shown for every field when the help is turned on).
-import { useId, useState, type CSSProperties, type ReactNode } from 'react'
+import { useId, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { fr, parseNumber } from './text'
 
 const SLIDER_MAX_STEPS = 2000 // beyond this many steps a slider is too coarse to be useful
@@ -352,22 +352,86 @@ export function Chip(props: {
 }
 
 /** A text setting: a few lines of text, such as the words an effect draws. */
+const MAX_TEXT = 100_000 // characters of a text setting, as MAX_TEXT in backend generators.py
+
+/** A text file, read as UTF-8, or as Windows-1252 when it is not valid UTF-8. */
+async function readText(file: File): Promise<string> {
+  const bytes = await file.arrayBuffer()
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  } catch {
+    return new TextDecoder('windows-1252').decode(bytes)
+  }
+}
+
 export function TextField(props: { label: string; value: string; onChange: (v: string) => void; help?: string }) {
   const id = useId()
   const [open, setOpen] = useState(false)
+  const [note, setNote] = useState('')
+  const [over, setOver] = useState(false)
+  const file = useRef<HTMLInputElement>(null)
+  const load = async (f: File | undefined) => {
+    if (!f) return
+    const text = (await readText(f)).replace(/\r\n?/g, '\n')
+    props.onChange(text.slice(0, MAX_TEXT))
+    const count = Math.min(text.length, MAX_TEXT).toLocaleString('fr-FR')
+    setNote(
+      text.length > MAX_TEXT
+        ? `${f.name} : ${count} premiers caractères gardés sur ${text.length.toLocaleString('fr-FR')}.`
+        : `${f.name} : ${count} caractères.`,
+    )
+  }
   return (
     <div className={`setting text-setting${open ? ' help-open' : ''}`}>
       <div className="field">
         <label htmlFor={id}>{props.label}</label>
         {props.help && <InfoButton open={open} onToggle={() => setOpen((o) => !o)} label={props.label} />}
+        <button
+          type="button"
+          className="text-file"
+          title="Remplacer le texte par le contenu d'un fichier .txt (ou le déposer sur le champ)"
+          onClick={() => file.current?.click()}
+        >
+          Fichier…
+        </button>
+        <input
+          ref={file}
+          type="file"
+          accept=".txt,.md,.csv,text/plain"
+          hidden
+          onChange={(e) => {
+            void load(e.target.files?.[0])
+            e.target.value = ''
+          }}
+        />
       </div>
       <textarea
         id={id}
+        className={over ? 'drop-over' : undefined}
         rows={Math.min(6, Math.max(1, props.value.split('\n').length))}
         value={props.value}
+        maxLength={MAX_TEXT}
         spellCheck={false}
-        onChange={(e) => props.onChange(e.target.value)}
+        onChange={(e) => {
+          setNote('')
+          props.onChange(e.target.value)
+        }}
+        onDragOver={(e) => {
+          if (!e.dataTransfer.types.includes('Files')) return
+          e.preventDefault()
+          setOver(true)
+        }}
+        onDragLeave={() => setOver(false)}
+        onDrop={(e) => {
+          const f = e.dataTransfer.files[0]
+          setOver(false)
+          if (!f) return
+          e.preventDefault()
+          e.stopPropagation() // not an import of the whole window
+          void load(f)
+        }}
       />
+      {note && <p className="muted small">{note}</p>}
       {props.help && <p className="help">{props.help}</p>}
     </div>
   )
