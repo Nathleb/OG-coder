@@ -47,6 +47,7 @@ from .sketch import (
 from .stats import SMALL_LINE_MM, LayerStats, Stats, compute_stats
 from .svg_export import write_svg
 from .techniques import GENERATORS
+from .thumbs import SketchThumbs
 
 FRONTEND_DIST = Path(__file__).resolve().parents[3] / "frontend" / "dist"
 MAX_ISSUES = 50
@@ -272,6 +273,7 @@ def create_app(
     preset_store: PresetStore | None = None,
     notebook: Notebook | None = None,
     sketch_store: SketchStore | None = None,
+    sketch_thumbs: SketchThumbs | None = None,
 ) -> FastAPI:
     app = FastAPI(title="OG-coder")
     profiles = store or ProfileStore()
@@ -279,6 +281,7 @@ def create_app(
     presets = preset_store or PresetStore()
     carnet = notebook or Notebook()
     sketches = sketch_store or SketchStore()
+    thumbs = sketch_thumbs or SketchThumbs()
     sessions: dict[str, Document] = {}
     jobs = Jobs()
 
@@ -429,6 +432,20 @@ def create_app(
     @app.get("/api/sketches")
     def list_sketches() -> list[SketchFile]:
         return sketches.all()
+
+    @app.get("/api/sketches/{name}/thumbnail", include_in_schema=False)
+    def sketch_thumbnail(name: str) -> Response:
+        """The sketch drawn at its default settings on the sheet of the machine, for the
+        gallery cards; kept on disk until the file changes."""
+        try:
+            path = sketches.path(name)
+        except KeyError as exc:
+            raise HTTPException(404, "Sketch introuvable.") from exc
+        profile = profiles.get(None)
+        png = thumbs.get(path, (profile.width, profile.height))
+        if png is None:
+            raise HTTPException(404, "Pas d'aperçu : le sketch échoue ou ne trace rien.")
+        return Response(png, media_type="image/png", headers={"Cache-Control": "no-cache"})
 
     @app.get("/api/effects")
     def list_effects() -> EffectCatalogue:
