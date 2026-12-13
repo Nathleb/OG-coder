@@ -43,7 +43,18 @@ approved and copied into the spec, delete it from this file; delete the file whe
 - **CMP-3**, ajout : « Le remplissage propose aussi l'aplat au feutre (largeur de la pointe, chevauchement, angle, contour) : des allers-retours qui restent dans la forme, en un seul trait par morceau. »
 - **CMP-2**, ajout : « Les effets de texte proposent, en plus des polices Hershey (sans accents), des polices SVG d'un seul trait (EMS, licence SIL OFL) qui dessinent les accents du français. Une taille donne la même hauteur de capitales dans toutes les polices ; un caractère absent d'une police est dessiné sans son accent. »
 
+## Interface (refonte, built on `feat/studio`)
+
+- **APE-8**, ajout : « La variante des réglages en cours est signalée ; adopter une variante peut s'annuler, et un préréglage garde la mise en page et un nettoyage déjà réglé. »
+- **APE-5**, ajout : « Les deux côtés montrent la même vue (dessin ou étape), avec le même zoom et le même déplacement, et leurs nombres clés. »
+- **PLA-4** Deux modes de taille : ajuster à la feuille (marges et alignement) ou taille libre ; déplacer le dessin ou saisir une taille ou un décalage passe en taille libre sans le faire bouger.
+- **ENT-5**, nouvelle rédaction : « Recadrage en traçant un cadre sur l'image dans l'aperçu (poignées, déplacement), rotation par quart de tour, miroir horizontal et vertical. »
+- **EXP-6** Avant l'export, une liste de contrôle montre si le dessin tient dans la feuille, le nombre de tracés courts au-delà du seuil d'alerte, le profil machine et le verdict du validateur ; chaque problème a son bouton de correction, et l'export G-code reste désactivé, avec sa raison, tant que le validateur le refuserait.
+- **Écart à trancher, PLA-1** : la taille en pourcentage est construite en pourcentage de la taille du dessin (avec une largeur en mm), pas « de la zone utile ». PLA-2 (redimensionner à la main dans l'aperçu) et l'alerte « hors des marges » de PLA-3 ne sont pas construits.
+
 ## Projets et préréglages
+
+- **PRJ-6** Tout document ouvert devient un projet, enregistré automatiquement à chaque pause dans les réglages, avec l'image jointe d'un sketch ; le dernier projet ouvert se rouvre au lancement. Un écran d'accueil propose de déposer un fichier, de créer un sketch, d'ouvrir la mire de calibration, les projets récents, la galerie et les exemples, avec leurs vignettes.
 
 - **PRJ-2**, ajout à la liste des préréglages fournis : « trame de cercles, gribouillis, maillage, relief ».
 
@@ -51,5 +62,6 @@ approved and copied into the spec, delete it from this file; delete the file whe
 
 - [ ] Trame de cercles, gribouillis, maillage, relief ; harmonographe, Truchet, cercles multiples (GEN-19 à GEN-22, GNR-5, GNR-6)
 - [ ] Mire de calibration, essai de pression, S et vitesse par calque (MAC-3, MAC-4, CAL-5, TST-1, GNR-5)
+- [ ] Refonte de l'interface : accueil, projets automatiques, listes et inspecteurs, choix sur vignettes, comparaison, liste de contrôle de l'export, mise en page (PRJ-6, APE-5, APE-8, PLA-4, ENT-5, EXP-6)
 - [ ] Traits au plus sombre, formes sur points, aplats au feutre (GEN-23 à GEN-25, CMP-3, GNR-5)
 - [ ] Éditeur de code et shaders dans l'atelier, arrêt des sketches qui bouclent (GNR-7, GNR-8, GEN-1, GEN-5)
