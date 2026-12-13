@@ -38,6 +38,23 @@ def test_tst1_refuses_foreign_commands_missing_feed_and_pen_down_at_end():
     assert rules("G21\nG90\nM3\nG1 X1 Y1 F1500\n") == {"TST-1"}
 
 
+def test_layer_servo_and_feed_are_written_and_pass():
+    layers = [Layer(1, "a", [SQUARE]), Layer(2, "b", [SQUARE + 5], servo=300, feed=800)]
+    text = write_gcode(layers, PROFILE)
+    first, second = text.split("(LAYER 2)")
+    assert "M3 S1000" in first and "F1500" in first
+    assert "M3 S300" in second and "F800" in second and "S1000" not in second
+    assert validate_gcode(text, PROFILE) == []
+
+
+def test_tst1_refuses_servo_beyond_its_range_and_null_feed():
+    assert rules("G21\nG90\nM3 S1001\nM5\n") == {"TST-1"}
+    assert rules("G21\nG90\nM3 S-1\nM5\n") == {"TST-1"}
+    assert rules("G21\nG90\nM3 S500\nG1 X1 Y1 F0\nM5\n") == {"TST-1"}
+    narrow = PROFILE.model_copy(update={"servo_max": 255})
+    assert validate_gcode("G21\nG90\nM3 S300\nM5\n", narrow) != []
+
+
 def test_gcode_round_trip_keeps_the_lines():
     text = write_gcode([Layer(1, "a", [SQUARE])], PROFILE)
     drawing = import_gcode(text, sheet_height=PROFILE.height)

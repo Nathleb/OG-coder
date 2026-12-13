@@ -16,6 +16,7 @@ class MachineProfile(BaseModel):
     height: float = Field(210.0, gt=0, description="Work area Y in mm ($131)")
     pen_down: str = "M3 S1000"
     pen_up: str = "M5"
+    servo_max: int = Field(1000, gt=0, description="Highest S of M3 ($30); a layer's S stays below")
     servo_dwell: float = Field(0.2, ge=0, description="G4 P after each M3 and M5, in s")
     feed: float = Field(1500.0, gt=0, description="Drawing speed, mm/min")
     travel_speed: float = Field(3000.0, gt=0, description="G0 speed ($110), mm/min, for estimates")

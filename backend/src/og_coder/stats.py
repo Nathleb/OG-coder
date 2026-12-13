@@ -58,9 +58,8 @@ def compute_stats(drawing: Drawing, profile: MachineProfile) -> Stats:
             small += length < SMALL_LINE_MM
             outside += _outside(ln, width, height)
             segments += len(ln) - 1
-        duration = (
-            draw / profile.feed * 60 + travel / profile.travel_speed * 60 + len(lines) * 2 * dwell
-        )
+        feed = profile.feed if layer.feed is None else layer.feed
+        duration = draw / feed * 60 + travel / profile.travel_speed * 60 + len(lines) * 2 * dwell
         layer_stats.append(
             LayerStats(
                 id=layer.id,

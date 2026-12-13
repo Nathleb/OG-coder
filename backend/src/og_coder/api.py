@@ -72,6 +72,8 @@ class LayerGeometry(BaseModel):
     id: int
     name: str
     color: str | None = None  # GEN-12
+    servo: int | None = None  # S of the pen down; None: the profile's
+    feed: float | None = None  # drawing speed, mm/min; None: the profile's
     lines: list[list[float]]  # flat [x0, y0, x1, y1, ...] in mm, page space
 
 
@@ -187,6 +189,8 @@ def _geometry(layers: list[Layer]) -> list[LayerGeometry]:
             id=la.id,
             name=la.name,
             color=la.color,
+            servo=la.servo,
+            feed=la.feed,
             lines=[
                 np.round(np.column_stack([ln.real, ln.imag]).ravel(), 3).tolist()
                 for ln in la.lines
