@@ -299,7 +299,7 @@ MARKER = Generator(
     GeneratorSpec(
         id="marker",
         name="Aplats",
-        description="GEN-25 : la zone du calque remplie d'une couleur unie au feutre ou au "
+        description="La zone du calque remplie d'une couleur unie au feutre ou au "
         "surligneur, en allers-retours de la largeur de la pointe, avec très peu de levers. "
         "Avec la séparation des couleurs, chaque couleur a son aplat.",
         params=[
