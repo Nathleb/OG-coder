@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import io
 import re
 import uuid
@@ -538,16 +539,18 @@ def create_app(
     async def set_sketch_image(doc_id: str, file: UploadFile) -> SketchInfo:
         """GNR-4: the image the sketch reads with sheet.gray."""
         doc = sketch_doc(doc_id)
+        data = await file.read()
         try:
-            doc.image = load_image(await file.read())
+            image = load_image(data)
         except Exception as exc:
             raise HTTPException(422, f"Image illisible : {exc}") from exc
+        doc.set_image(image, (file.filename or "image.png", data))
         return sketch_info(doc)
 
     @app.delete("/api/sketch/{doc_id}/image")
     def drop_sketch_image(doc_id: str) -> SketchInfo:
         doc = sketch_doc(doc_id)
-        doc.image = None
+        doc.set_image(None, None)
         return sketch_info(doc)
 
     @app.get("/api/projects")
@@ -565,10 +568,15 @@ def create_app(
         if doc.kind == "sketch" and doc.path is not None and in_folder:
             followed = doc.path.name
         thumbnail = _png(req.thumbnail)
+        attached = doc.image_file if doc.kind == "sketch" else None
         try:
             if req.slug:
-                return projects.update(req.slug, doc.name, data, req.settings, thumbnail, followed)
-            return projects.create(req.name, doc.name, data, req.settings, thumbnail, followed)
+                return projects.update(
+                    req.slug, doc.name, data, req.settings, thumbnail, followed, attached
+                )
+            return projects.create(
+                req.name, doc.name, data, req.settings, thumbnail, followed, attached
+            )
         except (KeyError, OSError, ValueError) as exc:
             raise HTTPException(404, f"Enregistrement impossible : {exc}") from exc
 
@@ -621,6 +629,10 @@ def create_app(
                     doc.data = doc.path.read_bytes()
                 except (KeyError, OSError):
                     pass
+            attached = projects.attached_image(slug)
+            if attached is not None:  # GNR-4: the image the sketch was given comes back
+                with contextlib.suppress(Exception):  # a damaged copy: the sketch opens without
+                    doc.set_image(load_image(attached[1]), attached)
         return OpenedProject(document=register(doc), settings=project.settings, name=project.name)
 
     @app.get("/api/presets")

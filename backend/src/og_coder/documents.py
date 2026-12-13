@@ -160,6 +160,8 @@ class Document:
     drawing: Drawing | None = None  # vector documents
     image: Image.Image | None = None  # image documents, RGB; the image given to a sketch
     path: Path | None = None  # sketch documents: the file read at each computation (GNR-2)
+    # a sketch's attached image as given, (file name, bytes): its project keeps a copy
+    image_file: tuple[str, bytes] | None = None
     _gray: _Lru = field(default_factory=_Lru)
     _png: _Lru = field(default_factory=_Lru)
     _params: _Lru = field(default_factory=_Lru)  # image settings by key, for the original view
@@ -167,6 +169,13 @@ class Document:
     _lab: _Lru = field(default_factory=_Lru)  # framed colour image and colour labels
     # loaded sketches and their drawings, and the drawing of each couche (CMP-1)
     _sketch: _Lru = field(default_factory=lambda: _Lru(64))
+
+    def set_image(self, image: Image.Image | None, file: tuple[str, bytes] | None) -> None:
+        """Attach another image to a sketch (GNR-4); what was computed from the old one goes."""
+        self.image, self.image_file = image, file
+        for name in ("_gray", "_png", "_params", "_lines", "_lab"):
+            setattr(self, name, _Lru())
+        self._sketch = _Lru(64)
 
     def gray(self, params: ImageParams) -> tuple[str, np.ndarray]:
         assert self.image is not None
