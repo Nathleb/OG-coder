@@ -101,7 +101,7 @@ interface Scene {
   bitmap: HTMLImageElement | null
   shift: { dx: number; dy: number } | null
   px: number // one screen pixel in mm
-  sim: { timeline: Timeline; t: number; feed: number } | null
+  sim: { timeline: Timeline; t: number } | null
 }
 
 function layerColor(result: ProcessResult, i: number): string {
@@ -136,7 +136,7 @@ function drawScene(ctx: CanvasRenderingContext2D, scene: Scene) {
     ctx.lineWidth = options.penWidth
     ctx.strokeStyle = 'rgba(0, 0, 0, 0.12)'
     for (const layer of result.layers) ctx.stroke(paths.layers.get(layer.id)!)
-    drawAt(ctx, sim.timeline, sim.t, sim.feed, (i) => layerColor(result, i), px)
+    drawAt(ctx, sim.timeline, sim.t, (i) => layerColor(result, i), px)
     if (shift) ctx.translate(-shift.dx, -shift.dy)
     return
   }
@@ -284,14 +284,14 @@ export function Preview({
     ctx.fillStyle = '#ffffff'
     ctx.fillRect(0, 0, sheetW, sheetH)
     ctx.restore()
-    const simScene = timeline && sim && timing ? { timeline, t: sim.t, feed: timing.feed } : null
+    const simScene = timeline && sim ? { timeline, t: sim.t } : null
     drawScene(ctx, { result, paths, options, bitmap, shift, px, sim: simScene })
     // machine origin, bottom-left corner
     ctx.fillStyle = '#e63946'
     ctx.beginPath()
     ctx.arc(0, sheetH, 3 * px, 0, Math.PI * 2)
     ctx.fill()
-  }, [current, size, paths, options, result, sheetW, sheetH, shift, bitmap, timeline, sim, timing])
+  }, [current, size, paths, options, result, sheetW, sheetH, shift, bitmap, timeline, sim])
 
   // PRJ-5: the thumbnail of a saved project is the whole sheet, whatever the zoom
   useEffect(() => {

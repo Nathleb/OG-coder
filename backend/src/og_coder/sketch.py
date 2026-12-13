@@ -36,7 +36,7 @@ from pydantic import BaseModel
 
 from .folders import projects_dir, slugify
 from .generators import ParamSpec, ParamValue, clamp_values
-from .model import Drawing, Layer, Line
+from .model import Drawing, Layer, LayerPen, Line
 from .techniques import GENERATORS
 
 SKETCH_DIR = "Sketches"
@@ -275,6 +275,8 @@ class Sheet:
     _image_rect: tuple[float, float, float, float] | None = None  # where it lies, mm
     _layers: dict[int, list[Line]] = field(default_factory=dict)
     _current: int = 1
+    _names: dict[int, str] = field(default_factory=dict)  # set by layer(name=...)
+    _pens: dict[int, LayerPen] = field(default_factory=dict)  # set by layer(servo=, feed=)
     region: Callable[[np.ndarray], np.ndarray] | None = None  # see set_region
     solid: bool = True  # closed lines cover their inside in a mask; False for text
 
@@ -282,9 +284,31 @@ class Sheet:
     def has_image(self) -> bool:
         return self._gray is not None
 
-    def layer(self, index: int) -> None:
-        """Lines drawn from now on go to this layer (1, 2, ...)."""
-        self._current = int(index)
+    def layer(
+        self,
+        index: int,
+        *,
+        name: str | None = None,
+        servo: int | None = None,
+        feed: float | None = None,
+    ) -> None:
+        """Lines drawn from now on go to this layer (1, 2, ...). `name` names it; `servo` is
+        the S of the M3 that lowers the pen for it (the pen pressure on a servo machine) and
+        `feed` its drawing speed in mm/min; without them, the machine profile's apply. A
+        later call without them keeps what an earlier call set."""
+        self._current = index = int(index)
+        if name is not None:
+            self._names[index] = str(name)
+        if servo is not None and (servo < 0 or servo != int(servo)):
+            raise ValueError(f"servo : un entier positif ou nul, pas {servo!r}")
+        if feed is not None and not feed > 0:
+            raise ValueError(f"feed : une vitesse positive en mm/min, pas {feed!r}")
+        if servo is not None or feed is not None:
+            pen = self._pens.get(index, LayerPen())
+            self._pens[index] = LayerPen(
+                pen.servo if servo is None else int(servo),
+                pen.feed if feed is None else float(feed),
+            )
 
     def line(self, points: Any) -> None:
         """A polyline: complex array, (N, 2) array or list of (x, y), in mm."""
@@ -423,9 +447,13 @@ class Sheet:
         return out
 
     def drawing(self) -> Drawing:
-        return Drawing(
-            [Layer(i, f"Calque {i}", lines) for i, lines in sorted(self._layers.items()) if lines]
-        )
+        out = []
+        for i, lines in sorted(self._layers.items()):
+            if lines:
+                pen = self._pens.get(i, LayerPen())
+                name = self._names.get(i, f"Calque {i}")
+                out.append(Layer(i, name, lines, servo=pen.servo, feed=pen.feed))
+        return Drawing(out)
 
 
 # --- loading and running ---------------------------------------------------------------------

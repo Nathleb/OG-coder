@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from .calibration import PressureTest, pressure_test_gcode
 from .cleanup import CleanupResult, Step, place, run_cleanup, simplify
 from .compose import EXAMPLES, SKETCH_PREFIX, Example
 from .documents import Document, Source, load_with_limit
@@ -72,6 +73,8 @@ class LayerGeometry(BaseModel):
     id: int
     name: str
     color: str | None = None  # GEN-12
+    servo: int | None = None  # S of the pen down; None: the profile's
+    feed: float | None = None  # drawing speed, mm/min; None: the profile's
     lines: list[list[float]]  # flat [x0, y0, x1, y1, ...] in mm, page space
 
 
@@ -187,6 +190,8 @@ def _geometry(layers: list[Layer]) -> list[LayerGeometry]:
             id=la.id,
             name=la.name,
             color=la.color,
+            servo=la.servo,
+            feed=la.feed,
             lines=[
                 np.round(np.column_stack([ln.real, ln.imag]).ravel(), 3).tolist()
                 for ln in la.lines
@@ -680,6 +685,26 @@ def create_app(
             buf.getvalue(),
             media_type="application/zip",
             headers={"Content-Disposition": f'attachment; filename="{stem}_calques.zip"'},
+        )
+
+    @app.post("/api/calibration/pressure", responses={422: {"model": ExportRefused}})
+    def pressure_test(req: PressureTest) -> Response:
+        """A test file for the machine: can the pressure change within a stroke? It goes
+        through the validator like every export (EXP-5) and is not recorded."""
+        profile = profiles.get(req.profile_id)
+        text = pressure_test_gcode(req, profile)
+        issues = validate_gcode(text, profile)
+        if issues:
+            refused = ExportRefused(
+                message="Export refusé : le G-code ne passe pas le validateur.",
+                issues=issues[:MAX_ISSUES],
+                total=len(issues),
+            )
+            return Response(refused.model_dump_json(), 422, media_type="application/json")
+        return Response(
+            text,
+            media_type="text/plain",
+            headers={"Content-Disposition": 'attachment; filename="essai_pression.gcode"'},
         )
 
     @app.post("/api/export/svg")

@@ -7,9 +7,27 @@ function mm(v: number): string {
   return v >= 1000 ? `${(v / 1000).toFixed(2)} m` : `${v.toFixed(0)} mm`
 }
 
-export function StatsTable({ before, after, alert, feed }: { before: Stats; after: Stats; alert: number; feed: number }) {
+export function StatsTable({
+  before,
+  after,
+  alert,
+  feed,
+  pens = {},
+}: {
+  before: Stats
+  after: Stats
+  alert: number
+  feed: number
+  pens?: Record<number, { servo?: number | null; feed?: number | null }> // a layer's own S and speed
+}) {
   // G1 moves the controller must take in per second while drawing: high values strain the link
-  const rate = (s: Stats['total']) => (s.draw_length > 0 ? s.segments / (s.draw_length / (feed / 60)) : 0)
+  const rate = (s: Stats['total']) =>
+    s.draw_length > 0 ? s.segments / (s.draw_length / ((pens[s.id]?.feed ?? feed) / 60)) : 0
+  const pen = (id: number) => {
+    const p = pens[id]
+    const parts = [p?.servo != null && `S${p.servo}`, p?.feed != null && `F${p.feed}`].filter(Boolean)
+    return parts.length ? `Stylo baissé et vitesse propres au calque : ${parts.join(' · ')}` : undefined
+  }
   const rows: [string, (s: Stats['total']) => string, boolean?][] = [
     ['Tracés et levées', (s) => s.lifts.toString()],
     [`Tracés < ${SMALL_LINE_MM} mm`, (s) => s.small.toString(), true],
@@ -28,7 +46,12 @@ export function StatsTable({ before, after, alert, feed }: { before: Stats; afte
           <th />
           <th>Avant</th>
           <th>Après</th>
-          {multi && after.layers.map((l) => <th key={l.id}>{l.name}</th>)}
+          {multi &&
+            after.layers.map((l) => (
+              <th key={l.id} title={pen(l.id)}>
+                {l.name}
+              </th>
+            ))}
         </tr>
       </thead>
       <tbody>

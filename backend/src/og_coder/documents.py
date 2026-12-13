@@ -305,7 +305,9 @@ class Document:
             raise
         except Exception as exc:
             raise sketch_error(exc, name) from exc
-        return Drawn(dict(sheet._layers), {}, sheet.region, sheet.solid)
+        return Drawn(
+            dict(sheet._layers), dict(sheet._names), sheet.region, sheet.solid, dict(sheet._pens)
+        )
 
     @staticmethod
     def _draw_effect(
@@ -315,7 +317,9 @@ class Document:
             effect.draw(sheet, values, rng)
         except Exception as exc:
             raise SketchError(f"{effect.name} : {type(exc).__name__}: {exc}") from exc
-        return Drawn(dict(sheet._layers), {}, sheet.region, sheet.solid)
+        return Drawn(
+            dict(sheet._layers), dict(sheet._names), sheet.region, sheet.solid, dict(sheet._pens)
+        )
 
     def lab(self, params: ImageParams) -> np.ndarray:
         """The framed image in CIELAB, at the working resolution (GEN-12)."""

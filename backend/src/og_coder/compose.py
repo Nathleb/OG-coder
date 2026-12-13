@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import zlib
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 import numpy as np
@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 
 from .generators import ParamValue, clamp_values
 from .lineops import clip, region_raster, silhouette
-from .model import Drawing, Layer, Line
+from .model import Drawing, Layer, LayerPen, Line
 from .modifiers import MODIFIERS, ModContext, region_kept
 from .progress import Tick
 
@@ -58,6 +58,7 @@ class Drawn:
     names: dict[int, str]
     region: Callable[[np.ndarray], np.ndarray] | None
     solid: bool = True  # closed lines cover their inside; text covers only its strokes
+    pens: dict[int, LayerPen] = field(default_factory=dict)  # servo and feed of its layers
 
 
 def couche_rng(seed: int, couche: Couche) -> np.random.Generator:
@@ -74,6 +75,7 @@ def compose(
     width, height = sheet
     below: dict[int, list[Line]] = {}
     names: dict[int, str] = {}
+    pens: dict[int, LayerPen] = {}
     shown = [(i, c) for i, c in enumerate(couches) if c.visible]
     for done, (index, couche) in enumerate(reversed(shown)):
         tick(f"Couche {index + 1}", done / max(len(shown), 1))
@@ -93,8 +95,12 @@ def compose(
             layers = {couche.pen: merged}
             names.setdefault(couche.pen, f"Calque {couche.pen}")
         else:
+            # the effect's layers keep their names and pen settings; a forced pen drops them
             for k in layers:
-                names.setdefault(k, drawn.names.get(k, f"Calque {k}"))
+                if k not in names:
+                    names[k] = drawn.names.get(k, f"Calque {k}")
+                    if k in drawn.pens:
+                        pens[k] = drawn.pens[k]
         if couche.mode != "draw" and below:
             mine = [ln for lines in layers.values() for ln in lines]
             if drawn.region is not None and region_kept(mods):
@@ -107,9 +113,13 @@ def compose(
         if couche.mode in ("draw", "cover"):
             for k, v in layers.items():
                 below.setdefault(k, []).extend(v)
-    return Drawing(
-        [Layer(k, names.get(k, f"Calque {k}"), below[k]) for k in sorted(below) if below[k]]
-    )
+    out = []
+    for k in sorted(below):
+        if below[k]:
+            pen = pens.get(k, LayerPen())
+            name = names.get(k, f"Calque {k}")
+            out.append(Layer(k, name, below[k], servo=pen.servo, feed=pen.feed))
+    return Drawing(out)
 
 
 class Example(BaseModel):
