@@ -384,7 +384,7 @@ class Document:
         h, w = gray.shape
         mm_per_px = min(sheet[0] / w, sheet[1] / h)
         image_frame = (0.0, 0.0, w * mm_per_px, h * mm_per_px)
-        on_paper = mm_per_px * (placement(image_frame, cleanup, sheet).k if cleanup else 1.0)
+        on_paper = mm_per_px * (placement(image_frame, cleanup, sheet).scale if cleanup else 1.0)
         colors = list(dict.fromkeys(la.color.lower() for la in layers if la.color))
         out = []
         for index, layer in enumerate(layers, start=1):

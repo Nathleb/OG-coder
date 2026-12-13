@@ -37,3 +37,17 @@ def test_output_properties():
     assert validate_gcode(text, PROFILE) == []  # inside the sheet, profile respected
     assert all(line_length(ln) >= PRESET.min_length for ln in lines)
     assert produce()[0] == text  # same input, same output
+
+
+def test_rotated_fit_stays_inside_the_sheet_and_validates():
+    """PLA-1: a turned drawing, fitted at a corner, still fits the margins and passes."""
+    drawing = import_svg((DATA / "reference.svg").read_text())
+    margin = 15
+    for rotation, align in ((30, "tl"), (-90, "br"), (137.5, "c")):
+        params = PRESET.model_copy(update={"rotation": rotation, "align": align})
+        result = run_cleanup(drawing, params, (PROFILE.width, PROFILE.height))
+        x0, y0, x1, y1 = result.drawing.bounds() or (0, 0, 0, 0)
+        tol = 1e-6
+        assert x0 >= margin - tol and y0 >= margin - tol
+        assert x1 <= PROFILE.width - margin + tol and y1 <= PROFILE.height - margin + tol
+        assert validate_gcode(write_gcode(result.drawing.layers, PROFILE), PROFILE) == []

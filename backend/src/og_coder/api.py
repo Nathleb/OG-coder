@@ -20,13 +20,13 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .calibration import PressureTest, pressure_test_gcode
-from .cleanup import CleanupResult, Step, place, run_cleanup, simplify
+from .cleanup import CleanupResult, Step, place, placement_info, run_cleanup, simplify
 from .compose import EXAMPLES, SKETCH_PREFIX, Example
 from .documents import Document, Source, load_with_limit
 from .effects import EffectSpec, effect_specs
 from .gcode import GcodeIssue, validate_gcode, write_gcode
 from .generators import GeneratorSpec, ParamSpec
-from .image import IMAGE_SUFFIXES, ImageParams, load_image
+from .image import IMAGE_SUFFIXES, ImageParams, frame, load_image, to_jpeg
 from .importers import import_gcode, import_svg
 from .lift_target import LiftTargetResult, suggest
 from .model import Drawing, Layer, Line, line_length
@@ -68,6 +68,9 @@ class ImportResult(BaseModel):
 class ProcessRequest(Settings):
     doc_id: str
     step: str | None = None  # APE-7: show this step instead of the result
+    # a second computation of the same document at once (the snapshot of APE-5) runs as its
+    # own job, so the two do not cancel each other
+    job: str = ""
 
 
 class LayerGeometry(BaseModel):
@@ -82,7 +85,8 @@ class LayerGeometry(BaseModel):
 class ImageView(BaseModel):
     url: str  # preprocessed grey image, PNG
     original_url: str  # the imported image with the same framing, JPEG (PRE-6)
-    rect: tuple[float, float, float, float]  # x0, y0, x1, y1 on the page, mm
+    rect: tuple[float, float, float, float]  # x0, y0, x1, y1 on the page, mm, before turning
+    angle: float = 0.0  # PLA-1: the image turns by this about the rect centre, radians, page
 
 
 class StepSummary(BaseModel):
@@ -95,8 +99,19 @@ class StepSummary(BaseModel):
     joined: int  # output lines this step made by joining others
 
 
+class Placement(BaseModel):
+    """PLA-1: the placement as the free size would give it, and the frame size on paper."""
+
+    scale: float  # %
+    offset_x: float  # mm
+    offset_y: float  # mm, upwards
+    width: float  # mm, the drawing frame turned and scaled
+    height: float
+
+
 class ProcessResult(BaseModel):
     sheet: tuple[float, float]
+    placement: Placement | None
     image: ImageView | None
     bounds: tuple[float, float, float, float] | None  # x min, y min, x max, y max, machine mm
     before: Stats
@@ -186,6 +201,13 @@ class OpenedProject(BaseModel):
 
 class ExportRefused(BaseModel):
     message: str
+    issues: list[GcodeIssue]
+    total: int
+
+
+class ExportCheck(BaseModel):
+    """What the validator would say of the G-code export, without writing it (EXP-5)."""
+
     issues: list[GcodeIssue]
     total: int
 
@@ -392,6 +414,18 @@ def create_app(
         jpeg = session(doc_id).original(key)
         if jpeg is None:
             raise HTTPException(404, "Image expirée : relancez le calcul.")
+        return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "max-age=3600"})
+
+    @app.get("/api/source/{doc_id}.jpg", include_in_schema=False)
+    def source_image(
+        doc_id: str, rotate: int = 0, mirror_x: bool = False, mirror_y: bool = False
+    ) -> Response:
+        """ENT-5: the imported image turned and mirrored but not cropped, to crop it on."""
+        img = session(doc_id).image
+        if img is None:
+            raise HTTPException(404, "Pas d'image.")
+        params = ImageParams(rotate=rotate, mirror_x=mirror_x, mirror_y=mirror_y, resolution=1600)
+        jpeg = to_jpeg(frame(img, params))
         return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "max-age=3600"})
 
     @app.get("/api/image/{doc_id}/{key}.png", include_in_schema=False)
@@ -653,13 +687,14 @@ def create_app(
     @app.post("/api/process")
     def process(req: ProcessRequest) -> ProcessResult:
         session(req.doc_id)
-        job = jobs.start(req.doc_id)  # cancels the previous computation of this document
+        key = f"{req.job}:{req.doc_id}" if req.job else req.doc_id
+        job = jobs.start(key)  # cancels the previous computation of this document
         try:
             return _process(req, job.tick)
         except STOPPED as exc:
             raise HTTPException(409, "Calcul annulé.") from exc
         finally:
-            jobs.finish(req.doc_id, job)
+            jobs.finish(key, job)
 
     def _process(req: ProcessRequest, tick: Tick) -> ProcessResult:
         profile = profiles.get(req.profile_id)
@@ -676,7 +711,10 @@ def create_app(
                 url=f"/api/image/{req.doc_id}/{src.image_key}.png",
                 original_url=f"/api/original/{req.doc_id}/{src.image_key}.jpg",
                 rect=result.transform.frame(image_rect),
+                angle=result.transform.angle,
             )
+        frame_used = src.frame or src.drawing.bounds()
+        info = placement_info(frame_used, result.transform) if frame_used else None
         shown = next((st for st in result.steps if st.id == req.step), result.steps[-1])
         out_layers = result.drawing.layers
         if shown.id == "result":
@@ -687,6 +725,7 @@ def create_app(
             joined = _step_layers(out_layers, shown.joined)
         return ProcessResult(
             sheet=sheet,
+            placement=None if info is None else Placement(**vars(info)),
             image=view,
             bounds=None if bounds is None else _machine_bounds(bounds, profile.height),
             before=compute_stats(placed, profile),
@@ -730,14 +769,28 @@ def create_app(
             src.drawing, req.cleanup, (profile.width, profile.height), req.target, src.frame
         )
 
-    @app.post("/api/export/gcode", responses={422: {"model": ExportRefused}})
-    def export_gcode(req: ExportRequest) -> Response:
-        s = session(req.doc_id)
-        profile = profiles.get(req.profile_id)
+    def gcode_files(
+        req: ExportRequest, profile: MachineProfile
+    ) -> tuple[Drawing, list[str], list[GcodeIssue]]:
         drawing = clean(req, profile)[1].drawing
         groups = [[la] for la in drawing.layers] if req.split_layers else [drawing.layers]
         files = [write_gcode(group, profile) for group in groups]
         issues = [issue for text in files for issue in validate_gcode(text, profile)]
+        return drawing, files, issues
+
+    @app.post("/api/export/check")
+    def export_check(req: ExportRequest) -> ExportCheck:
+        """The export checklist asks the validator before the user exports; the export
+        itself validates again and stays the gate (EXP-5)."""
+        session(req.doc_id)
+        issues = gcode_files(req, profiles.get(req.profile_id))[2]
+        return ExportCheck(issues=issues[:MAX_ISSUES], total=len(issues))
+
+    @app.post("/api/export/gcode", responses={422: {"model": ExportRefused}})
+    def export_gcode(req: ExportRequest) -> Response:
+        s = session(req.doc_id)
+        profile = profiles.get(req.profile_id)
+        drawing, files, issues = gcode_files(req, profile)
         if issues:  # EXP-5: nothing is written when the validator refuses
             refused = ExportRefused(
                 message="Export refusé : le G-code ne passe pas le validateur.",
