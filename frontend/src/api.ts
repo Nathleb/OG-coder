@@ -1,8 +1,13 @@
 // Types and calls of the backend API (ARC-1). Lengths are in mm, page space (Y down).
 
+/** PLA-1: where the fit puts the drawing inside the margins. */
+export type Align = 'tl' | 't' | 'tr' | 'l' | 'c' | 'r' | 'bl' | 'b' | 'br'
+
 export interface CleanupParams {
   fit: boolean
   margin: number
+  align: Align
+  rotation: number // degrees, anticlockwise on the sheet
   scale: number
   offset_x: number
   offset_y: number
@@ -19,6 +24,8 @@ export interface CleanupParams {
 export const DEFAULT_CLEANUP: CleanupParams = {
   fit: false,
   margin: 10,
+  align: 'c',
+  rotation: 0,
   scale: 100,
   offset_x: 0,
   offset_y: 0,
@@ -205,10 +212,21 @@ export interface LayerGeometry {
   lines: number[][] // flat [x0, y0, x1, y1, ...]
 }
 
+/** PLA-1: the placement as the free size gives it, and the drawing frame's size on paper. */
+export interface Placement {
+  scale: number // %
+  offset_x: number // mm
+  offset_y: number // mm, upwards
+  width: number // mm
+  height: number
+}
+
 export interface ProcessResult {
   sheet: [number, number]
-  // processed grey image, the imported one with the same framing, and its rect in mm, page space
-  image: { url: string; original_url: string; rect: [number, number, number, number] } | null
+  placement: Placement | null
+  // processed grey image, the imported one with the same framing, and its rect in mm, page
+  // space, before it turns by `angle` (radians, page space) about the rect centre
+  image: { url: string; original_url: string; rect: [number, number, number, number]; angle: number } | null
   bounds: [number, number, number, number] | null // x min, y min, x max, y max, machine mm
   before: Stats
   after: Stats
@@ -291,6 +309,12 @@ export interface ExportRefused {
   total: number
 }
 
+/** What the validator would say of the G-code export (EXP-5), asked before exporting. */
+export interface ExportCheck {
+  issues: GcodeIssue[]
+  total: number
+}
+
 async function errorMessage(res: Response): Promise<string> {
   try {
     const body = await res.json()
@@ -361,8 +385,14 @@ export const api = {
       body: form,
     })
   },
-  process: (docId: string, settings: Settings, step: string | null, signal?: AbortSignal) =>
-    post<ProcessResult>('/api/process', { doc_id: docId, ...settings, step }, signal),
+  /** `job`: a second computation of the document at once (the snapshot), not cancelling the first. */
+  process: (docId: string, settings: Settings, step: string | null, signal?: AbortSignal, job = '') =>
+    post<ProcessResult>('/api/process', { doc_id: docId, ...settings, step, job }, signal),
+  exportCheck: (docId: string, settings: Settings, split: boolean, signal?: AbortSignal) =>
+    post<ExportCheck>('/api/export/check', { doc_id: docId, ...settings, split_layers: split }, signal),
+  /** ENT-5: the imported image turned and mirrored, not cropped, to crop it on. */
+  sourceUrl: (docId: string, image: ImageParams) =>
+    `/api/source/${docId}.jpg?rotate=${image.rotate}&mirror_x=${image.mirror_x}&mirror_y=${image.mirror_y}`,
   palette: (docId: string, image: ImageParams, count: number) =>
     post<string[]>('/api/palette', { doc_id: docId, image, count }),
   variant: (docId: string, settings: Settings, signal?: AbortSignal) =>
@@ -449,7 +479,7 @@ export const notebook = {
     `/api/notebook/${encodeURIComponent(e.id)}/${kind}?v=${encodeURIComponent(e.photo ?? e.date)}`,
 }
 
-export type ExportOutcome = { ok: true } | { ok: false; refused?: ExportRefused; error?: string }
+export type ExportOutcome = { ok: true; name: string } | { ok: false; refused?: ExportRefused; error?: string }
 
 /** Downloads the export, or returns why the validator refused it (EXP-5). */
 export function exportFile(kind: 'gcode' | 'svg', body: Record<string, unknown>): Promise<ExportOutcome> {
@@ -486,5 +516,5 @@ async function download(path: string, body: unknown, fallback: string): Promise<
   a.download = name
   a.click()
   URL.revokeObjectURL(url)
-  return { ok: true }
+  return { ok: true, name }
 }

@@ -7,6 +7,7 @@ import {
   exportFile,
   notebook,
   sketches,
+  type Align,
   type CleanupParams,
   type CompositionExample,
   type Couche,
@@ -23,6 +24,7 @@ import {
   type ProjectInfo,
   type Progress,
   type Settings,
+  type ExportCheck,
   type ExportRefused,
   type ImportResult,
   type LiftTargetResult,
@@ -35,15 +37,21 @@ import { LayersEditor } from './layers'
 import { NotebookPanel } from './notebook'
 import { SketchPanel } from './sketches'
 import { sketchTitle } from './text'
-import { duration, LAYER_COLORS, SHORT_OVERLAY } from './geometry'
-import { Preview, type PreviewHandle, type PreviewOptions } from './Preview'
-import { CleanupSettings, ExportSettings, ImageSettings, LiftTarget, MachineSettings, PlacementSettings } from './panels'
+import { LAYER_COLORS, SHORT_OVERLAY } from './geometry'
+import { Preview, type PreviewHandle, type PreviewOptions, type View } from './Preview'
+import { CleanupSettings, ImageSettings, LiftTarget, MachineSettings } from './panels'
+import { CompareHeader } from './compare'
+import { CropEditor } from './crop'
+import { ExportPanel } from './exportPanel'
+import { LayoutSettings } from './layout'
+import { Toast, type ToastAction, type ToastMessage } from './toast'
 import { TracesHead } from './projects'
 import { CALIBRATION_SKETCH, Home } from './home'
 import { DetailsDrawer, StatusBar } from './statusBar'
 import { firstStep, stepsFor, viewFor, viewLabel, type StepId } from './steps'
 import { TopBar, type SaveState } from './topbar'
-import { VariantsGrid, VariantsPanel, type Variant } from './variants'
+import { presetVariant, type Look, type Variant } from './looks'
+import { VariantsGrid, VariantsPanel } from './variants'
 import { captureThumbnail } from './thumbnail'
 import { useHistory } from './useHistory'
 import { Shortcuts } from './shortcuts'
@@ -97,6 +105,7 @@ export default function App() {
   const [entries, setEntries] = useState<NotebookEntry[]>([])
   const [sketchFiles, setSketchFiles] = useState<SketchFile[]>([])
   const [sketchInfo, setSketchInfo] = useState<SketchInfo | null>(null)
+  const [imageRev, setImageRev] = useState(0) // changes when a sketch gets another image
   // the title of a sketch file: its TITLE, with accents, else made from the file name
   const titles = useRef(new Map<string, string>())
   useEffect(() => {
@@ -120,21 +129,22 @@ export default function App() {
   const [selectedCouche, setSelectedCouche] = useState<string | null>(null)
   const [chosenPreset, setChosenPreset] = useState('')
   const [catalogue, setCatalogue] = useState<EffectCatalogue | null>(null) // CMP-2, CMP-3
-  // APE-5: settings and result kept to compare with the current ones
+  // APE-5: settings kept to compare with the current ones, and their results by view
   const [instant, setInstant] = useState<{
     docId: string
-    cleanup: CleanupParams
-    image: ImageParams
-    layers: LayerSettings[]
-    result: ProcessResult
+    at: number // when it was taken
+    look: Look
+    results: Record<string, ProcessResult> // by profile and view
   } | null>(null)
   const [compare, setCompare] = useState(true)
+  const [compareView, setCompareView] = useState<View | null>(null) // zoom and pan of both sides
+  const [cropping, setCropping] = useState(false) // ENT-5: the crop editor in the preview area
   const [step, setStep] = useState<StepId>('cleanup')
   const [machineOpen, setMachineOpen] = useState(false)
   const [variants, setVariants] = useState<Variant[] | null>(null) // APE-8
   // help under every setting, or folded behind its info button; kept between sessions
   const [showHelp, setShowHelp] = useState(() => localStorage.getItem('og-help') === '1')
-  const [toast, setToast] = useState<{ id: number; text: string } | null>(null)
+  const [toast, setToast] = useState<ToastMessage | null>(null)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [fullscreen, setFullscreen] = useFullscreen()
   const { choice: themeChoice, theme, choose: chooseTheme } = useTheme()
@@ -182,24 +192,40 @@ export default function App() {
   const [liftBusy, setLiftBusy] = useState(false)
   const [split, setSplit] = useState(false)
   const [refused, setRefused] = useState<ExportRefused | null>(null)
-  const [exportMsg, setExportMsg] = useState<string | null>(null)
+  const [exporting, setExporting] = useState(false)
+  const [check, setCheck] = useState<{ key: string; value: ExportCheck } | null>(null)
+  const carnetRef = useRef<HTMLElement>(null)
   const abort = useRef<AbortController | null>(null)
   const fileInput = useRef<HTMLInputElement>(null)
 
   useEffect(() => localStorage.setItem('og-help', showHelp ? '1' : '0'), [showHelp])
-  const notify = useCallback((text: string) => setToast({ id: Date.now(), text }), [])
-  useEffect(() => {
-    if (!toast) return
-    const timer = setTimeout(() => setToast(null), 3300)
-    return () => clearTimeout(timer)
-  }, [toast])
+  const notify = useCallback(
+    (text: string, actions?: ToastAction[]) => setToast({ id: Date.now(), text, actions }),
+    [],
+  )
+  const closeToast = useCallback(() => setToast(null), [])
+  const closeCrop = useCallback(() => setCropping(false), [])
 
+  // PLA-1: leaving the fit mode keeps the drawing where it is, as a free size and offsets
+  const placementNow = useRef<ProcessResult['placement']>(null)
+  useEffect(() => {
+    placementNow.current = result?.placement ?? null
+  }, [result])
+  const round2 = (v: number) => Math.round(v * 100) / 100 || 0 // never -0
+  const freeOf = (c: CleanupParams): CleanupParams => {
+    const p = placementNow.current
+    if (!c.fit || !p) return c
+    return { ...c, fit: false, scale: round2(p.scale), offset_x: round2(p.offset_x), offset_y: round2(p.offset_y) }
+  }
+  /** Size or offsets typed: the free mode, from where the drawing is. */
+  const setFree = (patch: Partial<CleanupParams>) => setCleanup((c) => ({ ...freeOf(c), ...patch }))
+  const setFit = (fit: boolean) =>
+    setCleanup((c) => (fit ? { ...c, fit: true, scale: 100, offset_x: 0, offset_y: 0 } : freeOf(c)))
   const shiftBy = (dx: number, dy: number) =>
-    setCleanup((c) => ({
-      ...c,
-      offset_x: Math.round((c.offset_x + dx) * 100) / 100,
-      offset_y: Math.round((c.offset_y + dy) * 100) / 100,
-    }))
+    setCleanup((c) => {
+      const f = freeOf(c)
+      return { ...f, offset_x: round2(f.offset_x + dx), offset_y: round2(f.offset_y + dy) }
+    })
 
   const set = <K extends keyof CleanupParams>(key: K) => (v: CleanupParams[K]) =>
     setCleanup((c) => ({ ...c, [key]: v }))
@@ -244,6 +270,11 @@ export default function App() {
     [profile],
   )
   const shot = instant && instant.docId === doc?.doc_id ? instant : null
+  // APE-5: both sides show the same view, the snapshot computed again for it when needed
+  const stepParam = viewStep === 'image' ? null : viewStep
+  const shotKey = `${profileId}|${stepParam ?? 'result'}`
+  const shotResult = shot?.results[shotKey] ?? null
+  const comparing = Boolean(shot && compare)
   const settings: Settings = useMemo(
     () => ({ profile_id: profileId, cleanup, image, layers, sketch, composition }),
     [profileId, cleanup, image, layers, sketch, composition],
@@ -328,7 +359,8 @@ export default function App() {
   }
 
   // --- automatic saving: every open document is a project ----------------------------------
-  const settingsKey = `${JSON.stringify(settings)}|${sketchVersion ?? ''}`
+  // imageRev: a sketch's attached image is saved with its project, so a new one saves too
+  const settingsKey = `${JSON.stringify(settings)}|${sketchVersion ?? ''}|${imageRev}`
   const hasResult = result !== null
   const latest = useRef({ doc, project, settings, key: settingsKey, hasResult })
   useEffect(() => {
@@ -386,7 +418,7 @@ export default function App() {
       await persist()
       setError(null)
       setLift(null)
-      setExportMsg(null)
+      setCropping(false)
       try {
         const res = await load()
         const sheet = profile ?? { width: 300, height: 210 }
@@ -424,7 +456,7 @@ export default function App() {
       await persist()
       setError(null)
       setLift(null)
-      setExportMsg(null)
+      setCropping(false)
       try {
         const opened = await api.openProject(slug)
         const st = opened.settings
@@ -527,6 +559,7 @@ export default function App() {
     try {
       setSketchInfo(file ? await sketches.setImage(doc.doc_id, file) : await sketches.dropImage(doc.doc_id))
       setSketch((v) => ({ ...v })) // recompute with or without the image
+      setImageRev((r) => r + 1)
     } catch (e) {
       setError((e as Error).message)
     }
@@ -538,20 +571,32 @@ export default function App() {
     setLayers(s.layers)
   }
 
+  /** Puts a whole look in place, with a toast that can put the previous one back. */
+  const takeLook = (look: Look, text: string, preset?: string) => {
+    const before = snapshot
+    const presetBefore = chosenPreset
+    restore({ ...look, composition: look.composition ?? null })
+    if (preset !== undefined) setChosenPreset(preset)
+    notify(text, [
+      {
+        label: 'Annuler',
+        run: () => {
+          restore(before)
+          setChosenPreset(presetBefore)
+        },
+      },
+    ])
+  }
+
   const adoptVariant = (v: Variant) => {
-    setCleanup(v.look.cleanup)
-    setImage(v.look.image)
-    setLayers(v.look.layers)
-    setSketch(v.look.sketch)
-    setComposition(v.look.composition ?? null)
+    takeLook(v.look, `Variante adoptée : ${v.label}${v.note ? ` · ${v.note}` : ''}`, v.preset)
     setVariants(null)
   }
 
+  // APE-8, PRJ-2: a preset keeps the placement, and a tuned cleanup (see presetVariant)
   const applyPreset = (preset: Preset) => {
-    setChosenPreset(preset.name)
-    setCleanup(preset.cleanup)
-    setImage(preset.image)
-    setLayers(preset.layers)
+    const v = presetVariant(snapshot, preset)
+    takeLook(v.look, `Préréglage appliqué : ${preset.name} · ${v.note}`, preset.name)
   }
 
   const savePreset = async (name: string) => {
@@ -626,25 +671,35 @@ export default function App() {
     }
   }
 
+  const openCarnet = () => {
+    goTo('export')
+    // the carnet is under the export settings: show it once the step is on screen
+    setTimeout(() => carnetRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60)
+  }
+
   const doExport = async (kind: 'gcode' | 'svg') => {
     if (!doc) return
     setRefused(null)
-    setExportMsg(null)
-    const out = await exportFile(kind, {
-      doc_id: doc.doc_id,
-      ...settings,
-      split_layers: split,
-      thumbnail: captureThumbnail(),
-    })
-    if (out.ok) {
-      setExportMsg(
-        `${kind === 'gcode' ? 'G-code validé et téléchargé' : 'SVG téléchargé'}, inscrit au carnet.`,
-      )
-      notify(kind === 'gcode' ? 'G-code validé et téléchargé' : 'SVG téléchargé')
-      notebook.list().then(setEntries).catch(() => undefined)
-    } else if (out.refused) setRefused(out.refused)
-    else setError(out.error ?? 'Export impossible')
+    setExporting(true)
+    try {
+      const out = await exportFile(kind, {
+        doc_id: doc.doc_id,
+        ...settings,
+        split_layers: split,
+        thumbnail: captureThumbnail(),
+      })
+      if (out.ok) {
+        notify(`${kind === 'gcode' ? 'G-code enregistré' : 'SVG enregistré'} : ${out.name} · Ajouté au carnet`, [
+          { label: 'Ouvrir le carnet', run: openCarnet },
+        ])
+        notebook.list().then(setEntries).catch(() => undefined)
+      } else if (out.refused) setRefused(out.refused)
+      else setError(out.error ?? 'Export impossible')
+    } finally {
+      setExporting(false)
+    }
   }
+
 
   const saveProfile = async () => {
     if (!editProfile) return
@@ -669,6 +724,39 @@ export default function App() {
   const current = steps.find((s) => s.id === step) ? step : (steps[0]?.id ?? null)
   const isSketch = doc?.kind === 'sketch'
   const showsPreview = result !== null && !variants
+
+  // EXP-5: the export step asks the validator first, so the button can say why it waits
+  const checkKey = doc && current === 'export' && result ? `${doc.doc_id}|${settingsKey}|${split}` : null
+  useEffect(() => {
+    if (!checkKey || !doc || busy) return
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => {
+      api
+        .exportCheck(doc.doc_id, settings, split, ctrl.signal)
+        .then((value) => setCheck({ key: checkKey, value }))
+        .catch(() => undefined)
+    }, 150)
+    return () => {
+      clearTimeout(timer)
+      ctrl.abort()
+    }
+  }, [checkKey, doc, busy, settings, split])
+  const exportCheck = check && check.key === checkKey ? check.value : null
+
+  const shotAt = shot?.at
+  const shotLook = shot?.look
+  const shotReady = Boolean(shotResult)
+  useEffect(() => {
+    if (!comparing || !doc || !shotLook || shotReady || !profileId) return
+    const ctrl = new AbortController()
+    api
+      .process(doc.doc_id, { ...shotLook, profile_id: profileId }, stepParam, ctrl.signal, 'snapshot')
+      .then((r) =>
+        setInstant((i) => (i && i.at === shotAt ? { ...i, results: { ...i.results, [shotKey]: r } } : i)),
+      )
+      .catch(() => undefined)
+    return () => ctrl.abort()
+  }, [comparing, doc, shotLook, shotAt, shotReady, shotKey, stepParam, profileId])
   useShortcuts({
     step: (n) => {
       const target = steps[n]
@@ -723,7 +811,17 @@ export default function App() {
       simulate={simulate}
       onSimulateEnd={() => setSimulate(false)}
       theme={theme}
-      title={shot && compare ? `En cours · ${result.after.total.lifts} levées · ${duration(result.after.total.duration)}` : undefined}
+      view={comparing ? compareView : undefined}
+      onView={comparing ? setCompareView : undefined}
+      header={
+        comparing ? (
+          <CompareHeader label="Maintenant" result={result} other={shotResult}>
+            <button onClick={() => setCompare(false)} title="Revenir à l'aperçu seul ; l'instantané reste gardé">
+              <Icon name="close" size={12} /> Fermer
+            </button>
+          </CompareHeader>
+        ) : undefined
+      }
     />
   )
 
@@ -871,8 +969,9 @@ export default function App() {
           disabled={!doc || busy}
           onClick={() => {
             if (!doc || !result) return
-            setInstant({ docId: doc.doc_id, cleanup, image, layers, result })
+            setInstant({ docId: doc.doc_id, at: Date.now(), look: snapshot, results: { [shotKey]: result } })
             setCompare(true)
+            setCompareView(null)
             notify('Instantané gardé : il s’affiche à gauche du réglage en cours')
           }}
           title="Instantané : garde ce réglage et son résultat pour les comparer côte à côte aux suivants"
@@ -881,28 +980,15 @@ export default function App() {
           <Icon name="camera" />
         </button>
         {shot && (
-          <>
-            <button
-              className={`icon${compare ? ' on' : ''}`}
-              onClick={() => setCompare((c) => !c)}
-              aria-pressed={compare}
-              title="Comparer : l'instantané à gauche, le réglage en cours à droite"
-              aria-label="Comparer"
-            >
-              <Icon name="compare" />
-            </button>
-            <button
-              className="icon"
-              onClick={() => applySettings(shot)}
-              title="Reprendre les réglages de l'instantané (Ctrl+Z pour annuler)"
-              aria-label="Reprendre les réglages de l'instantané"
-            >
-              <Icon name="restore" />
-            </button>
-            <button className="icon" onClick={() => setInstant(null)} title="Oublier l'instantané" aria-label="Oublier l'instantané">
-              <Icon name="close" size={13} />
-            </button>
-          </>
+          <button
+            className={`icon${compare ? ' on' : ''}`}
+            onClick={() => setCompare((c) => !c)}
+            aria-pressed={compare}
+            title="Comparer : l'instantané à gauche, le réglage en cours à droite"
+            aria-label="Comparer"
+          >
+            <Icon name="compare" />
+          </button>
         )}
         <Popover
           button={<Icon name="grid" />}
@@ -914,7 +1000,7 @@ export default function App() {
           {(close) => (
             <VariantsPanel
               key={doc!.doc_id}
-              look={{ cleanup, image, layers, sketch, composition }}
+              look={snapshot}
               presets={presets}
               generators={generators}
               sketchParams={isSketch ? (sketchInfo?.params ?? []) : null}
@@ -962,15 +1048,48 @@ export default function App() {
         shot && compare ? (
           <Group orientation="horizontal" className="compare" id="og-compare" {...compareLayout}>
             <Panel id="snapshot" minSize="15%">
-              <Preview
-                result={shot.result}
-                options={preview}
-                timing={timing}
-                title={`Instantané · ${shot.result.after.total.lifts} levées · ${duration(shot.result.after.total.duration)}`}
-                role="snapshot"
-                fileName={`${fileStem}_instantane`}
-                theme={theme}
-              />
+              {shotResult ? (
+                <Preview
+                  result={shotResult}
+                  options={{ ...preview, imageOnly: viewStep === 'image' }}
+                  timing={timing}
+                  view={compareView}
+                  onView={setCompareView}
+                  header={
+                    <CompareHeader
+                      label={`Instantané · ${new Date(shot.at).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`}
+                      result={shotResult}
+                    >
+                      <button
+                        onClick={() => takeLook(shot.look, 'Réglages de l’instantané repris')}
+                        title="Remettre les réglages de l'instantané"
+                      >
+                        <Icon name="restore" size={13} /> Reprendre
+                      </button>
+                      <button
+                        className="icon"
+                        onClick={() => setInstant(null)}
+                        title="Oublier l'instantané"
+                        aria-label="Oublier l'instantané"
+                      >
+                        <Icon name="trash" size={13} />
+                      </button>
+                    </CompareHeader>
+                  }
+                  role="snapshot"
+                  fileName={`${fileStem}_instantane`}
+                  theme={theme}
+                />
+              ) : (
+                <div className="preview compare-wait">
+                  <div className="preview-toolbar preview-title">
+                    <CompareHeader label="Instantané" result={null} />
+                  </div>
+                  <div className="preview-empty">
+                    <span className="spinner" /> <span className="muted">Instantané dans cette vue…</span>
+                  </div>
+                </div>
+              )}
             </Panel>
             <Separator className="resize-handle vertical" />
             <Panel id="current" minSize="15%">
@@ -1073,11 +1192,7 @@ export default function App() {
           onClose={() => setShortcutsOpen(false)}
         />
       )}
-      {toast && (
-        <div className="toast" key={toast.id} role="status">
-          {toast.text}
-        </div>
-      )}
+      {toast && <Toast key={toast.id} toast={toast} onClose={closeToast} />}
 
       {machineOpen && (
         <div className="modal-backdrop" onClick={() => setMachineOpen(false)}>
@@ -1159,13 +1274,27 @@ export default function App() {
                   selected={selectedCouche}
                   onSelect={setSelectedCouche}
                   imageUrl={result?.image?.original_url ?? null}
-                  imageSettings={<ImageSettings image={image} setImage={setImage} setImg={setImg} />}
+                  imageSettings={
+                    <ImageSettings
+                      image={image}
+                      setImage={setImage}
+                      setImg={setImg}
+                      onCrop={sketchInfo?.has_image ? () => setCropping(!cropping) : undefined}
+                      cropping={cropping}
+                    />
+                  }
                 />
               )}
 
               {current === 'image' && (
                 <section>
-                  <ImageSettings image={image} setImage={setImage} setImg={setImg} />
+                  <ImageSettings
+                    image={image}
+                    setImage={setImage}
+                    setImg={setImg}
+                    onCrop={() => setCropping(!cropping)}
+                    cropping={cropping}
+                  />
                 </section>
               )}
 
@@ -1219,30 +1348,43 @@ export default function App() {
               )}
 
               {current === 'placement' && (
-                <section>
-                  <PlacementSettings
-                    cleanup={cleanup}
-                    set={set}
-                    bounds={result?.bounds ?? null}
-                    profile={profile}
-                    shiftBy={shiftBy}
-                  />
-                </section>
+                <LayoutSettings
+                  cleanup={cleanup}
+                  result={result}
+                  profile={profile}
+                  onFit={setFit}
+                  onMargin={set('margin')}
+                  onAlign={(a: Align) => setCleanup((c) => ({ ...c, align: a }))}
+                  onRotation={set('rotation')}
+                  onFree={setFree}
+                  onShift={shiftBy}
+                />
               )}
 
               {current === 'export' && (
                 <>
-                  <section>
-                    <ExportSettings
-                      split={split}
-                      setSplit={setSplit}
-                      doc={doc}
-                      doExport={doExport}
-                      exportMsg={exportMsg}
-                      refused={refused}
-                    />
-                  </section>
-                  <section>
+                  <ExportPanel
+                    result={result}
+                    busy={busy}
+                    profile={profile}
+                    margin={cleanup.margin}
+                    minLength={cleanup.min_length}
+                    smallAlert={smallAlert}
+                    check={exportCheck}
+                    split={split}
+                    setSplit={setSplit}
+                    onShift={shiftBy}
+                    onFit={() => setFit(true)}
+                    onMinLength={(v) => {
+                      set('min_length')(v)
+                      notify(`Longueur minimale réglée à ${v.toLocaleString('fr-FR')} mm (Nettoyage)`)
+                    }}
+                    onProfile={() => setMachineOpen(true)}
+                    doExport={(kind) => void doExport(kind)}
+                    exporting={exporting}
+                    refused={refused}
+                  />
+                  <section ref={carnetRef}>
                     <h2>Carnet</h2>
                     <NotebookPanel
                       entries={entries}
@@ -1260,10 +1402,18 @@ export default function App() {
             <main className="work">
               {errorBanner}
               <div className="view-area">
-                {variants ? (
+                {cropping && (current === 'image' || current === 'sketch') && (doc.kind === 'image' || sketchInfo?.has_image) ? (
+                  <CropEditor
+                    docId={doc.doc_id}
+                    image={image}
+                    onCrop={(c) => setImage((i) => ({ ...i, ...c }))}
+                    onClose={closeCrop}
+                  />
+                ) : variants ? (
                   <VariantsGrid
                     docId={doc.doc_id}
                     profileId={profileId}
+                    current={snapshot}
                     variants={variants}
                     onAdopt={adoptVariant}
                     onClose={() => setVariants(null)}

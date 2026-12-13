@@ -14,7 +14,7 @@ function PresetSelect(props: { presets: Preset[]; chosen: string; onApply: (pres
         if (chosen) props.onApply(chosen) // applied at once; Ctrl+Z goes back
       }}
       aria-label="Partir d'un préréglage"
-      title="Un préréglage remplace les réglages d'image, de calques, de nettoyage et de placement. Ctrl+Z revient en arrière."
+      title="Un préréglage remplace les réglages d'image et de calques. Le nettoyage déjà réglé et la mise en page restent ; un nettoyage jamais touché prend celui du préréglage. Ctrl+Z revient en arrière."
     >
       <option value="">Partir d'un préréglage…</option>
       {props.presets.map((p) => (

@@ -2,34 +2,12 @@
 // of a chosen parameter; a click adopts the variant, which stays adjustable.
 import { ProgressBar } from './progressBar'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type {
-  CleanupParams,
-  Couche,
-  GeneratorSpec,
-  ImageParams,
-  LayerSettings,
-  ParamValue,
-  Preset,
-  VariantResult,
-} from './api'
+import type { CleanupParams, GeneratorSpec, ImageParams, Preset, VariantResult } from './api'
 import { api } from './api'
 import { NumberField } from './fields'
 import { duration, LAYER_COLORS } from './geometry'
+import { presetVariant, sameLook, type Look, type Variant } from './looks'
 import { fr } from './text'
-
-/** The settings that make a render, the machine aside. */
-export interface Look {
-  cleanup: CleanupParams
-  image: ImageParams
-  layers: LayerSettings[]
-  sketch: Record<string, ParamValue>
-  composition?: Couche[] | null // CMP-1
-}
-
-export interface Variant {
-  label: string
-  look: Look
-}
 
 /** A numeric setting the grid can sweep. */
 interface Target {
@@ -182,18 +160,7 @@ export function VariantsPanel(props: {
 
   const show = () => {
     if (source === 'presets' && canPresets) {
-      props.onShow(
-        props.presets.map((p) => ({
-          label: p.name,
-          look: {
-            cleanup: p.cleanup,
-            image: p.image,
-            layers: p.layers,
-            sketch: look.sketch,
-            composition: look.composition,
-          },
-        })),
-      )
+      props.onShow(props.presets.map((p) => presetVariant(look, p)))
     } else if (target) {
       props.onShow(
         sweep(from, to, count, target).map((v) => ({
@@ -205,12 +172,18 @@ export function VariantsPanel(props: {
   }
 
   const groups = [...new Set(targets.map((t) => t.group))]
+  const active = props.presets.find((p) => sameLook(presetVariant(look, p).look, look))
   return (
     <>
       <p className="help">
         Plusieurs rendus du même document côte à côte. Un clic sur une variante l'adopte ; elle reste ensuite réglable
         champ par champ, et Ctrl+Z revient aux réglages d'avant.
       </p>
+      {canPresets && (
+        <p className="muted small">
+          Préréglage actuel : <strong>{active ? active.name : 'aucun, réglages modifiés'}</strong>
+        </p>
+      )}
       {canPresets && (
         <div className="row">
           <label className="check">
@@ -270,12 +243,12 @@ export function VariantsPanel(props: {
 }
 
 function Thumb({ result }: { result: VariantResult }) {
+  const [w, h] = result.sheet
   const ref = useRef<HTMLCanvasElement>(null)
   useEffect(() => {
     const canvas = ref.current
     const ctx = canvas?.getContext('2d')
     if (!canvas || !ctx) return
-    const [w, h] = result.sheet
     const px = 600
     canvas.width = px
     canvas.height = Math.round((px * h) / w)
@@ -293,8 +266,8 @@ function Thumb({ result }: { result: VariantResult }) {
       }
       ctx.stroke()
     })
-  }, [result])
-  return <canvas ref={ref} />
+  }, [result, w, h])
+  return <canvas ref={ref} style={{ aspectRatio: `${w} / ${h}` }} />
 }
 
 type Cell = { state: 'wait' } | { state: 'ok'; result: VariantResult } | { state: 'error'; message: string }
@@ -303,6 +276,7 @@ type Cell = { state: 'wait' } | { state: 'ok'; result: VariantResult } | { state
 export function VariantsGrid(props: {
   docId: string
   profileId: string
+  current: Look // the settings in use: their cell is marked
   variants: Variant[]
   onAdopt: (v: Variant) => void
   onClose: () => void
@@ -335,12 +309,21 @@ export function VariantsGrid(props: {
   }, [docId, profileId, variants])
 
   const done = cells.filter((c) => c && c.state !== 'wait').length
+  const activeIndex = variants.findIndex((v) => sameLook(v.look, props.current))
   return (
     <div className="variants">
       <div className="row variants-head">
         <strong>Variantes</strong>
-        <span className="muted small">
+        <span className="muted small variants-state">
           {done < variants.length ? `calcul ${done + 1} / ${variants.length}…` : 'cliquez sur une variante pour l\'adopter'}
+          {' · '}
+          {activeIndex >= 0 ? (
+            <>
+              réglage actuel : <strong>{variants[activeIndex].label}</strong>
+            </>
+          ) : (
+            'le réglage actuel n’est pas dans la grille'
+          )}
         </span>
         {done < variants.length && (
           <span className="variants-progress">
@@ -352,22 +335,32 @@ export function VariantsGrid(props: {
       <div className="variants-grid">
         {variants.map((v, i) => {
           const cell = cells[i] ?? { state: 'wait' }
+          const active = i === activeIndex
           return (
             <button
               key={i}
-              className="variant"
+              className={`variant${active ? ' active' : ''}`}
               disabled={cell.state !== 'ok'}
               onClick={() => props.onAdopt(v)}
-              title="Adopter cette variante (Ctrl+Z pour revenir)"
+              aria-current={active || undefined}
+              title={active ? 'Le réglage en cours' : 'Adopter cette variante (Ctrl+Z pour revenir)'}
             >
-              {cell.state === 'ok' ? <Thumb result={cell.result} /> : <div className="variant-wait">{cell.state === 'wait' ? <ProgressBar fraction={null} label="Calcul de la variante" /> : cell.message}</div>}
-              <span className="variant-label">{v.label}</span>
-              {cell.state === 'ok' && (
-                <span className="muted small">
-                  {fr(cell.result.total.lifts, 0)} levées · {duration(cell.result.total.duration)} ·{' '}
-                  {fr(cell.result.total.draw_length / 1000, 1)} m
-                </span>
+              {cell.state === 'ok' ? (
+                <Thumb result={cell.result} />
+              ) : (
+                <div className="variant-wait">
+                  {cell.state === 'wait' ? <ProgressBar fraction={null} label="Calcul de la variante" /> : cell.message}
+                </div>
               )}
+              <span className="variant-label">
+                {v.label}
+                {active && <span className="variant-badge">Actuel</span>}
+              </span>
+              <span className="variant-figures muted small">
+                {cell.state === 'ok'
+                  ? `${fr(cell.result.total.lifts, 0)} levées · ${duration(cell.result.total.duration)} · ${fr(cell.result.total.draw_length / 1000, 1)} m`
+                  : '\u00a0'}
+              </span>
             </button>
           )
         })}
