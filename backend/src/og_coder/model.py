@@ -22,6 +22,16 @@ class Layer:
     name: str
     lines: list[Line] = field(default_factory=list)
     color: str | None = None  # GEN-12: #rrggbb of a colour layer, shown in the preview
+    servo: int | None = None  # S of the M3 that lowers the pen; None: the profile's pen_down
+    feed: float | None = None  # drawing speed, mm/min; None: the profile's feed
+
+
+@dataclass(frozen=True)
+class LayerPen:
+    """What a layer asks of the pen; None keeps the machine profile's value."""
+
+    servo: int | None = None  # S of the pen-down M3
+    feed: float | None = None  # drawing speed, mm/min
 
 
 @dataclass

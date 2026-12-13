@@ -1,0 +1,581 @@
+"""Modifiers of a couche (CMP-3): operations on its lines, applied in the order of its list.
+They deform (noise, swirl, waves, lens, polar wrap), repeat (copies, kaleidoscope,
+mirror), restyle (hand-drawn, dashes, bold) or fill the closed shapes of the couche."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+
+from .effects import EffectSpec
+from .generators import ParamSpec
+from .lineops import (
+    STROKE_MM,
+    Raster,
+    clip,
+    contours,
+    flatten,
+    hatch,
+    map_points,
+    offset,
+    shapes,
+    silhouette,
+    solid_fill,
+    unflatten,
+)
+from .model import Line
+from .sketch import fbm, noise, param
+
+P = dict[str, Any]
+STEP = 0.5  # mm between points of a resampled line, before a deformation
+
+
+@dataclass
+class ModContext:
+    width: float
+    height: float
+    rng: np.random.Generator
+
+    @property
+    def centre(self) -> complex:
+        return complex(self.width / 2, self.height / 2)
+
+    def at(self, p: P) -> complex:
+        return complex(self.width * float(p["cx"]) / 100, self.height * float(p["cy"]) / 100)
+
+    def seed(self) -> int:
+        return int(self.rng.integers(1 << 30))
+
+
+Apply = Callable[[list[Line], P, ModContext], list[Line]]
+
+
+@dataclass(frozen=True)
+class Modifier:
+    id: str
+    name: str
+    category: str
+    description: str
+    params: list[ParamSpec]
+    apply: Apply
+    moves: bool = True  # changes where the lines are: the effect's own region no longer holds
+
+    @property
+    def spec(self) -> EffectSpec:
+        return EffectSpec(
+            id=self.id,
+            name=self.name,
+            category=self.category,
+            description=self.description,
+            params=self.params,
+        )
+
+
+def _centre() -> list[ParamSpec]:
+    return [
+        param("cx", "Centre x", 50.0, -50, 150, 1, "%"),
+        param("cy", "Centre y", 50.0, -50, 150, 1, "%"),
+    ]
+
+
+# --- deformations ----------------------------------------------------------------------------
+
+
+def _warp(lines: list[Line], p: P, ctx: ModContext) -> list[Line]:
+    amp, scale, octaves = float(p["amplitude"]), float(p["scale"]), int(p["octaves"])
+    seed = ctx.seed()
+
+    def move(z: np.ndarray) -> np.ndarray:
+        u, v = z.real / scale, z.imag / scale
+        dx = fbm(u, v, octaves, seed)
+        dy = fbm(u + 31.7, v - 12.4, octaves, seed + 7)
+        return np.asarray(z + amp * (dx + 1j * dy))
+
+    return map_points(lines, move, STEP)
+
+
+def _swirl(lines: list[Line], p: P, ctx: ModContext) -> list[Line]:
+    c, radius, turns = ctx.at(p), float(p["radius"]), float(p["turns"])
+
+    def move(z: np.ndarray) -> np.ndarray:
+        d = z - c
+        t = np.clip(1 - np.abs(d) / radius, 0, 1)
+        return np.asarray(c + d * np.exp(1j * 2 * np.pi * turns * t * t))
+
+    return map_points(lines, move, STEP)
+
+
+def _waves(lines: list[Line], p: P, ctx: ModContext) -> list[Line]:
+    amp, period = float(p["amplitude"]), max(float(p["period"]), 0.5)
+    rot = np.exp(1j * np.radians(float(p["angle"])))
+
+    def move(z: np.ndarray) -> np.ndarray:
+        along = (z * np.conj(rot)).real
+        return np.asarray(z + 1j * rot * amp * np.sin(2 * np.pi * along / period))
+
+    return map_points(lines, move, STEP)
+
+
+def _lens(lines: list[Line], p: P, ctx: ModContext) -> list[Line]:
+    c, radius, power = ctx.at(p), float(p["radius"]), float(p["strength"])
+
+    def move(z: np.ndarray) -> np.ndarray:
+        d = z - c
+        r = np.abs(d) / radius
+        k = np.where(r < 1, np.power(np.maximum(r, 1e-9), power) / np.maximum(r, 1e-9), 1.0)
+        return np.asarray(c + d * k)
+
+    return map_points(lines, move, STEP)
+
+
+def _polar(lines: list[Line], p: P, ctx: ModContext) -> list[Line]:
+    """The sheet rolled into a disc: x becomes the angle, y the distance to the centre."""
+    kept = [ln for ln in lines if len(ln)]
+    if not kept:
+        return []
+    every = np.concatenate(kept)
+    x0, y0 = every.real.min(), every.imag.min()
+    w = max(float(every.real.max() - x0), 1e-6)
+    h = max(float(every.imag.max() - y0), 1e-6)
+    c = ctx.centre
+    outer = min(ctx.width, ctx.height) / 2 * float(p["size"]) / 100
+    hole = float(p["hole"]) / 100
+    turns = float(p["turns"])
+
+    def move(z: np.ndarray) -> np.ndarray:
+        # the drawing's own extent, not the sheet's: its margins leave no gap
+        a = 2 * np.pi * turns * (z.real - x0) / w
+        t = (z.imag - y0) / h
+        r = outer * (1 - (1 - hole) * t if p["inside_out"] else hole + (1 - hole) * t)
+        return np.asarray(c + r * np.exp(1j * (a - np.pi / 2)))
+
+    return map_points(lines, move, STEP)
+
+
+# --- repetitions -----------------------------------------------------------------------------
+
+
+def _transform(lines: list[Line], p: P, ctx: ModContext) -> list[Line]:
+    c = ctx.centre
+    k = float(p["scale"]) / 100 * np.exp(1j * np.radians(float(p["angle"])))
+    shift = complex(float(p["dx"]), float(p["dy"]))
+    return [c + (ln - c) * k + shift for ln in lines]
+
+
+def _repeat(lines: list[Line], p: P, ctx: ModContext) -> list[Line]:
+    c = ctx.at(p)
+    out: list[Line] = []
+    scale, angle = float(p["scale"]) / 100, np.radians(float(p["angle"]))
+    shift = complex(float(p["dx"]), float(p["dy"]))
+    for i in range(int(p["copies"])):
+        k = scale**i * np.exp(1j * angle * i)
+        out += [c + (ln - c) * k + shift * i for ln in lines]
+    return out
+
+
+def _kaleido(lines: list[Line], p: P, ctx: ModContext) -> list[Line]:
+    c = ctx.at(p)
+    n = int(p["segments"])
+    wedge = 2 * np.pi / n
+    start = np.radians(float(p["angle"]))
+
+    def inside(z: np.ndarray) -> np.ndarray:
+        a = np.mod(np.angle(z - c) - start, 2 * np.pi)
+        return np.asarray(a < wedge)
+
+    part = [ln - c for ln in clip(lines, inside)]
+    turn = np.exp(1j * start)
+    out: list[Line] = []
+    for k in range(n):
+        if p["mirror"] and k % 2:
+            # reflected across the wedge's edge, so that neighbours meet
+            out += [
+                c + np.conj(ln * np.conj(turn)) * turn * np.exp(1j * wedge * (k + 1)) for ln in part
+            ]
+        else:
+            out += [c + ln * np.exp(1j * wedge * k) for ln in part]
+    return out
+
+
+MIRRORS = ["Gauche sur droite", "Haut sur bas", "Les quatre quarts"]
+
+
+def _mirror(lines: list[Line], p: P, ctx: ModContext) -> list[Line]:
+    c = ctx.centre
+    kind = int(p["axis"])
+    out = list(lines)
+    if kind in (1, 3):
+        out = clip(out, lambda z: z.real <= c.real)
+        out += [2 * c.real - np.conj(ln) for ln in out]
+    if kind in (2, 3):
+        out = clip(out, lambda z: z.imag <= c.imag)
+        out += [np.conj(ln) + 2j * c.imag for ln in out]
+    return out
+
+
+# --- strokes ---------------------------------------------------------------------------------
+
+
+def _hand(lines: list[Line], p: P, ctx: ModContext) -> list[Line]:
+    """Each line wobbles on its own, as drawn by hand; its ends overshoot a little."""
+    pts = flatten(lines, STEP)
+    if pts is None:
+        return []
+    amp, scale = float(p["amplitude"]), max(float(p["scale"]), 0.5)
+    seed = ctx.seed()
+    seg = np.abs(np.diff(pts.z, prepend=pts.z[:1]))
+    seg[np.r_[True, pts.line[1:] != pts.line[:-1]]] = 0
+    s = np.cumsum(seg)
+    s -= np.repeat(s[np.r_[True, pts.line[1:] != pts.line[:-1]]], np.bincount(pts.line))
+    lid = pts.line * 7.31
+    pts.z = pts.z + amp * (noise(s / scale, lid, seed) + 1j * noise(s / scale, lid + 3.3, seed + 1))
+    return unflatten(pts)
+
+
+def _dash(lines: list[Line], p: P, ctx: ModContext) -> list[Line]:
+    pts = flatten(lines, 0.2)
+    if pts is None:
+        return []
+    seg = np.abs(np.diff(pts.z, prepend=pts.z[:1]))
+    new = np.r_[True, pts.line[1:] != pts.line[:-1]]
+    seg[new] = 0
+    s = np.cumsum(seg)
+    s -= np.repeat(s[new], np.bincount(pts.line))
+    period = float(p["dash"]) + float(p["gap"])
+    keep = np.mod(s, period) < float(p["dash"])
+    return unflatten(pts, keep, thin=True)
+
+
+def _bold(lines: list[Line], p: P, ctx: ModContext) -> list[Line]:
+    out = list(lines)
+    s = float(p["spacing"])
+    for k in range(1, int(p["passes"])):
+        d = s * ((k + 1) // 2) * (1 if k % 2 else -1)
+        out += [offset(ln, d) for ln in lines]
+    return out
+
+
+# --- fill and frame --------------------------------------------------------------------------
+
+FILL_STYLES = [
+    "Hachures",
+    "Hachures croisées",
+    "Contours concentriques",
+    "Points",
+    "Aplat (feutre)",
+]
+MARKER = 5  # the solid fill of a wide pen
+
+
+def _fill(lines: list[Line], p: P, ctx: ModContext) -> list[Line]:
+    """The closed shapes of the couche (and its strokes, widened) filled."""
+    if int(p["style"]) == MARKER:
+        widen = float(p["widen"])
+        region = shapes(lines, widen + STROKE_MM / 2 if widen > 0 else 0.0)
+        solid = solid_fill(
+            region,
+            float(p["pen"]),
+            float(p["overlap"]) / 100,
+            float(p["angle"]),
+            outline=bool(p["outline"]),
+        )
+        return (list(lines) if p["keep"] else []) + solid
+    res = 0.25
+    sil = silhouette(lines, ctx.width, ctx.height, res, strokes=float(p["widen"]) > 0)
+    sil = sil.grown(float(p["widen"]))
+    s, angle, style = float(p["spacing"]), float(p["angle"]), int(p["style"])
+    fill: list[Line] = []
+    if style in (1, 2):
+        fill += clip(hatch(ctx.width, ctx.height, s, angle), sil)
+        if style == 2:
+            fill += clip(hatch(ctx.width, ctx.height, s, angle + 90), sil)
+    elif style == 3:
+        from scipy import ndimage
+
+        depth = ndimage.distance_transform_edt(np.pad(sil.mask, 1)) * res
+        for level in np.arange(s, float(depth.max()), s):
+            fill += [ln - complex(res, res) for ln in contours(depth[1:-1, 1:-1] >= level, res)]
+    else:
+        g = np.arange(s / 2, ctx.width, s)
+        h = np.arange(s / 2, ctx.height, s)
+        xs, ys = np.meshgrid(g, h)
+        z = (xs + 1j * ys).ravel()
+        z = z[sil(z)]
+        fill += [np.array([c, c + 0.2]) for c in z]
+    return (list(lines) if p["keep"] else []) + fill
+
+
+FRAMES = ["Rectangle", "Cercle", "Losange"]
+
+
+def _frame(lines: list[Line], p: P, ctx: ModContext) -> list[Line]:
+    m = float(p["margin"])
+    c = ctx.centre
+    kind = int(p["shape"])
+    hw, hh = ctx.width / 2 - m, ctx.height / 2 - m
+    if kind == 1:
+
+        def inside(z: np.ndarray) -> np.ndarray:
+            return np.asarray((np.abs(z.real - c.real) <= hw) & (np.abs(z.imag - c.imag) <= hh))
+    elif kind == 2:
+
+        def inside(z: np.ndarray) -> np.ndarray:
+            return np.asarray(np.abs(z - c) <= min(hw, hh))
+    else:
+
+        def inside(z: np.ndarray) -> np.ndarray:
+            return np.asarray(np.abs(z.real - c.real) / hw + np.abs(z.imag - c.imag) / hh <= 1)
+
+    out = clip(lines, inside, keep_inside=not p["outside"])
+    if p["draw"]:
+        if kind == 1:
+            out.append(
+                c
+                + np.array(
+                    [-hw - 1j * hh, hw - 1j * hh, hw + 1j * hh, -hw + 1j * hh, -hw - 1j * hh]
+                )
+            )
+        elif kind == 2:
+            t = np.linspace(0, 2 * np.pi, 721)
+            out.append(c + min(hw, hh) * np.exp(1j * t))
+        else:
+            out.append(c + np.array([-hw, -1j * hh, hw, 1j * hh, -hw]))
+    return out
+
+
+MODIFIERS: dict[str, Modifier] = {
+    m.id: m
+    for m in [
+        Modifier(
+            "warp",
+            "Déformation par bruit",
+            "Déformer",
+            "Chaque point glisse selon un bruit fractal : tout ondule doucement.",
+            [
+                param("amplitude", "Amplitude", 6.0, 0, 100, 0.5, "mm"),
+                param("scale", "Échelle", 60.0, 2, 500, 2, "mm"),
+                param("octaves", "Détail", 3, 1, 8),
+            ],
+            _warp,
+        ),
+        Modifier(
+            "swirl",
+            "Tourbillon",
+            "Déformer",
+            "Tout tourne autour d'un centre, plus fort près du centre.",
+            [
+                *_centre(),
+                param("radius", "Rayon", 100.0, 5, 600, 1, "mm"),
+                param("turns", "Tours", 0.5, -4, 4, 0.05),
+            ],
+            _swirl,
+        ),
+        Modifier(
+            "waves",
+            "Ondulation",
+            "Déformer",
+            "Une vague régulière déplace les traits.",
+            [
+                param("amplitude", "Amplitude", 3.0, 0, 50, 0.1, "mm"),
+                param("period", "Période", 30.0, 0.5, 300, 0.5, "mm"),
+                param("angle", "Angle", 0.0, -180, 180, 1, "°"),
+            ],
+            _waves,
+        ),
+        Modifier(
+            "lens",
+            "Loupe",
+            "Déformer",
+            "Grossit (force < 1) ou resserre (force > 1) dans un disque.",
+            [
+                *_centre(),
+                param("radius", "Rayon", 70.0, 5, 600, 1, "mm"),
+                param("strength", "Force", 0.5, 0.1, 4, 0.05),
+            ],
+            _lens,
+        ),
+        Modifier(
+            "polar",
+            "Enroulement polaire",
+            "Déformer",
+            "La feuille roulée en disque : la largeur devient le tour, la hauteur le rayon. "
+            "Une grille "
+            "devient une cible, des lignes des rayons.",
+            [
+                param("size", "Taille", 95.0, 10, 200, 1, "%"),
+                param("hole", "Trou central", 10.0, 0, 90, 1, "%"),
+                param("turns", "Tours", 1.0, 0.1, 6, 0.05),
+                param("inside_out", "Haut au centre", False),
+            ],
+            _polar,
+        ),
+        Modifier(
+            "transform",
+            "Transformation",
+            "Répéter",
+            "Agrandir, tourner, déplacer, autour du centre de la feuille.",
+            [
+                param("scale", "Échelle", 100.0, 1, 500, 1, "%"),
+                param("angle", "Rotation", 0.0, -180, 180, 1, "°"),
+                param("dx", "Décalage x", 0.0, -500, 500, 0.5, "mm"),
+                param("dy", "Décalage y", 0.0, -500, 500, 0.5, "mm"),
+            ],
+            _transform,
+            moves=True,
+        ),
+        Modifier(
+            "repeat",
+            "Répétition",
+            "Répéter",
+            "Des copies, chacune un peu plus petite, tournée ou décalée : échos, spirales, "
+            "tunnels.",
+            [
+                param("copies", "Copies", 8, 1, 200),
+                param("scale", "Échelle par copie", 90.0, 10, 150, 0.5, "%"),
+                param("angle", "Rotation par copie", 5.0, -180, 180, 0.5, "°"),
+                param("dx", "Décalage x par copie", 0.0, -100, 100, 0.1, "mm"),
+                param("dy", "Décalage y par copie", 0.0, -100, 100, 0.1, "mm"),
+                *_centre(),
+            ],
+            _repeat,
+        ),
+        Modifier(
+            "kaleido",
+            "Kaléidoscope",
+            "Répéter",
+            "Une part du dessin tournée autour du centre, en miroir ou non : une rosace.",
+            [
+                param("segments", "Parts", 8, 2, 48),
+                param("mirror", "En miroir", True),
+                param("angle", "Angle de départ", 0.0, -180, 180, 1, "°"),
+                *_centre(),
+            ],
+            _kaleido,
+        ),
+        Modifier(
+            "mirror",
+            "Symétrie",
+            "Répéter",
+            "Une moitié du dessin reflétée sur l'autre.",
+            [param("axis", "Axe", 1, choices=MIRRORS)],
+            _mirror,
+        ),
+        Modifier(
+            "hand",
+            "Main levée",
+            "Trait",
+            "Chaque trait tremble un peu, comme tracé à la main.",
+            [
+                param("amplitude", "Tremblement", 0.6, 0, 10, 0.05, "mm"),
+                param("scale", "Longueur d'onde", 12.0, 0.5, 200, 0.5, "mm"),
+            ],
+            _hand,
+        ),
+        Modifier(
+            "dash",
+            "Pointillés",
+            "Trait",
+            "Les traits coupés en tirets.",
+            [
+                param("dash", "Tiret", 2.0, 0.2, 50, 0.1, "mm"),
+                param("gap", "Espace", 1.5, 0.2, 50, 0.1, "mm"),
+            ],
+            _dash,
+            moves=False,
+        ),
+        Modifier(
+            "bold",
+            "Gras",
+            "Trait",
+            "Chaque trait doublé à côté de lui-même : un trait plus épais.",
+            [
+                param("passes", "Passages", 3, 1, 12),
+                param("spacing", "Écart", 0.3, 0.05, 3, 0.05, "mm"),
+            ],
+            _bold,
+            moves=False,
+        ),
+        Modifier(
+            "fill",
+            "Remplissage",
+            "Remplir",
+            "Remplit les formes fermées de la couche (et ses traits élargis) de hachures, "
+            "de contours concentriques, de points, ou d'un aplat au feutre : des "
+            "allers-retours de la largeur de la pointe, avec très peu de levers.",
+            [
+                param("style", "Style", 1, choices=FILL_STYLES),
+                param("spacing", "Pas", 1.2, 0.2, 30, 0.1, "mm", "Sauf pour l'aplat au feutre."),
+                param("angle", "Angle", 45.0, -180, 180, 1, "°"),
+                param(
+                    "pen",
+                    "Largeur de la pointe",
+                    4.0,
+                    0.5,
+                    15,
+                    0.1,
+                    "mm",
+                    "Aplat au feutre : largeur du trait du feutre ou du surligneur. L'encre "
+                    "reste dans la forme ; les parties plus fines que la pointe restent vides.",
+                ),
+                param(
+                    "overlap",
+                    "Chevauchement",
+                    15.0,
+                    0,
+                    60,
+                    1,
+                    "%",
+                    "Aplat au feutre : part de la largeur que deux passages voisins partagent. "
+                    "Plus il est grand, moins il reste de blanc entre eux.",
+                ),
+                param(
+                    "outline",
+                    "Contour",
+                    True,
+                    help="Aplat au feutre : trace d'abord le bord de la forme, pour un bord net ; "
+                    "sans lui, les allers-retours laissent des festons au bord.",
+                ),
+                param(
+                    "widen",
+                    "Élargir les traits",
+                    0.0,
+                    0,
+                    30,
+                    0.25,
+                    "mm",
+                    "Pour remplir un texte : ses lettres épaissies.",
+                ),
+                param("keep", "Garder les contours", True),
+            ],
+            _fill,
+            moves=False,
+        ),
+        Modifier(
+            "frame",
+            "Cadre",
+            "Remplir",
+            "Garde ce qui est dans un cadre (ou en dehors), et peut le tracer.",
+            [
+                param("shape", "Forme", 1, choices=FRAMES),
+                param("margin", "Marge", 15.0, -100, 200, 1, "mm"),
+                param("outside", "Garder le dehors", False),
+                param("draw", "Tracer le cadre", False),
+            ],
+            _frame,
+        ),
+    ]
+}
+
+
+def modifier_specs() -> list[EffectSpec]:
+    return [m.spec for m in MODIFIERS.values()]
+
+
+def region_kept(modifiers: list[Modifier]) -> bool:
+    return not any(m.moves for m in modifiers)
+
+
+__all__ = ["MODIFIERS", "ModContext", "Modifier", "Raster", "modifier_specs", "region_kept"]

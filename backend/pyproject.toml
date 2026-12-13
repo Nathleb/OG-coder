@@ -8,6 +8,7 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.167.0",
+    "numba>=0.68.1",
     "numpy>=2.5.5",
     "pillow>=13.0.0",
     "python-multipart>=0.0.34",
@@ -15,6 +16,7 @@ dependencies = [
     "scipy>=1.18.1",
     "shapely>=2.2.0",
     "skan>=0.13.1",
+    "svgelements>=1.9.6",
     "uvicorn[standard]>=0.56.0",
     "vpype>=1.15.0",
 ]
@@ -47,7 +49,7 @@ plugins = ["pydantic.mypy"]
 untyped_calls_exclude = ["skimage", "skan"]
 
 [[tool.mypy.overrides]]
-module = ["vpype", "vpype.*", "scipy", "scipy.*", "shapely", "shapely.*", "skimage", "skimage.*", "skan", "skan.*"]
+module = ["vpype", "vpype.*", "scipy", "scipy.*", "shapely", "shapely.*", "skimage", "skimage.*", "skan", "skan.*", "svgelements", "svgelements.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

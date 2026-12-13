@@ -76,7 +76,7 @@ export function NotebookPanel(props: {
   const shown = all ? entries : entries.slice(0, SHOWN)
   return (
     <>
-      {!entries.length && <p className="help">Chaque export G-code ou SVG s'inscrit ici avec ses réglages.</p>}
+      {!entries.length && <p className="muted small">Chaque export G-code ou SVG s'inscrit ici avec ses réglages.</p>}
       {shown.map((entry) => (
         <Entry
           key={entry.id}
@@ -97,8 +97,8 @@ export function NotebookPanel(props: {
         <button onClick={() => setAll((v) => !v)}>{all ? 'Réduire' : `Tout afficher (${entries.length})`}</button>
       )}
       <p className="help">
-        PRJ-4 : le carnet est dans Documents\OG-coder\Carnet, une entrée par dossier. Les stylos et le papier s'y
-        ajouteront quand ils existeront.
+        Chaque export y est inscrit avec ses réglages et un aperçu ; ajoutez une note et une photo du tracé.
+        « Reprendre les réglages » les applique au document ouvert.
       </p>
     </>
   )

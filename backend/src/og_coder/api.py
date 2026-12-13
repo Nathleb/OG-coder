@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import io
 import re
 import uuid
@@ -18,22 +19,35 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .cleanup import CleanupResult, Step, place, run_cleanup, simplify
-from .documents import Document, Source
+from .calibration import PressureTest, pressure_test_gcode
+from .cleanup import CleanupResult, Step, place, placement_info, run_cleanup, simplify
+from .compose import EXAMPLES, SKETCH_PREFIX, Example
+from .documents import Document, Source, load_with_limit
+from .effects import EffectSpec, effect_specs
 from .gcode import GcodeIssue, validate_gcode, write_gcode
 from .generators import GeneratorSpec, ParamSpec
-from .image import IMAGE_SUFFIXES, ImageParams, load_image
+from .image import IMAGE_SUFFIXES, ImageParams, frame, load_image, to_jpeg
 from .importers import import_gcode, import_svg
 from .lift_target import LiftTargetResult, suggest
 from .model import Drawing, Layer, Line, line_length
+from .modifiers import modifier_specs
 from .notebook import Notebook, NotebookEntry
 from .profiles import MachineProfile, ProfileStore
-from .progress import Cancelled, Jobs, Progress, Tick, no_tick
+from .progress import STOPPED, Jobs, Progress, Tick, no_tick
 from .projects import Preset, PresetStore, ProjectInfo, ProjectStore, Settings
-from .sketch import SketchError, SketchFile, SketchStore, code_version
+from .sketch import (
+    COMPOSITION_TEMPLATE,
+    SHADER_TEMPLATE,
+    TEMPLATE,
+    SketchError,
+    SketchFile,
+    SketchStore,
+    code_version,
+)
 from .stats import SMALL_LINE_MM, LayerStats, Stats, compute_stats
 from .svg_export import write_svg
 from .techniques import GENERATORS
+from .thumbs import SketchThumbs
 
 FRONTEND_DIST = Path(__file__).resolve().parents[3] / "frontend" / "dist"
 MAX_ISSUES = 50
@@ -54,19 +68,25 @@ class ImportResult(BaseModel):
 class ProcessRequest(Settings):
     doc_id: str
     step: str | None = None  # APE-7: show this step instead of the result
+    # a second computation of the same document at once (the snapshot of APE-5) runs as its
+    # own job, so the two do not cancel each other
+    job: str = ""
 
 
 class LayerGeometry(BaseModel):
     id: int
     name: str
     color: str | None = None  # GEN-12
+    servo: int | None = None  # S of the pen down; None: the profile's
+    feed: float | None = None  # drawing speed, mm/min; None: the profile's
     lines: list[list[float]]  # flat [x0, y0, x1, y1, ...] in mm, page space
 
 
 class ImageView(BaseModel):
     url: str  # preprocessed grey image, PNG
     original_url: str  # the imported image with the same framing, JPEG (PRE-6)
-    rect: tuple[float, float, float, float]  # x0, y0, x1, y1 on the page, mm
+    rect: tuple[float, float, float, float]  # x0, y0, x1, y1 on the page, mm, before turning
+    angle: float = 0.0  # PLA-1: the image turns by this about the rect centre, radians, page
 
 
 class StepSummary(BaseModel):
@@ -79,8 +99,19 @@ class StepSummary(BaseModel):
     joined: int  # output lines this step made by joining others
 
 
+class Placement(BaseModel):
+    """PLA-1: the placement as the free size would give it, and the frame size on paper."""
+
+    scale: float  # %
+    offset_x: float  # mm
+    offset_y: float  # mm, upwards
+    width: float  # mm, the drawing frame turned and scaled
+    height: float
+
+
 class ProcessResult(BaseModel):
     sheet: tuple[float, float]
+    placement: Placement | None
     image: ImageView | None
     bounds: tuple[float, float, float, float] | None  # x min, y min, x max, y max, machine mm
     before: Stats
@@ -122,6 +153,21 @@ class NoteRequest(BaseModel):
 class NewSketchRequest(BaseModel):
     name: str = Field(min_length=1)
     profile_id: str | None = None
+    shader: bool = False  # start from the shader template rather than a blank sheet
+    composition: bool = False  # CMP-1: a sketch that draws nothing, for couches only
+
+
+class EffectCatalogue(BaseModel):
+    effects: list[EffectSpec]
+    modifiers: list[EffectSpec]
+    examples: list[Example]
+
+
+class SketchCode(BaseModel):
+    """The code of an open sketch, read and written by the editor of the workshop."""
+
+    code: str
+    version: str = ""
 
 
 class SketchInfo(BaseModel):
@@ -137,9 +183,14 @@ class SketchInfo(BaseModel):
 
 class SaveProjectRequest(BaseModel):
     doc_id: str
-    name: str = Field(min_length=1)
+    name: str = ""  # a new project's name; it gets a number when already used
+    slug: str | None = None  # the project to update; None creates one
     settings: Settings
     thumbnail: str | None = None  # data URL of the preview, PNG
+
+
+class RenameProjectRequest(BaseModel):
+    name: str = Field(min_length=1)
 
 
 class OpenedProject(BaseModel):
@@ -154,12 +205,21 @@ class ExportRefused(BaseModel):
     total: int
 
 
+class ExportCheck(BaseModel):
+    """What the validator would say of the G-code export, without writing it (EXP-5)."""
+
+    issues: list[GcodeIssue]
+    total: int
+
+
 def _geometry(layers: list[Layer]) -> list[LayerGeometry]:
     return [
         LayerGeometry(
             id=la.id,
             name=la.name,
             color=la.color,
+            servo=la.servo,
+            feed=la.feed,
             lines=[
                 np.round(np.column_stack([ln.real, ln.imag]).ravel(), 3).tolist()
                 for ln in la.lines
@@ -240,6 +300,7 @@ def create_app(
     preset_store: PresetStore | None = None,
     notebook: Notebook | None = None,
     sketch_store: SketchStore | None = None,
+    sketch_thumbs: SketchThumbs | None = None,
 ) -> FastAPI:
     app = FastAPI(title="OG-coder")
     profiles = store or ProfileStore()
@@ -247,6 +308,7 @@ def create_app(
     presets = preset_store or PresetStore()
     carnet = notebook or Notebook()
     sketches = sketch_store or SketchStore()
+    thumbs = sketch_thumbs or SketchThumbs()
     sessions: dict[str, Document] = {}
     jobs = Jobs()
 
@@ -258,7 +320,14 @@ def create_app(
     def source(req: ProcessRequest, profile: MachineProfile, tick: Tick = no_tick) -> Source:
         try:
             return session(req.doc_id).source(
-                req.image, req.layers, (profile.width, profile.height), tick, req.sketch
+                req.image,
+                req.layers,
+                (profile.width, profile.height),
+                tick,
+                req.sketch,
+                req.composition,
+                lambda name: sketches.path(name).read_bytes(),
+                req.cleanup,
             )
         except KeyError as exc:
             raise HTTPException(422, str(exc)) from exc
@@ -347,6 +416,18 @@ def create_app(
             raise HTTPException(404, "Image expirée : relancez le calcul.")
         return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "max-age=3600"})
 
+    @app.get("/api/source/{doc_id}.jpg", include_in_schema=False)
+    def source_image(
+        doc_id: str, rotate: int = 0, mirror_x: bool = False, mirror_y: bool = False
+    ) -> Response:
+        """ENT-5: the imported image turned and mirrored but not cropped, to crop it on."""
+        img = session(doc_id).image
+        if img is None:
+            raise HTTPException(404, "Pas d'image.")
+        params = ImageParams(rotate=rotate, mirror_x=mirror_x, mirror_y=mirror_y, resolution=1600)
+        jpeg = to_jpeg(frame(img, params))
+        return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "max-age=3600"})
+
     @app.get("/api/image/{doc_id}/{key}.png", include_in_schema=False)
     def image(doc_id: str, key: str) -> Response:
         png = session(doc_id).png(key)
@@ -392,10 +473,52 @@ def create_app(
     def list_sketches() -> list[SketchFile]:
         return sketches.all()
 
+    @app.get("/api/sketches/{name}/thumbnail", include_in_schema=False)
+    def sketch_thumbnail(name: str) -> Response:
+        """The sketch drawn at its default settings on the sheet of the machine, for the
+        gallery cards; kept on disk until the file changes."""
+        try:
+            path = sketches.path(name)
+        except KeyError as exc:
+            raise HTTPException(404, "Sketch introuvable.") from exc
+        profile = profiles.get(None)
+        png = thumbs.get(path, (profile.width, profile.height))
+        if png is None:
+            raise HTTPException(404, "Pas d'aperçu : le sketch échoue ou ne trace rien.")
+        return Response(png, media_type="image/png", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/effects")
+    def list_effects() -> EffectCatalogue:
+        """CMP-2, CMP-3: what a couche can draw and how it can be modified; the sketches of
+        the folder are effects too, with the parameters they declare."""
+        own: list[EffectSpec] = []
+        for f in sketches.all():
+            try:
+                loaded = load_with_limit(
+                    sketches.path(f.name).read_text("utf-8", "replace"), f.name
+                )
+            except (SketchError, KeyError, OSError):
+                continue  # a broken sketch is not offered; opening it shows its error
+            own.append(
+                EffectSpec(
+                    id=SKETCH_PREFIX + f.name,
+                    name=f.title,
+                    category="Sketches",
+                    description="Un sketch du dossier des sketches.",
+                    params=loaded.params,
+                )
+            )
+        return EffectCatalogue(
+            effects=effect_specs() + own, modifiers=modifier_specs(), examples=EXAMPLES
+        )
+
     @app.post("/api/sketches")
     def new_sketch(req: NewSketchRequest) -> ImportResult:
         """ENT-4: a new sketch on a blank sheet, opened at once."""
-        path = sketches.create(req.name)
+        template = (
+            COMPOSITION_TEMPLATE if req.composition else SHADER_TEMPLATE if req.shader else TEMPLATE
+        )
+        path = sketches.create(req.name, template)
         return register(Document(path.name, "sketch", path.read_bytes(), path=path))
 
     @app.post("/api/sketches/{name}/open")
@@ -431,20 +554,37 @@ def create_app(
     def get_sketch(doc_id: str) -> SketchInfo:
         return sketch_info(sketch_doc(doc_id))
 
+    @app.get("/api/sketch/{doc_id}/code")
+    def get_sketch_code(doc_id: str) -> SketchCode:
+        code = sketch_doc(doc_id).code()
+        return SketchCode(code=code.decode("utf-8", "replace"), version=code_version(code))
+
+    @app.put("/api/sketch/{doc_id}/code")
+    def put_sketch_code(doc_id: str, req: SketchCode) -> SketchInfo:
+        """The editor saves the sketch to its file, as an outside editor would (GNR-2)."""
+        doc = sketch_doc(doc_id)
+        data = req.code.encode("utf-8")
+        if doc.path is not None:
+            doc.path.write_bytes(data)
+        doc.data = data
+        return sketch_info(doc)
+
     @app.post("/api/sketch/{doc_id}/image")
     async def set_sketch_image(doc_id: str, file: UploadFile) -> SketchInfo:
         """GNR-4: the image the sketch reads with sheet.gray."""
         doc = sketch_doc(doc_id)
+        data = await file.read()
         try:
-            doc.image = load_image(await file.read())
+            image = load_image(data)
         except Exception as exc:
             raise HTTPException(422, f"Image illisible : {exc}") from exc
+        doc.set_image(image, (file.filename or "image.png", data))
         return sketch_info(doc)
 
     @app.delete("/api/sketch/{doc_id}/image")
     def drop_sketch_image(doc_id: str) -> SketchInfo:
         doc = sketch_doc(doc_id)
-        doc.image = None
+        doc.set_image(None, None)
         return sketch_info(doc)
 
     @app.get("/api/projects")
@@ -453,8 +593,48 @@ def create_app(
 
     @app.post("/api/projects")
     def save_project(req: SaveProjectRequest) -> ProjectInfo:
+        """Creates a project (no slug) or saves an existing one; the interface saves the open
+        document this way after each pause in the settings."""
         doc = session(req.doc_id)
-        return projects.save(req.name, doc.name, doc.data, req.settings, _png(req.thumbnail))
+        data = doc.code() if doc.kind == "sketch" else doc.data
+        followed = None  # the sketch of the sketches folder the document follows
+        in_folder = doc.path is not None and doc.path.parent.resolve() == sketches.root.resolve()
+        if doc.kind == "sketch" and doc.path is not None and in_folder:
+            followed = doc.path.name
+        thumbnail = _png(req.thumbnail)
+        attached = doc.image_file if doc.kind == "sketch" else None
+        try:
+            if req.slug:
+                return projects.update(
+                    req.slug, doc.name, data, req.settings, thumbnail, followed, attached
+                )
+            return projects.create(
+                req.name, doc.name, data, req.settings, thumbnail, followed, attached
+            )
+        except (KeyError, OSError, ValueError) as exc:
+            raise HTTPException(404, f"Enregistrement impossible : {exc}") from exc
+
+    @app.post("/api/projects/{slug}/rename")
+    def rename_project(slug: str, req: RenameProjectRequest) -> ProjectInfo:
+        try:
+            _, old = projects.load_file(slug)
+            info = projects.rename(slug, req.name)
+        except (KeyError, OSError, ValueError) as exc:
+            raise HTTPException(404, f"Projet introuvable : {exc}") from exc
+        if info.slug != slug:  # documents reading a file of the moved folder follow it
+            _, new = projects.load_file(info.slug)
+            for doc in sessions.values():
+                if doc.path is not None and doc.path.is_relative_to(old):
+                    doc.path = new / doc.path.relative_to(old)
+        return info
+
+    @app.delete("/api/projects/{slug}")
+    def delete_project(slug: str) -> list[ProjectInfo]:
+        try:
+            projects.delete(slug)
+        except (KeyError, OSError) as exc:
+            raise HTTPException(404, f"Suppression impossible : {exc}") from exc
+        return projects.all()
 
     @app.get("/api/projects/{slug}/apercu.png", include_in_schema=False)
     def project_thumbnail(slug: str) -> Response:
@@ -474,8 +654,19 @@ def create_app(
             raise HTTPException(404, f"Projet illisible : {exc}") from exc
         height = profiles.get(project.settings.profile_id).height
         doc = make_document(project.input, data, height)
-        if doc.kind == "sketch":  # GNR-2: the project's copy is the file followed
-            doc.path = projects.input_path(slug)
+        if doc.kind == "sketch":  # GNR-2: the file followed is the sketch of the folder,
+            doc.path = projects.input_path(slug)  # or else the project's copy
+            if project.sketch:
+                try:
+                    doc.path = sketches.path(project.sketch)
+                    doc.name = doc.path.name
+                    doc.data = doc.path.read_bytes()
+                except (KeyError, OSError):
+                    pass
+            attached = projects.attached_image(slug)
+            if attached is not None:  # GNR-4: the image the sketch was given comes back
+                with contextlib.suppress(Exception):  # a damaged copy: the sketch opens without
+                    doc.set_image(load_image(attached[1]), attached)
         return OpenedProject(document=register(doc), settings=project.settings, name=project.name)
 
     @app.get("/api/presets")
@@ -496,13 +687,14 @@ def create_app(
     @app.post("/api/process")
     def process(req: ProcessRequest) -> ProcessResult:
         session(req.doc_id)
-        job = jobs.start(req.doc_id)  # cancels the previous computation of this document
+        key = f"{req.job}:{req.doc_id}" if req.job else req.doc_id
+        job = jobs.start(key)  # cancels the previous computation of this document
         try:
             return _process(req, job.tick)
-        except Cancelled as exc:
+        except STOPPED as exc:
             raise HTTPException(409, "Calcul annulé.") from exc
         finally:
-            jobs.finish(req.doc_id, job)
+            jobs.finish(key, job)
 
     def _process(req: ProcessRequest, tick: Tick) -> ProcessResult:
         profile = profiles.get(req.profile_id)
@@ -519,7 +711,10 @@ def create_app(
                 url=f"/api/image/{req.doc_id}/{src.image_key}.png",
                 original_url=f"/api/original/{req.doc_id}/{src.image_key}.jpg",
                 rect=result.transform.frame(image_rect),
+                angle=result.transform.angle,
             )
+        frame_used = src.frame or src.drawing.bounds()
+        info = placement_info(frame_used, result.transform) if frame_used else None
         shown = next((st for st in result.steps if st.id == req.step), result.steps[-1])
         out_layers = result.drawing.layers
         if shown.id == "result":
@@ -530,6 +725,7 @@ def create_app(
             joined = _step_layers(out_layers, shown.joined)
         return ProcessResult(
             sheet=sheet,
+            placement=None if info is None else Placement(**vars(info)),
             image=view,
             bounds=None if bounds is None else _machine_bounds(bounds, profile.height),
             before=compute_stats(placed, profile),
@@ -560,7 +756,7 @@ def create_app(
                 layers=_geometry(thin),
                 total=compute_stats(drawing, profile).total,
             )
-        except Cancelled as exc:
+        except STOPPED as exc:
             raise HTTPException(409, "Calcul annulé.") from exc
         finally:
             jobs.finish(key, job)
@@ -573,14 +769,28 @@ def create_app(
             src.drawing, req.cleanup, (profile.width, profile.height), req.target, src.frame
         )
 
-    @app.post("/api/export/gcode", responses={422: {"model": ExportRefused}})
-    def export_gcode(req: ExportRequest) -> Response:
-        s = session(req.doc_id)
-        profile = profiles.get(req.profile_id)
+    def gcode_files(
+        req: ExportRequest, profile: MachineProfile
+    ) -> tuple[Drawing, list[str], list[GcodeIssue]]:
         drawing = clean(req, profile)[1].drawing
         groups = [[la] for la in drawing.layers] if req.split_layers else [drawing.layers]
         files = [write_gcode(group, profile) for group in groups]
         issues = [issue for text in files for issue in validate_gcode(text, profile)]
+        return drawing, files, issues
+
+    @app.post("/api/export/check")
+    def export_check(req: ExportRequest) -> ExportCheck:
+        """The export checklist asks the validator before the user exports; the export
+        itself validates again and stays the gate (EXP-5)."""
+        session(req.doc_id)
+        issues = gcode_files(req, profiles.get(req.profile_id))[2]
+        return ExportCheck(issues=issues[:MAX_ISSUES], total=len(issues))
+
+    @app.post("/api/export/gcode", responses={422: {"model": ExportRefused}})
+    def export_gcode(req: ExportRequest) -> Response:
+        s = session(req.doc_id)
+        profile = profiles.get(req.profile_id)
+        drawing, files, issues = gcode_files(req, profile)
         if issues:  # EXP-5: nothing is written when the validator refuses
             refused = ExportRefused(
                 message="Export refusé : le G-code ne passe pas le validateur.",
@@ -604,6 +814,26 @@ def create_app(
             buf.getvalue(),
             media_type="application/zip",
             headers={"Content-Disposition": f'attachment; filename="{stem}_calques.zip"'},
+        )
+
+    @app.post("/api/calibration/pressure", responses={422: {"model": ExportRefused}})
+    def pressure_test(req: PressureTest) -> Response:
+        """A test file for the machine: can the pressure change within a stroke? It goes
+        through the validator like every export (EXP-5) and is not recorded."""
+        profile = profiles.get(req.profile_id)
+        text = pressure_test_gcode(req, profile)
+        issues = validate_gcode(text, profile)
+        if issues:
+            refused = ExportRefused(
+                message="Export refusé : le G-code ne passe pas le validateur.",
+                issues=issues[:MAX_ISSUES],
+                total=len(issues),
+            )
+            return Response(refused.model_dump_json(), 422, media_type="application/json")
+        return Response(
+            text,
+            media_type="text/plain",
+            headers={"Content-Disposition": 'attachment; filename="essai_pression.gcode"'},
         )
 
     @app.post("/api/export/svg")

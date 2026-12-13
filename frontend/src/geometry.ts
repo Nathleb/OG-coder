@@ -1,7 +1,10 @@
 // Shared constants and helpers for the preview and the statistics.
 
 export const SMALL_LINE_MM = 2 // NET-5
-export const LAYER_COLORS = ['#1d3557', '#c1121f', '#2a9d8f', '#7b2cbf', '#e76f51', '#3a86ff']
+// ink-like colours of the layers that have none of their own, far from the overlay colours
+// (short traces magenta, travel blue, removed orange, joined green)
+export const LAYER_COLORS = ['#1d3557', '#7a4a1e', '#0b6265', '#56408f', '#5b6b2a', '#3d4451']
+export const SHORT_OVERLAY = 'rgba(232, 0, 140, 0.85)' // magenta, the short traces halo
 
 /** Estimated plot time, rounded to the minute. */
 export function duration(s: number): string {

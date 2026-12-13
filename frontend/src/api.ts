@@ -1,8 +1,13 @@
 // Types and calls of the backend API (ARC-1). Lengths are in mm, page space (Y down).
 
+/** PLA-1: where the fit puts the drawing inside the margins. */
+export type Align = 'tl' | 't' | 'tr' | 'l' | 'c' | 'r' | 'bl' | 'b' | 'br'
+
 export interface CleanupParams {
   fit: boolean
   margin: number
+  align: Align
+  rotation: number // degrees, anticlockwise on the sheet
   scale: number
   offset_x: number
   offset_y: number
@@ -19,6 +24,8 @@ export interface CleanupParams {
 export const DEFAULT_CLEANUP: CleanupParams = {
   fit: false,
   margin: 10,
+  align: 'c',
+  rotation: 0,
   scale: 100,
   offset_x: 0,
   offset_y: 0,
@@ -66,19 +73,20 @@ export const DEFAULT_IMAGE: ImageParams = {
   clahe: 0,
 }
 
-export type ParamValue = number | boolean
+export type ParamValue = number | boolean | string
 
 /** A generator parameter, as the generator declares it (GEN-1). */
 export interface ParamSpec {
   name: string
   label: string
-  type: 'float' | 'int' | 'bool'
+  type: 'float' | 'int' | 'bool' | 'text'
   default: ParamValue
   min: number | null
   max: number | null
   step: number | null
   unit: string
   help: string
+  choices?: string[] | null // named values of an int parameter, from min
 }
 
 export interface GeneratorSpec {
@@ -109,6 +117,48 @@ export interface Settings {
   image: ImageParams
   layers: LayerSettings[]
   sketch: Record<string, ParamValue> // GNR-3: sketch parameters and the seed
+  composition?: Couche[] | null // CMP-1: the couches of a sketch; null draws the sketch alone
+}
+
+/** CMP-1: an effect or a modifier and its settings. */
+export interface Step {
+  id: string // 'self', 'sketch:<file>.py' or a built-in effect; a modifier id
+  params: Record<string, ParamValue>
+}
+
+export type CoucheMode = 'draw' | 'cover' | 'clip' | 'cut'
+
+/** CMP-1: a couche of the composition, the first of the list on top. */
+export interface Couche {
+  uid: string
+  effect: Step
+  mode: CoucheMode
+  gap: number // mm, silhouette widened by this
+  pen: number // 0: the layers of the effect
+  seed: number
+  visible: boolean
+  modifiers: Step[]
+}
+
+/** CMP-2, CMP-3: a built-in effect, a sketch of the folder, or a modifier. */
+export interface EffectSpec {
+  id: string
+  name: string
+  category: string
+  description: string
+  params: ParamSpec[]
+}
+
+export interface CompositionExample {
+  name: string
+  description: string
+  couches: Couche[]
+}
+
+export interface EffectCatalogue {
+  effects: EffectSpec[]
+  modifiers: EffectSpec[]
+  examples: CompositionExample[]
 }
 
 export interface MachineProfile {
@@ -118,6 +168,7 @@ export interface MachineProfile {
   height: number
   pen_down: string
   pen_up: string
+  servo_max: number // highest S of M3 ($30)
   servo_dwell: number
   feed: number
   travel_speed: number
@@ -156,13 +207,26 @@ export interface LayerGeometry {
   id: number
   name: string
   color?: string | null // GEN-12
+  servo?: number | null // S of the pen down; null: the profile's
+  feed?: number | null // drawing speed, mm/min; null: the profile's
   lines: number[][] // flat [x0, y0, x1, y1, ...]
+}
+
+/** PLA-1: the placement as the free size gives it, and the drawing frame's size on paper. */
+export interface Placement {
+  scale: number // %
+  offset_x: number // mm
+  offset_y: number // mm, upwards
+  width: number // mm
+  height: number
 }
 
 export interface ProcessResult {
   sheet: [number, number]
-  // processed grey image, the imported one with the same framing, and its rect in mm, page space
-  image: { url: string; original_url: string; rect: [number, number, number, number] } | null
+  placement: Placement | null
+  // processed grey image, the imported one with the same framing, and its rect in mm, page
+  // space, before it turns by `angle` (radians, page space) about the rect centre
+  image: { url: string; original_url: string; rect: [number, number, number, number]; angle: number } | null
   bounds: [number, number, number, number] | null // x min, y min, x max, y max, machine mm
   before: Stats
   after: Stats
@@ -186,6 +250,7 @@ export interface ProjectInfo {
   input: string
   updated: string // ISO date
   thumbnail: boolean
+  sketch?: string | null // the sketch of the sketches folder the project follows
 }
 
 export interface OpenedProject {
@@ -244,6 +309,12 @@ export interface ExportRefused {
   total: number
 }
 
+/** What the validator would say of the G-code export (EXP-5), asked before exporting. */
+export interface ExportCheck {
+  issues: GcodeIssue[]
+  total: number
+}
+
 async function errorMessage(res: Response): Promise<string> {
   try {
     const body = await res.json()
@@ -271,9 +342,19 @@ function post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> 
 export const api = {
   profiles: () => call<MachineProfile[]>('/api/profiles'),
   generators: () => call<GeneratorSpec[]>('/api/generators'),
+  effects: () => call<EffectCatalogue>('/api/effects'),
   projects: () => call<ProjectInfo[]>('/api/projects'),
-  saveProject: (docId: string, name: string, settings: Settings, thumbnail: string | null) =>
-    post<ProjectInfo>('/api/projects', { doc_id: docId, name, settings, thumbnail }),
+  /** Creates a project (name, made unique by the server) or saves an existing one (slug). */
+  saveProject: (
+    docId: string,
+    target: { name: string } | { slug: string },
+    settings: Settings,
+    thumbnail: string | null,
+  ) => post<ProjectInfo>('/api/projects', { doc_id: docId, ...target, settings, thumbnail }),
+  renameProject: (slug: string, name: string) =>
+    post<ProjectInfo>(`/api/projects/${encodeURIComponent(slug)}/rename`, { name }),
+  deleteProject: (slug: string) =>
+    call<ProjectInfo[]>(`/api/projects/${encodeURIComponent(slug)}`, { method: 'DELETE' }),
   openProject: (slug: string) =>
     call<OpenedProject>(`/api/projects/${encodeURIComponent(slug)}/open`, { method: 'POST' }),
   thumbnailUrl: (p: ProjectInfo) => `/api/projects/${encodeURIComponent(p.slug)}/apercu.png?v=${encodeURIComponent(p.updated)}`,
@@ -304,8 +385,14 @@ export const api = {
       body: form,
     })
   },
-  process: (docId: string, settings: Settings, step: string | null, signal?: AbortSignal) =>
-    post<ProcessResult>('/api/process', { doc_id: docId, ...settings, step }, signal),
+  /** `job`: a second computation of the document at once (the snapshot), not cancelling the first. */
+  process: (docId: string, settings: Settings, step: string | null, signal?: AbortSignal, job = '') =>
+    post<ProcessResult>('/api/process', { doc_id: docId, ...settings, step, job }, signal),
+  exportCheck: (docId: string, settings: Settings, split: boolean, signal?: AbortSignal) =>
+    post<ExportCheck>('/api/export/check', { doc_id: docId, ...settings, split_layers: split }, signal),
+  /** ENT-5: the imported image turned and mirrored, not cropped, to crop it on. */
+  sourceUrl: (docId: string, image: ImageParams) =>
+    `/api/source/${docId}.jpg?rotate=${image.rotate}&mirror_x=${image.mirror_x}&mirror_y=${image.mirror_y}`,
   palette: (docId: string, image: ImageParams, count: number) =>
     post<string[]>('/api/palette', { doc_id: docId, image, count }),
   variant: (docId: string, settings: Settings, signal?: AbortSignal) =>
@@ -330,10 +417,14 @@ export interface NotebookEntry {
   thumbnail: boolean
 }
 
+/** What a new sketch starts from: a blank sheet, a shader, or a composition of couches. */
+export type SketchKind = 'blank' | 'shader' | 'composition'
+
 /** GNR-2: a sketch file of the Sketches folder. */
 export interface SketchFile {
   name: string
   updated: number
+  title: string // its TITLE, else made from the file name
 }
 
 /** GNR-2, GNR-3: an open sketch; the version changes when its file is saved. */
@@ -348,8 +439,19 @@ export interface SketchInfo {
 
 export const sketches = {
   list: () => call<SketchFile[]>('/api/sketches'),
-  create: (name: string) => post<ImportResult>('/api/sketches', { name }),
+  create: (name: string, kind: SketchKind = 'blank') =>
+    post<ImportResult>('/api/sketches', { name, shader: kind === 'shader', composition: kind === 'composition' }),
+  code: (docId: string) => call<{ code: string; version: string }>(`/api/sketch/${docId}/code`),
+  saveCode: (docId: string, code: string) =>
+    call<SketchInfo>(`/api/sketch/${docId}/code`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code }),
+    }),
   open: (name: string) => call<ImportResult>(`/api/sketches/${encodeURIComponent(name)}/open`, { method: 'POST' }),
+  /** The sketch drawn at its default settings; 404 when it fails or draws nothing. */
+  thumbnailUrl: (name: string, updated?: number) =>
+    `/api/sketches/${encodeURIComponent(name)}/thumbnail${updated === undefined ? '' : `?v=${updated}`}`,
   info: (docId: string) => call<SketchInfo>(`/api/sketch/${docId}`),
   setImage: (docId: string, file: File) => {
     const form = new FormData()
@@ -377,14 +479,25 @@ export const notebook = {
     `/api/notebook/${encodeURIComponent(e.id)}/${kind}?v=${encodeURIComponent(e.photo ?? e.date)}`,
 }
 
-export type ExportOutcome = { ok: true } | { ok: false; refused?: ExportRefused; error?: string }
+export type ExportOutcome = { ok: true; name: string } | { ok: false; refused?: ExportRefused; error?: string }
 
 /** Downloads the export, or returns why the validator refused it (EXP-5). */
-export async function exportFile(
-  kind: 'gcode' | 'svg',
-  body: Record<string, unknown>,
-): Promise<ExportOutcome> {
-  const res = await fetch(`/api/export/${kind}`, {
+export function exportFile(kind: 'gcode' | 'svg', body: Record<string, unknown>): Promise<ExportOutcome> {
+  return download(`/api/export/${kind}`, body, `export.${kind}`)
+}
+
+/** The pressure test file of the machine profile: does the pressure change within a stroke? */
+export function pressureTest(body: {
+  profile_id: string
+  s_min: number
+  s_max: number
+  feed: number
+}): Promise<ExportOutcome> {
+  return download('/api/calibration/pressure', body, 'essai_pression.gcode')
+}
+
+async function download(path: string, body: unknown, fallback: string): Promise<ExportOutcome> {
+  const res = await fetch(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -396,12 +509,12 @@ export async function exportFile(
   }
   if (!res.ok) return { ok: false, error: await errorMessage(res) }
   const disposition = res.headers.get('Content-Disposition') ?? ''
-  const name = /filename="([^"]+)"/.exec(disposition)?.[1] ?? `export.${kind}`
+  const name = /filename="([^"]+)"/.exec(disposition)?.[1] ?? fallback
   const url = URL.createObjectURL(await res.blob())
   const a = document.createElement('a')
   a.href = url
   a.download = name
   a.click()
   URL.revokeObjectURL(url)
-  return { ok: true }
+  return { ok: true, name }
 }

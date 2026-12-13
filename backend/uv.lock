@@ -1020,6 +1020,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
+    { name = "numba" },
     { name = "numpy" },
     { name = "pillow" },
     { name = "python-multipart" },
@@ -1027,6 +1028,7 @@ dependencies = [
     { name = "scipy" },
     { name = "shapely" },
     { name = "skan" },
+    { name = "svgelements" },
     { name = "uvicorn", extra = ["standard"] },
     { name = "vpype" },
 ]
@@ -1042,6 +1044,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.167.0" },
+    { name = "numba", specifier = ">=0.68.1" },
     { name = "numpy", specifier = ">=2.5.5" },
     { name = "pillow", specifier = ">=13.0.0" },
     { name = "python-multipart", specifier = ">=0.0.34" },
@@ -1049,6 +1052,7 @@ requires-dist = [
     { name = "scipy", specifier = ">=1.18.1" },
     { name = "shapely", specifier = ">=2.2.0" },
     { name = "skan", specifier = ">=0.13.1" },
+    { name = "svgelements", specifier = ">=1.9.6" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.56.0" },
     { name = "vpype", specifier = ">=1.15.0" },
 ]

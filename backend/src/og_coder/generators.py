@@ -19,19 +19,22 @@ from skimage import measure, morphology
 
 from .model import Line
 
-ParamValue = float | int | bool
+ParamValue = float | int | bool | str
+MAX_TEXT = 20_000  # characters of a text parameter
 
 
 class ParamSpec(BaseModel):
     name: str
     label: str
-    type: Literal["float", "int", "bool"]
+    type: Literal["float", "int", "bool", "text"]
     default: ParamValue
     min: float | None = None
     max: float | None = None
     step: float | None = None
     unit: str = ""
     help: str = ""
+    # an int parameter may name its values: choices[0] is min, choices[1] is min + 1, ...
+    choices: list[str] | None = None
 
 
 class GeneratorSpec(BaseModel):
@@ -41,22 +44,32 @@ class GeneratorSpec(BaseModel):
     params: list[ParamSpec]
 
 
+MM_PER_PX = "mm_per_px"  # the size of a pixel on paper, given to the techniques that ask
+
+
 @dataclass(frozen=True)
 class Generator:
     spec: GeneratorSpec
     run: Callable[[np.ndarray, np.ndarray, dict[str, ParamValue]], list[Line]]
+    # its settings in mm (a pen width) need the size of a pixel on paper: its values then
+    # hold it under MM_PER_PX, placement included, and a placement change recomputes it
+    mm: bool = False
 
     def generate(
         self,
         gray: np.ndarray,
         given: dict[str, ParamValue] | None = None,
         zone: np.ndarray | None = None,
+        mm_per_px: float = 1.0,
     ) -> list[Line]:
         zone = np.ones(gray.shape, dtype=bool) if zone is None else zone
-        return self.run(gray, zone, self.values(given or {}))
+        return self.run(gray, zone, self.values(given or {}, mm_per_px))
 
-    def values(self, given: dict[str, ParamValue]) -> dict[str, ParamValue]:
-        return clamp_values(self.spec.params, given)
+    def values(self, given: dict[str, ParamValue], mm_per_px: float = 1.0) -> dict[str, ParamValue]:
+        out = clamp_values(self.spec.params, given)
+        if self.mm:
+            out[MM_PER_PX] = float(mm_per_px)
+        return out
 
 
 def clamp_values(params: list[ParamSpec], given: dict[str, ParamValue]) -> dict[str, ParamValue]:
@@ -66,6 +79,9 @@ def clamp_values(params: list[ParamSpec], given: dict[str, ParamValue]) -> dict[
         v = given.get(p.name, p.default)
         if p.type == "bool":
             out[p.name] = bool(v)
+            continue
+        if p.type == "text":
+            out[p.name] = str(v)[:MAX_TEXT]
             continue
         num = float(v)
         if p.min is not None:
@@ -96,7 +112,7 @@ SPECKS = ParamSpec(
     max=10000,
     step=5,
     unit="px²",
-    help="NET-1 : efface les taches isolées et bouche les trous de moins de cette surface, "
+    help="Efface les taches isolées et bouche les trous de moins de cette surface, "
     "avant la vectorisation. 0 : désactivé.",
 )
 
@@ -130,7 +146,7 @@ CONTOURS = Generator(
     GeneratorSpec(
         id="contours",
         name="Contours par seuil",
-        description="GEN-6 : contours fermés des zones plus sombres que le seuil.",
+        description="Contours fermés des zones plus sombres que le seuil.",
         params=[THRESHOLD, SPECKS],
     ),
     _contours,
@@ -179,19 +195,12 @@ CENTERLINE = Generator(
     GeneratorSpec(
         id="centerline",
         name="Ligne centrale",
-        description="GEN-10 : axe des traits sombres, pour un dessin au trait ou une gravure "
-        "scannée. Remplace autotrace -centerline.",
+        # replaces autotrace -centerline
+        description="Axe des traits sombres, pour un dessin au trait ou une gravure scannée.",
         params=[THRESHOLD, SPECKS, SPURS],
     ),
     _centerline,
 )
-
-
-def warm_up() -> None:
-    """skan compiles its graph code on first use (several seconds): do it ahead."""
-    CENTERLINE.generate(
-        np.pad(np.zeros((8, 8), dtype=np.float32), 4, constant_values=1), {"spurs": 1}
-    )
 
 
 def runs(inside: np.ndarray) -> list[tuple[int, int]]:
@@ -203,7 +212,7 @@ def runs(inside: np.ndarray) -> list[tuple[int, int]]:
 GOLDEN = (5**0.5 - 1) / 2
 
 
-def _hatch_pass(
+def hatch_pass(
     gray: np.ndarray, zone: np.ndarray, angle: float, spacing: float, follow: bool
 ) -> list[Line]:
     h, w = gray.shape
@@ -236,9 +245,9 @@ def _hatch_pass(
 
 def _hatching(gray: np.ndarray, zone: np.ndarray, v: dict[str, ParamValue]) -> list[Line]:
     angle, spacing, follow = float(v["angle"]), float(v["spacing"]), bool(v["follow"])
-    lines = _hatch_pass(gray, zone, angle, spacing, follow)
+    lines = hatch_pass(gray, zone, angle, spacing, follow)
     if v["crossed"]:
-        lines += _hatch_pass(gray, zone, angle + 90, spacing, follow)
+        lines += hatch_pass(gray, zone, angle + 90, spacing, follow)
     return lines
 
 
@@ -246,7 +255,7 @@ HATCHING = Generator(
     GeneratorSpec(
         id="hatching",
         name="Hachures",
-        description="GEN-7 : lignes parallèles dans la zone du calque, plus serrées dans les "
+        description="Lignes parallèles dans la zone du calque, plus serrées dans les "
         "sombres quand la densité suit le gris.",
         params=[
             ParamSpec(
@@ -322,7 +331,7 @@ LEVELS = Generator(
     GeneratorSpec(
         id="levels",
         name="Courbes de niveau",
-        description="GEN-8 : N contours réguliers du gris, comme une carte topographique. "
+        description="N contours réguliers du gris, comme une carte topographique. "
         "Un léger flou de l'image les adoucit.",
         params=[
             ParamSpec(

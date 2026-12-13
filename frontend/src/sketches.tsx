@@ -1,112 +1,127 @@
-// Generative workshop (ENT-4, GNR-1 to GNR-5): the sketches folder, and the settings of the
-// open sketch built from its declared parameters, with a new seed button.
-import { useState } from 'react'
-import type { ParamValue, SketchFile, SketchInfo } from './api'
-import { NumberField } from './fields'
-import { GeneratorFields } from './layers'
+// The Sketch step: the open sketch (name, code, seed), its couches, and the image attached
+// to it. The settings of the sketch are built from its declared parameters.
+import type { ReactNode } from 'react'
+import type { Couche, EffectCatalogue, ParamValue, SketchFile, SketchInfo } from './api'
+import { CompositionEditor } from './composition'
+import { SeedField } from './fields'
+import { Icon } from './ui'
 
 const MAX_SEED = 9999
-
-/** A path seen from WSL, as Windows shows it: /mnt/c/Users/... becomes C:\Users\... */
-function windowsPath(path: string): string {
-  const m = /^\/mnt\/([a-z])\/(.*)$/.exec(path)
-  return m ? `${m[1].toUpperCase()}:\\${m[2].replaceAll('/', '\\')}` : path
-}
-
-export function SketchGallery(props: {
-  files: SketchFile[]
-  onOpen: (name: string) => void
-  onCreate: (name: string) => void
-}) {
-  const [name, setName] = useState('')
-  return (
-    <>
-      <div className="sketch-list">
-        {props.files.map((f) => (
-          <button key={f.name} className="link" onClick={() => props.onOpen(f.name)} title="Ouvrir ce sketch">
-            {f.name.replace(/\.py$/, '')}
-          </button>
-        ))}
-      </div>
-      <div className="row">
-        <input value={name} placeholder="Nom du sketch" onChange={(e) => setName(e.target.value)} />
-        <button disabled={!name.trim()} onClick={() => props.onCreate(name.trim())}>
-          Feuille vide
-        </button>
-      </div>
-      <p className="help">
-        GNR-1 : un sketch est un fichier Python avec PARAMS et draw(sheet, p, rng), rangé dans
-        Documents\OG-coder\Sketches. Un fichier .py importé y est copié. « Feuille vide » (ENT-4) crée un sketch de
-        départ à modifier.
-      </p>
-    </>
-  )
-}
 
 export function SketchPanel(props: {
   info: SketchInfo | null
   values: Record<string, ParamValue>
   onChange: (values: Record<string, ParamValue>) => void
   onImage: (file: File | null) => void
+  editorOpen: boolean // the editor shows the error on its line
+  onEditor: () => void
+  file: string
+  title: string
+  composition: Couche[] | null
+  onComposition: (couches: Couche[] | null) => void
+  catalogue: EffectCatalogue | null
+  sketchFiles: SketchFile[]
+  selected: string | null
+  onSelect: (uid: string) => void
+  imageUrl: string | null // the attached image, as the preview has it
+  imageSettings: ReactNode // the settings of the attached image
 }) {
   const { info, values } = props
   const seed = Number(values.seed ?? 1)
-  const spec = info && { id: 'sketch', name: '', description: '', params: info.params }
   return (
     <>
-      {info?.path && (
-        <p className="help">
-          Fichier : <code>{windowsPath(info.path)}</code>. Enregistrez-le dans votre éditeur : le dessin se recalcule
-          aussitôt (GNR-2).
-        </p>
-      )}
-      {info?.error && <div className="error">{info.error}</div>}
-      <div className="row">
-        <NumberField
-          label="Graine"
-          step={1}
-          min={0}
-          max={MAX_SEED}
-          value={seed}
-          onChange={(v) => props.onChange({ ...values, seed: v })}
-          help="GEN-2 : même graine, même dessin."
-        />
-        <button onClick={() => props.onChange({ ...values, seed: Math.floor(Math.random() * (MAX_SEED + 1)) })}>
-          Nouvelle graine
+      <div className="step-head">
+        <h1 className="step-title" title={props.file}>
+          {props.title}
+        </h1>
+        <button
+          type="button"
+          className={`text-button${props.editorOpen ? ' on' : ''}`}
+          onClick={props.onEditor}
+          aria-pressed={props.editorOpen}
+          title="Éditer le code du sketch à côté du dessin (touche E)"
+        >
+          <Icon name="code" /> Code
         </button>
       </div>
-      {spec && (
-        <GeneratorFields
-          spec={spec}
-          values={values}
-          mmPerPx={null}
-          onChange={(name, v) => props.onChange({ ...values, [name]: v })}
-        />
-      )}
-      <div className="row">
-        <label className="button">
-          {info?.has_image ? "Changer l'image" : 'Joindre une image'}
-          <input
-            type="file"
-            accept="image/*"
-            hidden
-            onChange={(e) => {
-              const file = e.target.files?.[0]
-              if (file) props.onImage(file)
-              e.target.value = ''
-            }}
-          />
-        </label>
-        {info?.has_image && (
-          <button className="danger" onClick={() => props.onImage(null)}>
-            Retirer l'image
-          </button>
-        )}
-      </div>
       <p className="help">
-        GNR-4 : le sketch lit l'image avec sheet.gray(x, y), après les réglages d'image. Le sketch « trame_image » de la
-        galerie s'en sert.
+        Modifiez le code avec le bouton Code (touche E) ou dans votre éditeur : le dessin se recalcule à chaque
+        enregistrement du fichier.
       </p>
+      {info?.error && !props.editorOpen && <div className="error">{info.error}</div>}
+      <SeedField
+        label="Graine"
+        value={seed}
+        max={MAX_SEED}
+        onChange={(v) => props.onChange({ ...values, seed: v })}
+        help="Même graine, même dessin. Une autre graine redistribue le hasard."
+      />
+      <section>
+        <CompositionEditor
+          couches={props.composition}
+          onChange={props.onComposition}
+          catalogue={props.catalogue}
+          selfFile={props.file}
+          selfName={props.title}
+          selfParams={info?.params ?? []}
+          selfValues={values}
+          onSelfChange={props.onChange}
+          sketchFiles={props.sketchFiles}
+          selected={props.selected}
+          onSelect={props.onSelect}
+        />
+      </section>
+      <section>
+        <h2>Image jointe</h2>
+        <div className="attached">
+          {info?.has_image && props.imageUrl ? (
+            <img className="attached-thumb" src={props.imageUrl} alt="" />
+          ) : (
+            <span className="attached-thumb empty" aria-hidden="true">
+              <Icon name="image" size={20} />
+            </span>
+          )}
+          <span className="attached-text">
+            {info?.has_image ? (
+              <span className="muted small">
+                {info.image_size ? `${info.image_size[0]} × ${info.image_size[1]} px` : 'Image jointe'}
+              </span>
+            ) : (
+              <span className="muted small">Aucune image</span>
+            )}
+            <span className="attached-actions">
+              <label className="button">
+                {info?.has_image ? 'Remplacer' : 'Joindre une image'}
+                <input
+                  type="file"
+                  accept="image/*"
+                  hidden
+                  onChange={(e) => {
+                    const file = e.target.files?.[0]
+                    if (file) props.onImage(file)
+                    e.target.value = ''
+                  }}
+                />
+              </label>
+              {info?.has_image && (
+                <button type="button" className="danger" onClick={() => props.onImage(null)}>
+                  Retirer
+                </button>
+              )}
+            </span>
+          </span>
+        </div>
+        <p className="help">
+          Le sketch et les effets qui suivent un gris lisent l'image jointe, après ses réglages. Le sketch « Trame
+          image » de la galerie s'en sert.
+        </p>
+        {info?.has_image && (
+          <details className="more">
+            <summary>Réglages de l'image jointe</summary>
+            {props.imageSettings}
+          </details>
+        )}
+      </section>
     </>
   )
 }

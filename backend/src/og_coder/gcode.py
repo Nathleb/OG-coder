@@ -20,16 +20,18 @@ def write_gcode(layers: list[Layer], profile: MachineProfile) -> str:
     """Layers in page coordinates (mm, Y down) to G-code in machine coordinates (Y up)."""
     h = profile.height
     dwell = f"G4 P{profile.servo_dwell:g}"
-    feed = f"F{profile.feed:g}"
     out = ["G21", "G90", profile.pen_up, dwell]
     for index, layer in enumerate(layers, start=1):
         out.append(f"(LAYER {index})")
+        # a layer may set its own servo angle (pen pressure) and drawing speed
+        pen_down = profile.pen_down if layer.servo is None else f"M3 S{layer.servo}"
+        feed = f"F{profile.feed if layer.feed is None else layer.feed:g}"
         for line in layer.lines:
             if len(line) < 2:
                 continue
             first = line[0]
             out.append(f"G0 X{_num(first.real)} Y{_num(h - first.imag)}")
-            out += [profile.pen_down, dwell]
+            out += [pen_down, dwell]
             out += [f"G1 X{_num(p.real)} Y{_num(h - p.imag)} {feed}" for p in line[1:]]
             out += [profile.pen_up, dwell]
     out += [profile.pen_up, dwell, "G0 X0 Y0"]
@@ -82,7 +84,12 @@ def validate_gcode(text: str, profile: MachineProfile) -> list[GcodeIssue]:
                 pen_down = False
             elif pen_down:
                 add(n, "MAC-2", "pause M0 stylo baissé")
+        if "S" in letters and not 0 <= letters["S"] <= profile.servo_max:
+            limit = f"0 à {profile.servo_max}"
+            add(n, "TST-1", f"S{letters['S']:g} hors de la plage du servo ({limit})")
         if "F" in letters:
+            if letters["F"] <= 0:
+                add(n, "TST-1", f"vitesse F{letters['F']:g} nulle ou négative")
             feed_set = True
         if "G" not in letters:
             continue

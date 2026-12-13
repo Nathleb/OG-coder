@@ -116,6 +116,20 @@ Un générateur est un module qui déclare ses paramètres et renvoie des polyli
 | **GEN-11** | Ondulations | lignes dont l'amplitude ou la fréquence suit le gris | pas, amplitude, fréquence | ensuite |
 | **GEN-12** | Séparation des couleurs | un calque par couleur dominante, associé au stylo le plus proche | nombre de couleurs, stylos disponibles | ensuite |
 | **GEN-13** | Point de croix | petites croix sur une grille, reliées en lignes continues | taille de maille, seuil | ensuite |
+| **GEN-14** | Pointillisme | points plus serrés dans les sombres, espacés régulièrement, un petit cercle par point | nombre de points, taille du point, régularité, contraste, blanc laissé vide, graine | ensuite |
+| **GEN-15** | Ligne unique | un seul trait continu qui passe par des milliers de points (TSP art) | nombre de points, saut max, régularité, contraste, blanc laissé vide, graine | ensuite |
+| **GEN-16** | Spirale | une seule spirale depuis un centre, qui ondule plus fort dans les sombres | pas, amplitude, fréquence, blanc laissé vide, centre | ensuite |
+| **GEN-17** | Remplissage concentrique | zones plus sombres qu'un seuil, remplies de contours parallèles à leur bord | seuil, espacement, nombre de contours max | ensuite |
+| **GEN-18** | Hachures tonales | une à quatre directions de hachures, ajoutées à mesure que le gris fonce, comme en gravure | angle, espacement, nombre de séries, blanc laissé vide | ensuite |
+
+Précisions sur GEN-14 à GEN-18 :
+
+- **GEN-14** La densité de points suit le noir, élevé à la puissance du contraste ; au-dessus de 1, les points quittent les gris clairs pour les sombres. Les points sont ensuite espacés régulièrement par relaxation (pointillé de Voronoi pondéré) ; la régularité est le nombre de passes, 0 laisse les points tirés au hasard. Aucun point là où le gris est plus clair que le blanc laissé vide. Chaque point est une levée : l'interface le dit, et renvoie vers la ligne unique pour un tracé rapide.
+- **GEN-15** Les points sont placés comme en GEN-14. Le trait les relie de proche en proche, puis se raccourcit en supprimant ses croisements. Le stylo ne se lève qu'au-dessus d'un écart plus long que le saut max (0 : jamais). Sur la gravure 04, l'image entière tient en quelques tracés.
+- **GEN-16** Le centre se règle en pourcentage de la largeur et de la hauteur de l'image, et la spirale couvre l'image jusqu'à ses coins. L'onde est perpendiculaire au trait, d'amplitude proportionnelle au noir. Au-delà de la moitié du pas, deux tours voisins peuvent se toucher. La spirale se lève là où le gris est plus clair que le blanc laissé vide (100 : jamais).
+- **GEN-17** Les contours suivent le bord de chaque zone à espacement constant, du bord vers l'intérieur. Un nombre de contours max de 0 remplit la zone entièrement ; une valeur N ne trace que les N premiers contours depuis le bord. Les taches isolées sont retirées comme en GEN-6 (NET-1).
+- **GEN-18** Le gris est d'abord lissé à l'échelle de l'espacement, pour que les séries ne s'arrêtent pas sur chaque pixel. Avec N séries, la première couvre tout ce qui est plus sombre que le blanc laissé vide, et la k-ième ce qui est plus sombre que (blanc laissé vide) × (N − k + 1) / N. La première série suit l'angle réglé, les suivantes tournent de 90°, puis de 45° et de −45°.
+- Comme les autres générateurs, GEN-14 à GEN-18 restent dans la zone du calque (GEN-4) et donnent le même résultat à même entrée et même graine (GEN-2).
 
 ### Atelier génératif
 
@@ -124,6 +138,13 @@ Un générateur est un module qui déclare ses paramètres et renvoie des polyli
 - **GNR-3** Les paramètres d'un sketch apparaissent comme curseurs, avec un bouton pour tirer une nouvelle graine.
 - **GNR-4** Un sketch peut aussi recevoir l'image du projet, pour mêler génératif et image.
 - **GNR-5** Une galerie de départ : champ de flux sur bruit, spirales, grille déformée, cercles concentriques perturbés.
+
+### Composition de l'atelier
+
+- **CMP-1** Un sketch peut recevoir des couches, empilées comme les calques d'un logiciel de dessin, la première de la liste par-dessus. Chaque couche trace un effet : le sketch ouvert, un autre sketch du dossier ou un effet intégré, avec ses réglages, une graine propre ajoutée à celle du sketch, et un calque de sortie. Son mode dit comment elle se combine avec les couches du dessous : tracer ; tracer et cacher le dessous sous sa surface ; masque qui garde le dessous dans sa surface ; masque qui efface le dessous dans sa surface. La surface d'une couche est l'intérieur de ses formes fermées et l'épaisseur de ses traits (un texte : ses traits seuls), élargie ou rétrécie d'un écart. Une couche peut être masquée ou repliée. Ctrl+Z annule.
+- **CMP-2** Effets intégrés : forme (cercle, polygone, étoile, cœur, rectangle, goutte), zones d'un gris, trame (lignes, grille, cercles, spirale, rayons, zigzag, vagues, hexagones, damier), spirographe, labyrinthe ; texte en polices d'un seul trait, texte sur un chemin (spirale, cercles, vagues), mosaïque de caractères (pavage carré, en briques, hexagonal ou en cercles ; caractère au hasard, dans l'ordre ou selon le gris ; rotation), art ASCII, portrait typographique ; réaction-diffusion, croissance différentielle, attracteur étrange, ramifications ; empilement de cercles, subdivision ; gris tracé par une technique des tracés. Un effet qui suit un gris lit l'image jointe ou un motif calculé (bruit, nuages, anneaux, dégradés, interférences, métaballes, cellules).
+- **CMP-3** Modificateurs d'une couche, appliqués dans l'ordre de sa liste : déformation par bruit, tourbillon, ondulation, loupe, enroulement polaire, transformation, répétition, kaléidoscope, symétrie, main levée, pointillés, gras, remplissage des formes fermées (hachures, croisées, contours concentriques, points), cadre.
+- **CMP-4** Des exemples de compositions se chargent en un clic. Un nouveau sketch peut partir d'une composition vide. Le code d'un sketch appelle aussi les effets et le texte (`sheet.effect`, `sheet.text`) et déclare sa surface pour les masques (`sheet.set_region`).
 
 ## Nettoyage, placement et optimisation
 
@@ -167,6 +188,7 @@ L'aperçu montre exactement les tracés qui partiront dans le G-code, dessinés 
 - **APE-6** Mise à jour en moins d'une seconde pour les contours et les hachures à 600 px.
 - **APE-7** Vue par étape : l'aperçu montre la sortie de chaque étape (image pré-traitée, tracés vectorisés, nettoyage, optimisation) avec ses compteurs. Ce qu'une étape supprime ou fusionne apparaît en couleur.
 - **APE-8** Variantes : une grille d'aperçus réduits du même document, un par préréglage ou par valeur d'un paramètre choisi (par exemple le seuil de 30 à 70 %) ; un clic adopte la variante, qui reste ensuite réglable champ par champ.
+- **APE-9** Plein écran : l'aperçu occupe tout l'écran, sans barre ni panneaux, avec ses commandes de zoom et de lecture ; la touche F l'ouvre et la referme, Échap le referme.
 
 ### Export
 
@@ -181,7 +203,7 @@ L'aperçu montre exactement les tracés qui partiront dans le G-code, dessinés 
 Un projet se rouvre exactement dans l'état où on l'a laissé, et le carnet garde la trace de ce qui a marché sur le papier.
 
 - **PRJ-1** Un projet réunit l'entrée (image, SVG, G-code ou sketch) et tous les réglages, dans un dossier lisible : un fichier JSON et une copie de l'entrée.
-- **PRJ-2** Préréglages nommés, fournis (gravure hachurée, contours sur 3 niveaux, silhouette pleine, courbes de niveau) et enregistrables par l'utilisateur.
+- **PRJ-2** Préréglages nommés, fournis (gravure hachurée, contours sur 3 niveaux, silhouette pleine, courbes de niveau, gravure tonale, ligne unique, pointillisme, spirale) et enregistrables par l'utilisateur.
 - **PRJ-3** Annuler et rétablir sur tous les réglages, y compris l'ajout ou la suppression d'un calque.
 - **PRJ-4** Carnet : chaque export enregistre ses réglages, les stylos, le papier et une note libre sur le rendu obtenu. Une photo du tracé peut y être jointe.
 - **PRJ-5** Projets récents listés à l'ouverture, avec une vignette de l'aperçu.
@@ -268,6 +290,9 @@ Le lot 1 rend visible et nettoyable ce que produit la chaîne actuelle, le lot 2
 - [ ] Simulation, échelle 1, instantanés, carnet (APE-4, APE-5, PRJ-4, EXP-4)
 - [ ] Pré-traitement avancé (ENT-5, PRE-2, PRE-5, PRE-6)
 - [ ] Variantes : plusieurs rendus du même document côte à côte, à partir des préréglages ou d'un paramètre (APE-8)
+- [ ] Pointillisme, ligne unique, spirale, remplissage concentrique, hachures tonales (GEN-14 à GEN-18, PRJ-2)
+- [ ] Aperçu en plein écran (APE-9)
+- [ ] Composition de l'atelier : couches, masques, effets intégrés, texte, modificateurs, exemples (CMP-1 à CMP-4)
 
 ## Questions ouvertes
 

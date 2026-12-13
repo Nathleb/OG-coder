@@ -1,5 +1,72 @@
-// Form fields with their description underneath.
-import type { ReactNode } from 'react'
+// Form fields: a label, a slider when the range is known, a number, and a description
+// folded behind an info button (shown for every field when the help is turned on).
+import { useId, useState, type CSSProperties, type ReactNode } from 'react'
+import { fr, parseNumber } from './text'
+
+const SLIDER_MAX_STEPS = 2000 // beyond this many steps a slider is too coarse to be useful
+
+function decimals(step: number): number {
+  const s = String(step)
+  return s.includes('.') ? s.length - s.indexOf('.') - 1 : 0
+}
+
+function InfoButton({ open, onToggle, label }: { open: boolean; onToggle: () => void; label: string }) {
+  return (
+    <button
+      type="button"
+      className={`info${open ? ' open' : ''}`}
+      onClick={onToggle}
+      aria-expanded={open}
+      aria-label={`Aide : ${label}`}
+      title="Afficher l'aide"
+    >
+      ?
+    </button>
+  )
+}
+
+/** A number typed with a decimal comma or point, shown with a comma; the arrow keys step it. */
+export function NumberInput(props: {
+  value: number
+  onChange: (v: number) => void
+  step?: number
+  min?: number
+  max?: number
+  id?: string
+  label?: string
+  className?: string
+}) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const step = props.step ?? 1
+  const digits = Math.max(decimals(step), 2)
+  const clamp = (v: number) => Math.min(props.max ?? Infinity, Math.max(props.min ?? -Infinity, v))
+  return (
+    <input
+      id={props.id}
+      className={`number${props.className ? ` ${props.className}` : ''}`}
+      type="text"
+      inputMode="decimal"
+      autoComplete="off"
+      spellCheck={false}
+      aria-label={props.label}
+      value={draft ?? fr(props.value, Math.max(digits, 4), false)}
+      onChange={(e) => {
+        setDraft(e.target.value)
+        const v = parseNumber(e.target.value)
+        if (v !== null) props.onChange(v)
+      }}
+      onBlur={() => setDraft(null)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') setDraft(null)
+        if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
+        e.preventDefault()
+        const delta = (e.key === 'ArrowUp' ? 1 : -1) * step * (e.shiftKey ? 10 : 1)
+        setDraft(null)
+        props.onChange(Number(clamp(props.value + delta).toFixed(digits)))
+      }}
+    />
+  )
+}
 
 export function NumberField(props: {
   label: string
@@ -11,39 +78,236 @@ export function NumberField(props: {
   unit?: string
   hint?: string
   help?: string
+  slider?: boolean // false: number only, even with a known range
+  note?: string // a short equivalent shown beside the slider, e.g. a size in mm
 }) {
-  const field = (
-    <label className="field" title={props.hint}>
-      <span>{props.label}</span>
-      <span className="input-unit">
-        <input
-          type="number"
-          value={props.value}
-          step={props.step ?? 0.1}
-          min={props.min ?? 0}
-          max={props.max}
-          onChange={(e) => {
-            const v = e.target.valueAsNumber
-            if (!Number.isNaN(v)) props.onChange(v)
-          }}
-        />
-        {props.unit && <small>{props.unit}</small>}
-      </span>
-    </label>
+  const id = useId()
+  const [open, setOpen] = useState(false)
+  const step = props.step ?? 0.1
+  const min = props.min ?? 0
+  const { max } = props
+  const withSlider =
+    props.slider !== false && max !== undefined && max > min && (max - min) / step <= SLIDER_MAX_STEPS
+  const commit = (v: number) => {
+    if (Number.isNaN(v)) return
+    props.onChange(Number(v.toFixed(Math.max(decimals(step), 2))))
+  }
+  const fill = withSlider ? ((Math.min(Math.max(props.value, min), max) - min) / (max - min)) * 100 : 0
+  return (
+    <div className={`setting${open ? ' help-open' : ''}`} title={props.hint}>
+      <div className="field">
+        <label htmlFor={id}>{props.label}</label>
+        {props.help && <InfoButton open={open} onToggle={() => setOpen((o) => !o)} label={props.label} />}
+        <span className="input-unit">
+          <NumberInput id={id} value={props.value} step={step} min={min} max={max} onChange={commit} />
+          {props.unit && <small>{props.unit}</small>}
+        </span>
+      </div>
+      {withSlider && (
+        <div className="slider-row">
+          <input
+            className="slider"
+            type="range"
+            min={min}
+            max={max}
+            step={step}
+            value={props.value}
+            style={{ '--fill': `${fill}%` } as CSSProperties}
+            onChange={(e) => commit(e.target.valueAsNumber)}
+            aria-label={props.label}
+            tabIndex={-1}
+          />
+          {props.note && <small className="note">{props.note}</small>}
+        </div>
+      )}
+      {!withSlider && props.note && <small className="note">{props.note}</small>}
+      {props.help && <p className="help">{props.help}</p>}
+    </div>
   )
-  return props.help ? <Help text={props.help}>{field}</Help> : field
 }
 
-/** A setting with its description shown underneath. */
-export function Help({ text, children }: { text: string; children: ReactNode }) {
+/** Two values on one scale, low and high, as a slider with two handles over a background
+ * (the grey zone of a layer over a gradient from black to white). */
+export function RangeField(props: {
+  label: string
+  low: number
+  high: number
+  onChange: (low: number, high: number) => void
+  min?: number
+  max?: number
+  step?: number
+  unit?: string
+  help?: string
+  track?: string // CSS background of the track
+}) {
+  const [open, setOpen] = useState(false)
+  const min = props.min ?? 0
+  const max = props.max ?? 100
+  const step = props.step ?? 1
+  const unit = props.unit ? `\u202f${props.unit}` : ''
+  const pos = (v: number) => `${((v - min) / (max - min)) * 100}%`
   return (
-    <div className="setting">
-      {children}
+    <div className={`setting range-setting${open ? ' help-open' : ''}`}>
+      <div className="field">
+        <span className="range-label">
+          {props.label} : <strong>{fr(props.low, 1)}{unit}</strong> à <strong>{fr(props.high, 1)}{unit}</strong>
+        </span>
+        {props.help && <InfoButton open={open} onToggle={() => setOpen((o) => !o)} label={props.label} />}
+      </div>
+      <div
+        className="range2"
+        style={{ '--lo': pos(props.low), '--hi': pos(props.high), '--track': props.track } as CSSProperties}
+      >
+        <span className="range2-track" aria-hidden="true" />
+        <span className="range2-veil lo" aria-hidden="true" />
+        <span className="range2-veil hi" aria-hidden="true" />
+        <input
+          type="range"
+          min={min}
+          max={max}
+          step={step}
+          value={props.low}
+          // two handles on the same value: the one that can still move is on top
+          style={{ zIndex: props.low > (min + max) / 2 ? 2 : 0 }}
+          aria-label={`${props.label} : de`}
+          onChange={(e) => props.onChange(Math.min(e.target.valueAsNumber, props.high), props.high)}
+        />
+        <input
+          type="range"
+          min={min}
+          max={max}
+          step={step}
+          value={props.high}
+          style={{ zIndex: 1 }}
+          aria-label={`${props.label} : à`}
+          onChange={(e) => props.onChange(props.low, Math.max(e.target.valueAsNumber, props.low))}
+        />
+      </div>
+      {props.help && <p className="help">{props.help}</p>}
+    </div>
+  )
+}
+
+/** One choice among a few, as a row of buttons; each may have an icon. */
+export function Segmented<T extends string>(props: {
+  label: string
+  value: T
+  options: { id: T; label: string; icon?: ReactNode; hint?: string }[]
+  onChange: (v: T) => void
+  help?: string
+}) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className={`setting${open ? ' help-open' : ''}`}>
+      <div className="field">
+        <span>{props.label}</span>
+        {props.help && <InfoButton open={open} onToggle={() => setOpen((o) => !o)} label={props.label} />}
+      </div>
+      <div className="segmented" role="radiogroup" aria-label={props.label}>
+        {props.options.map((o) => (
+          <button
+            key={o.id}
+            type="button"
+            role="radio"
+            aria-checked={o.id === props.value}
+            className={o.id === props.value ? 'on' : ''}
+            onClick={() => props.onChange(o.id)}
+            title={o.hint}
+          >
+            {o.icon}
+            <span>{o.label}</span>
+          </button>
+        ))}
+      </div>
+      {props.help && <p className="help">{props.help}</p>}
+    </div>
+  )
+}
+
+/** A seed: its number and a dice button that draws a new one. */
+export function SeedField(props: { label: string; value: number; max: number; onChange: (v: number) => void; help?: string }) {
+  const id = useId()
+  const [open, setOpen] = useState(false)
+  return (
+    <div className={`setting${open ? ' help-open' : ''}`}>
+      <div className="field">
+        <label htmlFor={id}>{props.label}</label>
+        {props.help && <InfoButton open={open} onToggle={() => setOpen((o) => !o)} label={props.label} />}
+        <span className="input-unit seed">
+          <NumberInput id={id} value={props.value} step={1} min={0} max={props.max} onChange={(v) => props.onChange(Math.round(v))} />
+          <DiceButton onClick={() => props.onChange(Math.floor(Math.random() * (props.max + 1)))} />
+        </span>
+      </div>
+      {props.help && <p className="help">{props.help}</p>}
+    </div>
+  )
+}
+
+export function DiceButton(props: { onClick: () => void; label?: string }) {
+  const label = props.label ?? 'Nouvelle graine'
+  return (
+    <button type="button" className="icon dice" onClick={props.onClick} title={label} aria-label={label}>
+      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+        <rect x="2" y="2" width="12" height="12" rx="2.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
+        <circle cx="5.3" cy="5.3" r="1.1" fill="currentColor" />
+        <circle cx="10.7" cy="10.7" r="1.1" fill="currentColor" />
+        <circle cx="8" cy="8" r="1.1" fill="currentColor" />
+        <circle cx="10.7" cy="5.3" r="1.1" fill="currentColor" />
+        <circle cx="5.3" cy="10.7" r="1.1" fill="currentColor" />
+      </svg>
+    </button>
+  )
+}
+
+/** A setting with named values: an int from `min`, shown as a list of names. */
+export function ChoiceField(props: {
+  label: string
+  value: number
+  min: number
+  choices: string[]
+  onChange: (v: number) => void
+  help?: string
+}) {
+  const id = useId()
+  const [open, setOpen] = useState(false)
+  return (
+    <div className={`setting${open ? ' help-open' : ''}`}>
+      <div className="field">
+        <label htmlFor={id}>{props.label}</label>
+        {props.help && <InfoButton open={open} onToggle={() => setOpen((o) => !o)} label={props.label} />}
+        <select
+          id={id}
+          className="choice"
+          value={props.value}
+          onChange={(e) => props.onChange(Number(e.target.value))}
+        >
+          {props.choices.map((name, i) => (
+            <option key={name} value={props.min + i}>
+              {name}
+            </option>
+          ))}
+        </select>
+      </div>
+      {props.help && <p className="help">{props.help}</p>}
+    </div>
+  )
+}
+
+/** A setting with its description, folded behind an info button. */
+export function Help({ text, children }: { text: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className={`setting${open ? ' help-open' : ''}`}>
+      <div className="field">
+        {children}
+        <InfoButton open={open} onToggle={() => setOpen((o) => !o)} label={text.slice(0, 30)} />
+      </div>
       <p className="help">{text}</p>
     </div>
   )
 }
 
+/** A switch. */
 export function Check(props: {
   label: string
   checked: boolean
@@ -53,9 +317,58 @@ export function Check(props: {
 }) {
   const check = (
     <label className="check" title={props.hint}>
-      <input type="checkbox" checked={props.checked} onChange={(e) => props.onChange(e.target.checked)} />
-      {props.label}
+      <input
+        type="checkbox"
+        role="switch"
+        checked={props.checked}
+        onChange={(e) => props.onChange(e.target.checked)}
+      />
+      <span>{props.label}</span>
     </label>
   )
   return props.help ? <Help text={props.help}>{check}</Help> : check
+}
+
+/** A toggle shaped like a pill, for the view options above the preview. */
+export function Chip(props: {
+  label: ReactNode
+  on: boolean
+  onChange: (v: boolean) => void
+  hint?: string
+  dot?: string // colour of a dot before the label
+}) {
+  return (
+    <button
+      type="button"
+      className={`chip${props.on ? ' on' : ''}`}
+      aria-pressed={props.on}
+      onClick={() => props.onChange(!props.on)}
+      title={props.hint}
+    >
+      {props.dot && <span className="dot" style={{ background: props.dot }} />}
+      {props.label}
+    </button>
+  )
+}
+
+/** A text setting: a few lines of text, such as the words an effect draws. */
+export function TextField(props: { label: string; value: string; onChange: (v: string) => void; help?: string }) {
+  const id = useId()
+  const [open, setOpen] = useState(false)
+  return (
+    <div className={`setting text-setting${open ? ' help-open' : ''}`}>
+      <div className="field">
+        <label htmlFor={id}>{props.label}</label>
+        {props.help && <InfoButton open={open} onToggle={() => setOpen((o) => !o)} label={props.label} />}
+      </div>
+      <textarea
+        id={id}
+        rows={Math.min(6, Math.max(1, props.value.split('\n').length))}
+        value={props.value}
+        spellCheck={false}
+        onChange={(e) => props.onChange(e.target.value)}
+      />
+      {props.help && <p className="help">{props.help}</p>}
+    </div>
+  )
 }

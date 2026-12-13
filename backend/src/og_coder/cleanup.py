@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
+from typing import Literal
 
 import numpy as np
 import shapely
@@ -27,10 +28,22 @@ from .progress import Tick, no_tick
 
 SMOOTH_SIMPLIFY_MM = 0.02  # below what the pen can show
 
+Align = Literal["tl", "t", "tr", "l", "c", "r", "bl", "b", "br"]
+# where an alignment puts the drawing in the margins: fraction of the free space, x then y
+_ANCHOR: dict[str, tuple[float, float]] = {
+    "tl": (0, 0), "t": (0.5, 0), "tr": (1, 0),
+    "l": (0, 0.5), "c": (0.5, 0.5), "r": (1, 0.5),
+    "bl": (0, 1), "b": (0.5, 1), "br": (1, 1),
+}  # fmt: skip
+
 
 class CleanupParams(BaseModel):
-    fit: bool = Field(False, description="Scale and centre the drawing in the sheet")
+    fit: bool = Field(False, description="Scale the drawing to the sheet, inside the margin")
     margin: float = Field(10.0, ge=0, description="Margin used by fit, mm")
+    align: Align = Field("c", description="PLA-1: where fit puts the drawing in the margins")
+    rotation: float = Field(
+        0.0, description="PLA-1: degrees, anticlockwise on the sheet, about the frame centre"
+    )
     scale: float = Field(100.0, gt=0, description="PLA-1: size in %, around the drawing centre")
     offset_x: float = Field(0.0, description="PLA-1: shift to the right, mm")
     offset_y: float = Field(0.0, description="PLA-1: shift upwards (machine Y), mm")
@@ -57,34 +70,91 @@ Frame = tuple[float, float, float, float]  # x0, y0, x1, y1 in mm
 
 @dataclass(frozen=True)
 class Transform:
-    """p -> p * k + t, on complex points in mm."""
+    """p -> p * k + t, on complex points in mm; a complex k also rotates."""
 
-    k: float = 1.0
+    k: complex = 1.0
     t: complex = 0j
 
-    def then(self, k: float, t: complex) -> Transform:
+    @property
+    def scale(self) -> float:
+        return abs(self.k)
+
+    def then(self, k: complex, t: complex) -> Transform:
         return Transform(self.k * k, self.t * k + t)
 
+    def apply(self, p: complex) -> complex:
+        return p * self.k + self.t
+
     def frame(self, f: Frame) -> Frame:
-        a = complex(f[0], f[1]) * self.k + self.t
-        b = complex(f[2], f[3]) * self.k + self.t
-        return (a.real, a.imag, b.real, b.imag)
+        """The frame placed, before its rotation: its centre moves, its sides scale."""
+        c = self.apply(complex((f[0] + f[2]) / 2, (f[1] + f[3]) / 2))
+        half = complex(f[2] - f[0], f[3] - f[1]) * self.scale / 2
+        return (c.real - half.real, c.imag - half.imag, c.real + half.real, c.imag + half.imag)
+
+    @property
+    def angle(self) -> float:
+        """Rotation in page space (Y down), radians: what a canvas rotates by."""
+        return float(np.angle(self.k))
 
 
 def placement(frame: Frame, params: CleanupParams, sheet: tuple[float, float]) -> Transform:
-    """Fit the frame to the sheet if asked, scale around its centre, then shift (PLA-1)."""
+    """Rotate the frame about its centre, fit it to the margins at its alignment if asked,
+    then scale around its centre and shift (PLA-1)."""
     width, height = sheet
-    tr = Transform()
+    x0, y0, x1, y1 = frame
+    w, h = max(x1 - x0, 1e-9), max(y1 - y0, 1e-9)
+    centre = complex((x0 + x1) / 2, (y0 + y1) / 2)
+    turned = params.rotation % 360 != 0
+    # anticlockwise on the sheet is clockwise in page space, whose Y points down
+    rot = complex(np.exp(-1j * np.radians(params.rotation))) if turned else 1.0
+    rw = w * abs(rot.real) + h * abs(rot.imag)  # extent of the turned frame
+    rh = w * abs(rot.imag) + h * abs(rot.real)
+    tr = Transform(rot, centre - centre * rot) if turned else Transform()
     if params.fit:
-        x0, y0, x1, y1 = frame
-        w, h = max(x1 - x0, 1e-9), max(y1 - y0, 1e-9)
-        s = min(max(width - 2 * params.margin, 1e-9) / w, max(height - 2 * params.margin, 1e-9) / h)
-        tr = Transform(s, complex((width - w * s) / 2, (height - h * s) / 2) - complex(x0, y0) * s)
-        frame = tr.frame(frame)
-    centre = complex((frame[0] + frame[2]) / 2, (frame[1] + frame[3]) / 2)
+        m = params.margin
+        s = min(max(width - 2 * m, 1e-9) / rw, max(height - 2 * m, 1e-9) / rh)
+        ax, ay = _ANCHOR[params.align]
+
+        def corner(size: float, extent: float, anchor: float) -> float:
+            if anchor == 0.5:
+                return (size - extent * s) / 2
+            return m if anchor == 0 else size - m - extent * s
+
+        top_left = complex(corner(width, rw, ax), corner(height, rh, ay))
+        if turned:
+            tr = Transform(rot * s, top_left + complex(rw, rh) * s / 2 - centre * rot * s)
+        else:
+            tr = Transform(s, top_left - complex(x0, y0) * s)
+    placed = tr.apply(centre)
     k = params.scale / 100
     shift = complex(params.offset_x, -params.offset_y)  # page Y points down
-    return tr.then(k, centre - centre * k + shift)
+    return tr.then(k, placed - placed * k + shift)
+
+
+@dataclass(frozen=True)
+class PlacementInfo:
+    """The placement as the free mode would give it, and the size of the frame on paper:
+    what the interface keeps when the drawing leaves the fit mode (moved by hand)."""
+
+    scale: float  # %, of the frame's own size
+    offset_x: float  # mm, to the right
+    offset_y: float  # mm, upwards
+    width: float  # mm, the turned frame on the paper
+    height: float
+
+
+def placement_info(frame: Frame, tr: Transform) -> PlacementInfo:
+    centre = complex((frame[0] + frame[2]) / 2, (frame[1] + frame[3]) / 2)
+    shift = tr.apply(centre) - centre
+    w, h = frame[2] - frame[0], frame[3] - frame[1]
+    c, s = abs(np.cos(tr.angle)), abs(np.sin(tr.angle))
+    return PlacementInfo(
+        scale=tr.scale * 100,
+        offset_x=shift.real,
+        offset_y=-shift.imag,
+        width=float((w * c + h * s) * tr.scale),
+        height=float((w * s + h * c) * tr.scale),
+    )
 
 
 def _endpoints(lines: list[Line]) -> np.ndarray:
@@ -405,6 +475,9 @@ def run_cleanup(
         record("result", "Résultat", kept)
         out_layers.append(replace(layer, lines=kept))
         removed_layers.append(replace(layer, lines=removed))
+    if not drawing.layers:  # nothing drawn (an empty composition): the steps exist, empty
+        for step_id, label in (("input", "Entrée"), ("result", "Résultat")):
+            record.steps[step_id] = Step(step_id, label)
     return CleanupResult(
         Drawing(out_layers), Drawing(removed_layers), transform, list(record.steps.values())
     )

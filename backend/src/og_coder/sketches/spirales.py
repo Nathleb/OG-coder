@@ -6,6 +6,8 @@ import numpy as np
 
 from og_coder.sketch import Sheet, param
 
+TITLE = "Spirales"
+
 PARAMS = [
     param("count", "Spirales", 7, 1, 100),
     param("spacing", "Écart des spires", 1.5, 0.3, 10, 0.1, "mm"),
