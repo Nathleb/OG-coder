@@ -408,6 +408,9 @@ export const sketches = {
       body: JSON.stringify({ code }),
     }),
   open: (name: string) => call<ImportResult>(`/api/sketches/${encodeURIComponent(name)}/open`, { method: 'POST' }),
+  /** The sketch drawn at its default settings; 404 when it fails or draws nothing. */
+  thumbnailUrl: (name: string, updated?: number) =>
+    `/api/sketches/${encodeURIComponent(name)}/thumbnail${updated === undefined ? '' : `?v=${updated}`}`,
   info: (docId: string) => call<SketchInfo>(`/api/sketch/${docId}`),
   setImage: (docId: string, file: File) => {
     const form = new FormData()
