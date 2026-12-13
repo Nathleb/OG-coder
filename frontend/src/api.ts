@@ -232,6 +232,7 @@ export interface ProjectInfo {
   input: string
   updated: string // ISO date
   thumbnail: boolean
+  sketch?: string | null // the sketch of the sketches folder the project follows
 }
 
 export interface OpenedProject {
@@ -319,8 +320,17 @@ export const api = {
   generators: () => call<GeneratorSpec[]>('/api/generators'),
   effects: () => call<EffectCatalogue>('/api/effects'),
   projects: () => call<ProjectInfo[]>('/api/projects'),
-  saveProject: (docId: string, name: string, settings: Settings, thumbnail: string | null) =>
-    post<ProjectInfo>('/api/projects', { doc_id: docId, name, settings, thumbnail }),
+  /** Creates a project (name, made unique by the server) or saves an existing one (slug). */
+  saveProject: (
+    docId: string,
+    target: { name: string } | { slug: string },
+    settings: Settings,
+    thumbnail: string | null,
+  ) => post<ProjectInfo>('/api/projects', { doc_id: docId, ...target, settings, thumbnail }),
+  renameProject: (slug: string, name: string) =>
+    post<ProjectInfo>(`/api/projects/${encodeURIComponent(slug)}/rename`, { name }),
+  deleteProject: (slug: string) =>
+    call<ProjectInfo[]>(`/api/projects/${encodeURIComponent(slug)}`, { method: 'DELETE' }),
   openProject: (slug: string) =>
     call<OpenedProject>(`/api/projects/${encodeURIComponent(slug)}/open`, { method: 'POST' }),
   thumbnailUrl: (p: ProjectInfo) => `/api/projects/${encodeURIComponent(p.slug)}/apercu.png?v=${encodeURIComponent(p.updated)}`,
