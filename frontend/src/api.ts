@@ -394,6 +394,7 @@ export type SketchKind = 'blank' | 'shader' | 'composition'
 export interface SketchFile {
   name: string
   updated: number
+  title: string // its TITLE, else made from the file name
 }
 
 /** GNR-2, GNR-3: an open sketch; the version changes when its file is saved. */

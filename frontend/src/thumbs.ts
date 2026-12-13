@@ -1,6 +1,7 @@
 // Static thumbnails of frontend/public/thumbs/, rendered by backend/scripts/thumbnails.py:
 // dark ink on a transparent background (invert them in the dark theme with a CSS filter).
 // The sketches of the user's folder have dynamic ones: api.sketches.thumbnailUrl.
+import { useEffect, useState } from 'react'
 
 export type ThumbCategory = 'techniques' | 'effects' | 'modifiers' | 'examples'
 
@@ -43,4 +44,17 @@ export function thumbId(idx: ThumbIndex, category: ThumbCategory, item: string):
     return position < 0 ? null : String(position)
   }
   return idx[category].includes(item) ? item : null
+}
+
+/** The thumbnail index, once loaded; null until then or when there is none. */
+export function useThumbIndex(): ThumbIndex | null {
+  const [idx, setIdx] = useState<ThumbIndex | null>(null)
+  useEffect(() => {
+    let live = true
+    void loadThumbIndex().then((i) => live && setIdx(i))
+    return () => {
+      live = false
+    }
+  }, [])
+  return idx
 }

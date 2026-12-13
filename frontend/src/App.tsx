@@ -38,7 +38,7 @@ import { sketchTitle } from './text'
 import { duration, LAYER_COLORS, SHORT_OVERLAY } from './geometry'
 import { Preview, type PreviewHandle, type PreviewOptions } from './Preview'
 import { CleanupSettings, ExportSettings, ImageSettings, LiftTarget, MachineSettings, PlacementSettings } from './panels'
-import { PresetPanel } from './projects'
+import { TracesHead } from './projects'
 import { CALIBRATION_SKETCH, Home } from './home'
 import { DetailsDrawer, StatusBar } from './statusBar'
 import { firstStep, stepsFor, viewFor, viewLabel, type StepId } from './steps'
@@ -97,6 +97,12 @@ export default function App() {
   const [entries, setEntries] = useState<NotebookEntry[]>([])
   const [sketchFiles, setSketchFiles] = useState<SketchFile[]>([])
   const [sketchInfo, setSketchInfo] = useState<SketchInfo | null>(null)
+  // the title of a sketch file: its TITLE, with accents, else made from the file name
+  const titles = useRef(new Map<string, string>())
+  useEffect(() => {
+    titles.current = new Map(sketchFiles.map((f) => [f.name, f.title]))
+  }, [sketchFiles])
+  const titleOf = (file: string) => sketchFiles.find((f) => f.name === file)?.title ?? sketchTitle(file)
   // a sketch that fails to load keeps the settings of its last good version on screen, so
   // the sidebar does not jump while the code is being typed
   const takeSketchInfo = useCallback(
@@ -109,6 +115,10 @@ export default function App() {
   )
   const [sketch, setSketch] = useState<Record<string, ParamValue>>({ seed: 1 }) // GNR-3
   const [composition, setComposition] = useState<Couche[] | null>(null) // CMP-1
+  // the selected item of the outlines, kept across recomputes and steps
+  const [selectedLayer, setSelectedLayer] = useState(0)
+  const [selectedCouche, setSelectedCouche] = useState<string | null>(null)
+  const [chosenPreset, setChosenPreset] = useState('')
   const [catalogue, setCatalogue] = useState<EffectCatalogue | null>(null) // CMP-2, CMP-3
   // APE-5: settings and result kept to compare with the current ones
   const [instant, setInstant] = useState<{
@@ -342,7 +352,8 @@ export default function App() {
         await api.saveProject(doc.doc_id, { slug: project.slug }, settings, thumbnail)
       } else {
         creating.current = doc.doc_id
-        const name = newName.current ?? (doc.kind === 'sketch' ? sketchTitle(doc.name) : stemOf(doc.name))
+        const name =
+          newName.current ?? (doc.kind === 'sketch' ? (titles.current.get(doc.name) ?? sketchTitle(doc.name)) : stemOf(doc.name))
         const info = await api.saveProject(doc.doc_id, { name }, settings, thumbnail)
         if (latest.current.doc?.doc_id !== doc.doc_id) return // closed meanwhile
         setProject({ slug: info.slug, name: info.name })
@@ -389,6 +400,9 @@ export default function App() {
         setSimulate(false)
         setSketch({ seed: 1 })
         setComposition(startWith)
+        setSelectedLayer(0)
+        setSelectedCouche(startWith?.[0]?.uid ?? null)
+        setChosenPreset('')
         setSketchInfo(null)
         resetHistory()
         setProject(null)
@@ -420,6 +434,9 @@ export default function App() {
         setLayers(st.layers)
         setSketch(st.sketch ?? { seed: 1 })
         setComposition(st.composition ?? null)
+        setSelectedLayer(0)
+        setSelectedCouche(st.composition?.[0]?.uid ?? null)
+        setChosenPreset('')
         setSketchInfo(null)
         setPreview((p) => ({ ...p, visible: {} }))
         goTo(firstStep(opened.document))
@@ -531,6 +548,7 @@ export default function App() {
   }
 
   const applyPreset = (preset: Preset) => {
+    setChosenPreset(preset.name)
     setCleanup(preset.cleanup)
     setImage(preset.image)
     setLayers(preset.layers)
@@ -539,6 +557,8 @@ export default function App() {
   const savePreset = async (name: string) => {
     try {
       setPresets(await api.savePreset({ name, builtin: false, cleanup, image, layers }))
+      setChosenPreset(name)
+      notify(`Préréglage « ${name} » enregistré`)
     } catch (e) {
       setError((e as Error).message)
     }
@@ -547,6 +567,31 @@ export default function App() {
   const deletePreset = async (name: string) => {
     if (!confirm(`Supprimer le préréglage « ${name} » ?`)) return
     setPresets(await api.deletePreset(name))
+    setChosenPreset('')
+  }
+
+  // the variants grid with every technique in place of one (or added) on the current image
+  const compareTechniques = (layer: number, technique: number | null) => {
+    const look = { cleanup, image, layers, sketch, composition }
+    setVariants(
+      generators.map((g) => ({
+        label: g.name,
+        look: {
+          ...look,
+          layers: layers.map((l, i) =>
+            i !== layer
+              ? l
+              : {
+                  ...l,
+                  generators:
+                    technique === null
+                      ? [...l.generators, defaults(g)]
+                      : l.generators.map((c, k) => (k === technique ? defaults(g) : c)),
+                },
+          ),
+        },
+      })),
+    )
   }
 
   // GEN-12: one layer per dominant colour, with the techniques of the first layer
@@ -988,7 +1033,7 @@ export default function App() {
         doc={
           doc
             ? {
-                name: project?.name ?? (isSketch ? sketchTitle(doc.name) : stemOf(doc.name)),
+                name: project?.name ?? (isSketch ? titleOf(doc.name) : stemOf(doc.name)),
                 canRename: project !== null,
                 onRename: (name) => void renameProject(name),
                 save,
@@ -1094,22 +1139,28 @@ export default function App() {
         <Group orientation="horizontal" className="workspace" id="og-main" {...mainLayout}>
           <Panel id="side" defaultSize={320} minSize={290} maxSize="50%">
             <aside className="sidebar">
-              {stepTitle && <h1 className="step-title">{stepTitle}</h1>}
+              {stepTitle && current !== 'sketch' && current !== 'traces' && (
+                <h1 className="step-title">{stepTitle}</h1>
+              )}
               {current === 'sketch' && (
-                <section>
-                  <SketchPanel
-                    info={sketchInfo}
-                    values={sketch}
-                    onChange={setSketch}
-                    onImage={setSketchImage}
-                    editorOpen={codeOpen}
-                    name={doc.name}
-                    composition={composition}
-                    onComposition={setComposition}
-                    catalogue={catalogue}
-                    imageSettings={<ImageSettings image={image} setImage={setImage} setImg={setImg} />}
-                  />
-                </section>
+                <SketchPanel
+                  info={sketchInfo}
+                  values={sketch}
+                  onChange={setSketch}
+                  onImage={setSketchImage}
+                  editorOpen={codeOpen}
+                  onEditor={() => setCodeOpen(!codeOpen)}
+                  file={doc.name}
+                  title={project?.name ?? titleOf(doc.name)}
+                  composition={composition}
+                  onComposition={setComposition}
+                  catalogue={catalogue}
+                  sketchFiles={sketchFiles}
+                  selected={selectedCouche}
+                  onSelect={setSelectedCouche}
+                  imageUrl={result?.image?.original_url ?? null}
+                  imageSettings={<ImageSettings image={image} setImage={setImage} setImg={setImg} />}
+                />
               )}
 
               {current === 'image' && (
@@ -1120,18 +1171,30 @@ export default function App() {
 
               {current === 'traces' && (
                 <>
+                  <TracesHead
+                    title={stepTitle ?? 'Tracés'}
+                    presets={presets}
+                    chosen={chosenPreset}
+                    onApply={applyPreset}
+                    onSave={(name) => void savePreset(name)}
+                    onDelete={(name) => void deletePreset(name)}
+                  />
                   <section>
-                    <h2>Préréglages</h2>
-                    <PresetPanel presets={presets} onApply={applyPreset} onSave={savePreset} onDelete={deletePreset} />
-                  </section>
-                  <section>
-                    <h2>Calques et techniques</h2>
                     <LayersEditor
                       layers={layers}
                       onChange={setLayers}
                       generators={generators}
                       mmPerPx={mmPerPx}
                       onSeparate={separateColors}
+                      selected={selectedLayer}
+                      onSelect={setSelectedLayer}
+                      hidden={Object.fromEntries(
+                        Object.entries(preview.visible).map(([id, on]) => [Number(id), on === false]),
+                      )}
+                      onToggleVisible={(id) =>
+                        setPreview((p) => ({ ...p, visible: { ...p.visible, [id]: p.visible[id] === false } }))
+                      }
+                      onCompare={compareTechniques}
                     />
                   </section>
                 </>
@@ -1139,10 +1202,7 @@ export default function App() {
 
               {current === 'cleanup' && (
                 <>
-                  <section>
-                    <CleanupSettings cleanup={cleanup} set={set} />
-                  </section>
-                  <section>
+                  <section className="lift-target">
                     <h2>Objectif de levées</h2>
                     <LiftTarget
                       target={target}
@@ -1154,6 +1214,7 @@ export default function App() {
                       setCleanup={setCleanup}
                     />
                   </section>
+                  <CleanupSettings cleanup={cleanup} set={set} />
                 </>
               )}
 
