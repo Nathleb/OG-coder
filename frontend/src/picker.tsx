@@ -1,6 +1,7 @@
 // The picker of techniques, effects, sketches, examples and modifiers: a floating grid of
 // cards, each a thumbnail, a name and one line, in groups and optionally in tabs. Arrows
-// move between cards, Entrée picks, Échap closes; hovering a card enlarges its picture.
+// move between cards, Entrée picks, Échap closes; hovering a card enlarges its picture. A search
+// field filters the cards by name and description, accents ignored; Entrée in it picks the first.
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { Floating } from './floating'
 
@@ -47,6 +48,16 @@ export function Thumb({ thumb, className }: { thumb: ThumbSource | null; classNa
   )
 }
 
+/** Lower case without accents, so that "metaballes" finds "Métaballes". */
+function plain(text: string): string {
+  return text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+}
+
+function matches(item: PickItem, words: string[]): boolean {
+  const text = plain(`${item.name} ${item.line} ${item.title ?? ''}`)
+  return words.every((w) => text.includes(w))
+}
+
 function groupsOf(items: PickItem[]): [string, PickItem[]][] {
   const out = new Map<string, PickItem[]>()
   for (const item of items) out.set(item.group, [...(out.get(item.group) ?? []), item])
@@ -89,26 +100,62 @@ export function CardPicker(props: {
 }) {
   const [tab, setTab] = useState(props.tab ?? props.tabs[0]?.id)
   const current = props.tabs.find((t) => t.id === tab) ?? props.tabs[0]
-  const groups = useMemo(() => groupsOf(current?.items ?? []), [current])
+  const [query, setQuery] = useState('')
+  const groups = useMemo(() => {
+    const words = plain(query).split(/\s+/).filter(Boolean)
+    return groupsOf((current?.items ?? []).filter((item) => matches(item, words)))
+  }, [current, query])
   const flat = useMemo(() => groups.flatMap(([, items]) => items), [groups])
   const [active, setActive] = useState(() => Math.max(0, flat.findIndex((i) => i.id === props.value)))
   const grid = useRef<HTMLDivElement>(null)
+  const search = useRef<HTMLInputElement>(null)
+  // the search field has the focus first; the cards take it once the arrows reach them
+  const inCards = useRef(false)
 
-  // the active card has the focus, so the arrows and Entrée act on it
-  // (on the next frame: the panel is hidden until it is placed, and hidden cards take no focus)
+  // the focused element follows the keyboard (on the next frame: the panel is hidden until it
+  // is placed, and hidden elements take no focus)
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
+      if (!inCards.current) {
+        search.current?.focus()
+        return
+      }
       const cards = grid.current?.querySelectorAll<HTMLElement>('.pick-card')
       cards?.[active]?.focus()
     })
     return () => cancelAnimationFrame(frame)
   }, [active, tab])
 
+  const toCards = (index: number) => {
+    inCards.current = true
+    setActive(index)
+    // the same index does not rerun the effect: focus now
+    grid.current?.querySelectorAll<HTMLElement>('.pick-card')[index]?.focus()
+  }
+
   const onKey = (e: KeyboardEvent) => {
+    if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey && e.key !== ' ') {
+      // typing on a card goes on in the search field
+      e.preventDefault()
+      inCards.current = false
+      setQuery((q) => q + e.key)
+      search.current?.focus()
+      return
+    }
     if (!e.key.startsWith('Arrow')) return
     e.preventDefault()
     const cards = [...(grid.current?.querySelectorAll<HTMLElement>('.pick-card') ?? [])]
     setActive(neighbour(cards, active, e.key))
+  }
+
+  const onSearchKey = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter' && flat.length > 0) {
+      e.preventDefault()
+      pick(flat[0])
+    } else if (e.key === 'ArrowDown' && flat.length > 0) {
+      e.preventDefault()
+      toCards(0)
+    }
   }
 
   const pick = (item: PickItem) => {
@@ -138,6 +185,7 @@ export function CardPicker(props: {
                 onClick={() => {
                   setTab(t.id)
                   setActive(0)
+                  inCards.current = false
                 }}
               >
                 {t.label}
@@ -145,9 +193,22 @@ export function CardPicker(props: {
             ))}
           </div>
         )}
+        <input
+          ref={search}
+          type="search"
+          className="pick-search"
+          placeholder="Rechercher…"
+          aria-label="Rechercher"
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value)
+            setActive(0)
+          }}
+          onKeyDown={onSearchKey}
+        />
       </div>
       <div className="pick-body" ref={grid} onKeyDown={onKey} role="listbox" aria-label={props.title}>
-        {flat.length === 0 && <p className="muted small pick-empty">{current?.empty ?? 'Rien à choisir.'}</p>}
+        {flat.length === 0 && <p className="muted small pick-empty">{query ? `Rien ne correspond à « ${query} ».` : (current?.empty ?? 'Rien à choisir.')}</p>}
         {groups.map(([group, items]) => (
           <section key={group} className="pick-group">
             {group && <h3>{group}</h3>}
@@ -163,7 +224,10 @@ export function CardPicker(props: {
                     tabIndex={index === active ? 0 : -1}
                     className={`pick-card${item.id === props.value ? ' selected' : ''}`}
                     title={item.title}
-                    onFocus={() => setActive(index)}
+                    onFocus={() => {
+                      inCards.current = true
+                      setActive(index)
+                    }}
                     onClick={() => pick(item)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') {
