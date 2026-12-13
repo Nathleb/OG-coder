@@ -90,6 +90,11 @@ const API: Snippet[] = [
   { label: 'sheet.circle', code: 'sheet.circle(cx, cy, r)', detail: 'un cercle, centre et rayon en mm' },
   { label: 'sheet.rect', code: 'sheet.rect(x, y, w, h)', detail: 'un rectangle' },
   { label: 'sheet.layer', code: 'sheet.layer(2)', detail: 'les tracés suivants vont au calque 2 (un stylo)' },
+  {
+    label: 'sheet.layer servo',
+    code: 'sheet.layer(2, name="Appuyé", servo=300, feed=1200)',
+    detail: 'calque 2 nommé, stylo baissé par M3 S300 (appui du servo), tracé à 1200 mm/min',
+  },
   { label: 'sheet.gray', code: 'sheet.gray(x, y)', detail: "gris de l'image jointe : 0 noir, 1 blanc" },
   {
     label: 'sheet.render',

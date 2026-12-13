@@ -1,7 +1,7 @@
 // Timeline of the plot in its real order, for the animated simulation (APE-4).
 // Same timing model as the backend estimate (stats.py): travel at G0 speed, drawing at
-// the feed, a servo dwell after each pen down and pen up. Pen change pauses join it
-// with the pen library (STY).
+// the feed (the layer's own when it sets one), a servo dwell after each pen down and pen
+// up. Pen change pauses join it with the pen library (STY).
 import type { ProcessResult } from './api'
 
 export interface Timing {
@@ -17,6 +17,7 @@ interface TimedLine {
   drawStart: number // s, pen down and dwell done
   end: number // s, last point reached
   cum: Float64Array // length from the start to each point, mm
+  feed: number // mm/s, the layer's or the profile's
 }
 
 interface Chunk {
@@ -37,13 +38,13 @@ const CHUNK = 200 // lines per prebuilt path
 
 export function buildTimeline(result: ProcessResult, timing: Timing): Timeline {
   const home = { x: 0, y: result.sheet[1] }
-  const feed = timing.feed / 60
   const travel = timing.travel / 60
   const lines: TimedLine[] = []
   const chunks: Chunk[] = []
   let pen = home
   let t = 0
   result.layers.forEach((layer, li) => {
+    const feed = (layer.feed ?? timing.feed) / 60
     for (const flat of layer.lines) {
       const travelStart = t
       t += Math.hypot(flat[0] - pen.x, flat[1] - pen.y) / travel + timing.dwell
@@ -53,7 +54,7 @@ export function buildTimeline(result: ProcessResult, timing: Timing): Timeline {
         cum[i] = cum[i - 1] + Math.hypot(flat[2 * i] - flat[2 * i - 2], flat[2 * i + 1] - flat[2 * i - 1])
       }
       t += cum[cum.length - 1] / feed
-      lines.push({ flat, layer: li, travelStart, drawStart, end: t, cum })
+      lines.push({ flat, layer: li, travelStart, drawStart, end: t, cum, feed })
       t += timing.dwell
       pen = { x: flat[flat.length - 2], y: flat[flat.length - 1] }
       const last = chunks[chunks.length - 1]
@@ -92,7 +93,6 @@ export function drawAt(
   ctx: CanvasRenderingContext2D,
   tl: Timeline,
   t: number,
-  feed: number,
   color: (layer: number) => string,
   px: number,
 ) {
@@ -113,7 +113,7 @@ export function drawAt(
   const line = tl.lines[j]
   if (line && t >= line.drawStart) {
     // drawing line j: up to the distance covered since the pen went down
-    const dist = ((t - line.drawStart) * feed) / 60
+    const dist = (t - line.drawStart) * line.feed
     let k = 1
     while (k < line.cum.length - 1 && line.cum[k] < dist) k++
     const f = Math.min(1, (dist - line.cum[k - 1]) / (line.cum[k] - line.cum[k - 1] || 1))

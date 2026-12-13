@@ -423,6 +423,7 @@ export function MachineSettings({
             <span>Stylo levé</span>
             <input value={editProfile.pen_up} onChange={(e) => setEditProfile({ ...editProfile, pen_up: e.target.value })} />
           </label>
+          <NumberField label="S maximal du servo ($30)" step={10} min={1} slider={false} help="Valeur S la plus haute du M3 ; un G-code qui la dépasse est refusé à l'export." value={editProfile.servo_max} onChange={(v) => setEditProfile({ ...editProfile, servo_max: v })} />
           <NumberField label="Temporisation servo" unit="s" step={0.05} value={editProfile.servo_dwell} onChange={(v) => setEditProfile({ ...editProfile, servo_dwell: v })} />
           <NumberField label="Vitesse de tracé" unit="mm/min" step={100} value={editProfile.feed} onChange={(v) => setEditProfile({ ...editProfile, feed: v })} />
           <NumberField label="Vitesse à vide ($110)" unit="mm/min" step={100} value={editProfile.travel_speed} onChange={(v) => setEditProfile({ ...editProfile, travel_speed: v })} />

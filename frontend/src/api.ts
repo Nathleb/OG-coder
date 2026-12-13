@@ -161,6 +161,7 @@ export interface MachineProfile {
   height: number
   pen_down: string
   pen_up: string
+  servo_max: number // highest S of M3 ($30)
   servo_dwell: number
   feed: number
   travel_speed: number
@@ -199,6 +200,8 @@ export interface LayerGeometry {
   id: number
   name: string
   color?: string | null // GEN-12
+  servo?: number | null // S of the pen down; null: the profile's
+  feed?: number | null // drawing speed, mm/min; null: the profile's
   lines: number[][] // flat [x0, y0, x1, y1, ...]
 }
 

@@ -966,7 +966,11 @@ export default function App() {
                     dot={l.color ?? LAYER_COLORS[i % LAYER_COLORS.length]}
                     on={preview.visible[l.id] !== false}
                     onChange={(v) => setPreview((p) => ({ ...p, visible: { ...p.visible, [l.id]: v } }))}
-                    hint="Afficher ou masquer ce calque"
+                    hint={
+                      'Afficher ou masquer ce calque' +
+                      (l.servo != null ? ` · stylo baissé M3 S${l.servo}` : '') +
+                      (l.feed != null ? ` · vitesse ${l.feed} mm/min` : '')
+                    }
                   />
                 ))}
               {result.layers.length > 1 && <span className="sep" />}
@@ -1079,7 +1083,13 @@ export default function App() {
                         />
                         <details className="more">
                           <summary>Toutes les statistiques{result.after.layers.length > 1 ? ', par calque' : ''}</summary>
-                          <StatsTable before={result.before} after={result.after} alert={smallAlert} feed={profile?.feed ?? 1500} />
+                          <StatsTable
+                            before={result.before}
+                            after={result.after}
+                            alert={smallAlert}
+                            feed={profile?.feed ?? 1500}
+                            pens={Object.fromEntries(result.layers.map((l) => [l.id, l]))}
+                          />
                         </details>
                       </div>
                       <Histogram before={result.before.lengths} after={result.after.lengths} minLength={cleanup.min_length} />
