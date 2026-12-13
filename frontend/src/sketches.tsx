@@ -1,9 +1,9 @@
 // Generative workshop (ENT-4, GNR-1 to GNR-5): the sketches folder, and the settings of the
 // open sketch built from its declared parameters, with a new seed button.
 import { useState } from 'react'
-import type { ParamValue, SketchFile, SketchInfo } from './api'
+import type { Couche, EffectCatalogue, ParamValue, SketchFile, SketchInfo, SketchKind } from './api'
+import { CompositionEditor } from './composition'
 import { NumberField } from './fields'
-import { GeneratorFields } from './layers'
 
 const MAX_SEED = 9999
 
@@ -48,7 +48,7 @@ export function SketchCards({ files, onOpen }: { files: SketchFile[]; onOpen: (n
 export function SketchGallery(props: {
   files: SketchFile[]
   onOpen: (name: string) => void
-  onCreate: (name: string, shader: boolean) => void
+  onCreate: (name: string, kind: SketchKind) => void
 }) {
   const [name, setName] = useState('')
   return (
@@ -64,18 +64,27 @@ export function SketchGallery(props: {
       </ul>
       <div className="row">
         <input value={name} placeholder="Nom du sketch" onChange={(e) => setName(e.target.value)} />
-        <button disabled={!name.trim()} onClick={() => props.onCreate(name.trim(), false)} title="Un sketch qui dessine des traits">
+        <button disabled={!name.trim()} onClick={() => props.onCreate(name.trim(), 'blank')} title="Un sketch qui dessine des traits">
           Feuille vide
         </button>
-        <button disabled={!name.trim()} onClick={() => props.onCreate(name.trim(), true)} title="Un sketch qui calcule un gris par point, tracé par une technique">
+        <button disabled={!name.trim()} onClick={() => props.onCreate(name.trim(), 'shader')} title="Un sketch qui calcule un gris par point, tracé par une technique">
           Shader
+        </button>
+        <button
+          disabled={!name.trim()}
+          onClick={() => props.onCreate(name.trim(), 'composition')}
+          title="Des couches d'effets empilées, sans code"
+        >
+          Composition
         </button>
       </div>
       <p className="help">
         GNR-1 : un sketch est un fichier Python avec PARAMS et draw(sheet, p, rng), rangé dans
         Documents\OG-coder\Sketches. Un fichier .py importé y est copié. « Feuille vide » (ENT-4) crée un sketch qui
         trace des traits ; « Shader » un sketch où une fonction donne le gris de chaque point, tracé ensuite par une
-        technique (courbes de niveau, hachures, pointillisme…). Le bouton Code ou la touche E ouvre l'éditeur.
+        technique (courbes de niveau, hachures, pointillisme…) ; « Composition » une pile de couches d'effets (texte,
+        mosaïques, réaction-diffusion, croissance…) sans code. Tout sketch peut aussi recevoir des couches. Le bouton Code
+        ou la touche E ouvre l'éditeur.
       </p>
     </>
   )
@@ -87,10 +96,13 @@ export function SketchPanel(props: {
   onChange: (values: Record<string, ParamValue>) => void
   onImage: (file: File | null) => void
   editorOpen: boolean // the editor shows the error on its line
+  name: string
+  composition: Couche[] | null
+  onComposition: (couches: Couche[] | null) => void
+  catalogue: EffectCatalogue | null
 }) {
   const { info, values } = props
   const seed = Number(values.seed ?? 1)
-  const spec = info && { id: 'sketch', name: '', description: '', params: info.params }
   return (
     <>
       {info?.path && (
@@ -114,14 +126,15 @@ export function SketchPanel(props: {
           Nouvelle graine
         </button>
       </div>
-      {spec && (
-        <GeneratorFields
-          spec={spec}
-          values={values}
-          mmPerPx={null}
-          onChange={(name, v) => props.onChange({ ...values, [name]: v })}
-        />
-      )}
+      <CompositionEditor
+        couches={props.composition}
+        onChange={props.onComposition}
+        catalogue={props.catalogue}
+        selfName={label(props.name)}
+        selfParams={info?.params ?? []}
+        selfValues={values}
+        onSelfChange={props.onChange}
+      />
       <div className="row">
         <label className="button">
           {info?.has_image ? "Changer l'image" : 'Joindre une image'}
@@ -144,7 +157,7 @@ export function SketchPanel(props: {
       </div>
       <p className="help">
         GNR-4 : le sketch lit l'image avec sheet.gray(x, y), après les réglages d'image. Le sketch « trame_image » de la
-        galerie s'en sert.
+        galerie s'en sert, comme les effets qui suivent un gris (« Image jointe »).
       </p>
     </>
   )

@@ -96,6 +96,21 @@ const API: Snippet[] = [
     code: 'sheet.render(shade, "levels", step=0.5, levels=12)',
     detail: 'shader : shade(x, y) donne un gris, une technique le trace',
   },
+  {
+    label: 'sheet.text',
+    code: 'sheet.text("Bonjour", 20, 30, size=12, font="futural", align="left", angle=0)',
+    detail: "texte d'un seul trait (polices Hershey), y au milieu des lettres",
+  },
+  {
+    label: 'sheet.effect',
+    code: 'sheet.effect("packing", rng, r_max=20, fill=2)',
+    detail: "un effet des couches : packing, reaction, growth, glyphs, text_path, veins…",
+  },
+  {
+    label: 'sheet.set_region',
+    code: 'sheet.set_region(lambda z: abs(z - complex(150, 105)) < 60)',
+    detail: 'la surface du dessin, pour les masques des couches au-dessus',
+  },
   { label: 'sheet.width', code: 'sheet.width', detail: 'largeur de la feuille, mm' },
   { label: 'sheet.height', code: 'sheet.height', detail: 'hauteur de la feuille, mm' },
   { label: 'noise', code: 'noise(x / 50, y / 50, seed)', detail: 'bruit lisse, environ -1 à 1' },

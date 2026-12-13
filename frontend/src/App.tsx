@@ -8,7 +8,10 @@ import {
   notebook,
   sketches,
   type CleanupParams,
+  type Couche,
+  type EffectCatalogue,
   type ParamValue,
+  type SketchKind,
   type SketchFile,
   type SketchInfo,
   type NotebookEntry,
@@ -94,6 +97,8 @@ export default function App() {
     [],
   )
   const [sketch, setSketch] = useState<Record<string, ParamValue>>({ seed: 1 }) // GNR-3
+  const [composition, setComposition] = useState<Couche[] | null>(null) // CMP-1
+  const [catalogue, setCatalogue] = useState<EffectCatalogue | null>(null) // CMP-2, CMP-3
   // APE-5: settings and result kept to compare with the current ones
   const [instant, setInstant] = useState<{
     docId: string
@@ -135,12 +140,16 @@ export default function App() {
     goTo(keep && doc ? firstStep(doc) : next === 'workshop' ? 'sketches' : 'entry')
   }
 
-  const snapshot = useMemo(() => ({ cleanup, image, layers, sketch }), [cleanup, image, layers, sketch])
+  const snapshot = useMemo(
+    () => ({ cleanup, image, layers, sketch, composition }),
+    [cleanup, image, layers, sketch, composition],
+  )
   const restore = useCallback((snap: typeof snapshot) => {
     setCleanup(snap.cleanup)
     setImage(snap.image)
     setLayers(snap.layers)
     setSketch(snap.sketch)
+    setComposition(snap.composition)
   }, [])
   const history = useHistory(snapshot, restore)
   const resetHistory = history.reset
@@ -194,6 +203,14 @@ export default function App() {
       .catch((e: Error) => setError(e.message))
   }, [])
 
+  // CMP-2: the effects a couche can draw, the sketches of the folder among them
+  useEffect(() => {
+    api
+      .effects()
+      .then(setCatalogue)
+      .catch(() => setCatalogue(null))
+  }, [sketchFiles])
+
   const profile = profiles.find((p) => p.id === profileId)
   const timing = useMemo(
     () => (profile ? { feed: profile.feed, travel: profile.travel_speed, dwell: profile.servo_dwell } : undefined),
@@ -201,7 +218,7 @@ export default function App() {
   )
   const shot = instant && instant.docId === doc?.doc_id ? instant : null
   const stem = (doc?.name ?? 'dessin').replace(/\.[^.]+$/, '') // EXP-4: PNG file name
-  const settings: Settings = { profile_id: profileId, cleanup, image, layers, sketch }
+  const settings: Settings = { profile_id: profileId, cleanup, image, layers, sketch, composition }
   const sketchVersion = sketchInfo?.version
   // size on the paper of one pixel of the working image, to show px settings in mm
   const mmPerPx =
@@ -221,7 +238,7 @@ export default function App() {
       api
         .process(
           doc.doc_id,
-          { profile_id: profileId, cleanup, image, layers, sketch },
+          { profile_id: profileId, cleanup, image, layers, sketch, composition },
           viewStep === 'image' ? null : viewStep,
           ctrl.signal,
         )
@@ -242,7 +259,7 @@ export default function App() {
     }, 200)
     return () => clearTimeout(timer)
     // sketchVersion: an edited sketch file recomputes (GNR-2)
-  }, [doc, profileId, cleanup, image, layers, sketch, sketchVersion, viewStep])
+  }, [doc, profileId, cleanup, image, layers, sketch, composition, sketchVersion, viewStep])
 
   // GNR-2: follow the sketch file; a new version reloads its parameters and recomputes
   useEffect(() => {
@@ -282,7 +299,7 @@ export default function App() {
   }
 
   const importFrom = useCallback(
-    async (load: () => Promise<ImportResult>) => {
+    async (load: () => Promise<ImportResult>, startWith: Couche[] | null = null) => {
       setError(null)
       setLift(null)
       setResult(null)
@@ -300,6 +317,7 @@ export default function App() {
         setProjectName(res.name.replace(/\.[^.]+$/, ''))
         setProjectMsg(null)
         setSketch({ seed: 1 })
+        setComposition(startWith)
         setSketchInfo(null)
         resetHistory()
         setDoc(res)
@@ -312,7 +330,8 @@ export default function App() {
   )
 
   const openSketch = (name: string) => void importFrom(() => sketches.open(name))
-  const createSketch = (name: string, shader: boolean) => void importFrom(() => sketches.create(name, shader))
+  const createSketch = (name: string, kind: SketchKind) =>
+    void importFrom(() => sketches.create(name, kind), kind === 'composition' ? [] : null)
   const setSketchImage = async (file: File | null) => {
     if (!doc) return
     try {
@@ -335,6 +354,7 @@ export default function App() {
       setImage(st.image)
       setLayers(st.layers)
       setSketch(st.sketch ?? { seed: 1 })
+      setComposition(st.composition ?? null)
       setSketchInfo(null)
       setPreview((p) => ({ ...p, visible: {} }))
       setMode(opened.document.kind === 'sketch' ? 'workshop' : 'file')
@@ -373,6 +393,7 @@ export default function App() {
     setImage(v.look.image)
     setLayers(v.look.layers)
     setSketch(v.look.sketch)
+    setComposition(v.look.composition ?? null)
     setVariants(null)
   }
 
@@ -729,6 +750,10 @@ export default function App() {
                   onChange={setSketch}
                   onImage={setSketchImage}
                   editorOpen={codeOpen}
+                  name={doc?.name ?? ''}
+                  composition={composition}
+                  onComposition={setComposition}
+                  catalogue={catalogue}
                 />
               </section>
             )}
@@ -834,7 +859,7 @@ export default function App() {
                 <h2>Variantes</h2>
                 <VariantsPanel
                   key={doc.doc_id}
-                  look={{ cleanup, image, layers, sketch }}
+                  look={{ cleanup, image, layers, sketch, composition }}
                   presets={presets}
                   generators={generators}
                   sketchParams={doc.kind === 'sketch' ? (sketchInfo?.params ?? []) : null}

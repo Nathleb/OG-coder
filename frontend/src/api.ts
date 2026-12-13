@@ -66,13 +66,13 @@ export const DEFAULT_IMAGE: ImageParams = {
   clahe: 0,
 }
 
-export type ParamValue = number | boolean
+export type ParamValue = number | boolean | string
 
 /** A generator parameter, as the generator declares it (GEN-1). */
 export interface ParamSpec {
   name: string
   label: string
-  type: 'float' | 'int' | 'bool'
+  type: 'float' | 'int' | 'bool' | 'text'
   default: ParamValue
   min: number | null
   max: number | null
@@ -110,6 +110,48 @@ export interface Settings {
   image: ImageParams
   layers: LayerSettings[]
   sketch: Record<string, ParamValue> // GNR-3: sketch parameters and the seed
+  composition?: Couche[] | null // CMP-1: the couches of a sketch; null draws the sketch alone
+}
+
+/** CMP-1: an effect or a modifier and its settings. */
+export interface Step {
+  id: string // 'self', 'sketch:<file>.py' or a built-in effect; a modifier id
+  params: Record<string, ParamValue>
+}
+
+export type CoucheMode = 'draw' | 'cover' | 'clip' | 'cut'
+
+/** CMP-1: a couche of the composition, the first of the list on top. */
+export interface Couche {
+  uid: string
+  effect: Step
+  mode: CoucheMode
+  gap: number // mm, silhouette widened by this
+  pen: number // 0: the layers of the effect
+  seed: number
+  visible: boolean
+  modifiers: Step[]
+}
+
+/** CMP-2, CMP-3: a built-in effect, a sketch of the folder, or a modifier. */
+export interface EffectSpec {
+  id: string
+  name: string
+  category: string
+  description: string
+  params: ParamSpec[]
+}
+
+export interface CompositionExample {
+  name: string
+  description: string
+  couches: Couche[]
+}
+
+export interface EffectCatalogue {
+  effects: EffectSpec[]
+  modifiers: EffectSpec[]
+  examples: CompositionExample[]
 }
 
 export interface MachineProfile {
@@ -272,6 +314,7 @@ function post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> 
 export const api = {
   profiles: () => call<MachineProfile[]>('/api/profiles'),
   generators: () => call<GeneratorSpec[]>('/api/generators'),
+  effects: () => call<EffectCatalogue>('/api/effects'),
   projects: () => call<ProjectInfo[]>('/api/projects'),
   saveProject: (docId: string, name: string, settings: Settings, thumbnail: string | null) =>
     post<ProjectInfo>('/api/projects', { doc_id: docId, name, settings, thumbnail }),
@@ -331,6 +374,9 @@ export interface NotebookEntry {
   thumbnail: boolean
 }
 
+/** What a new sketch starts from: a blank sheet, a shader, or a composition of couches. */
+export type SketchKind = 'blank' | 'shader' | 'composition'
+
 /** GNR-2: a sketch file of the Sketches folder. */
 export interface SketchFile {
   name: string
@@ -349,7 +395,8 @@ export interface SketchInfo {
 
 export const sketches = {
   list: () => call<SketchFile[]>('/api/sketches'),
-  create: (name: string, shader = false) => post<ImportResult>('/api/sketches', { name, shader }),
+  create: (name: string, kind: SketchKind = 'blank') =>
+    post<ImportResult>('/api/sketches', { name, shader: kind === 'shader', composition: kind === 'composition' }),
   code: (docId: string) => call<{ code: string; version: string }>(`/api/sketch/${docId}/code`),
   saveCode: (docId: string, code: string) =>
     call<SketchInfo>(`/api/sketch/${docId}/code`, {

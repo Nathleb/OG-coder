@@ -4,6 +4,7 @@ import { ProgressBar } from './progressBar'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type {
   CleanupParams,
+  Couche,
   GeneratorSpec,
   ImageParams,
   LayerSettings,
@@ -21,6 +22,7 @@ export interface Look {
   image: ImageParams
   layers: LayerSettings[]
   sketch: Record<string, ParamValue>
+  composition?: Couche[] | null // CMP-1
 }
 
 export interface Variant {
@@ -74,7 +76,7 @@ function targetsFor(
       set: (l, v) => ({ ...l, sketch: { ...l.sketch, seed: v } }),
     })
     for (const p of sketchParams) {
-      if (p.type === 'bool') continue
+      if (p.type === 'bool' || p.type === 'text') continue
       out.push({
         key: `sketch:${p.name}`, group: 'Sketch', label: p.label, unit: p.unit, min: p.min, max: p.max,
         step: p.step ?? (p.type === 'int' ? 1 : 0.1), integer: p.type === 'int',
@@ -88,7 +90,7 @@ function targetsFor(
       layer.generators.forEach((choice, gi) => {
         const spec = generators.find((g) => g.id === choice.id)
         for (const p of spec?.params ?? []) {
-          if (p.type === 'bool') continue
+          if (p.type === 'bool' || p.type === 'text') continue
           out.push({
             key: `layer:${li}:${gi}:${p.name}`,
             group: `${layer.name} · ${spec?.name ?? choice.id}`,
@@ -182,7 +184,13 @@ export function VariantsPanel(props: {
       props.onShow(
         props.presets.map((p) => ({
           label: p.name,
-          look: { cleanup: p.cleanup, image: p.image, layers: p.layers, sketch: look.sketch },
+          look: {
+            cleanup: p.cleanup,
+            image: p.image,
+            layers: p.layers,
+            sketch: look.sketch,
+            composition: look.composition,
+          },
         })),
       )
     } else if (target) {

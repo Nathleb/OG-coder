@@ -181,3 +181,25 @@ export function Chip(props: {
     </button>
   )
 }
+
+/** A text setting: a few lines of text, such as the words an effect draws. */
+export function TextField(props: { label: string; value: string; onChange: (v: string) => void; help?: string }) {
+  const id = useId()
+  const [open, setOpen] = useState(false)
+  return (
+    <div className={`setting text-setting${open ? ' help-open' : ''}`}>
+      <div className="field">
+        <label htmlFor={id}>{props.label}</label>
+        {props.help && <InfoButton open={open} onToggle={() => setOpen((o) => !o)} label={props.label} />}
+      </div>
+      <textarea
+        id={id}
+        rows={Math.min(6, Math.max(1, props.value.split('\n').length))}
+        value={props.value}
+        spellCheck={false}
+        onChange={(e) => props.onChange(e.target.value)}
+      />
+      {props.help && <p className="help">{props.help}</p>}
+    </div>
+  )
+}
