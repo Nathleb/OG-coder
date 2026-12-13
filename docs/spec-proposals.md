@@ -47,6 +47,8 @@ approved and copied into the spec, delete it from this file; delete the file whe
 
 - **APE-8**, ajout : « La variante des réglages en cours est signalée ; adopter une variante peut s'annuler, et un préréglage garde la mise en page et un nettoyage déjà réglé. »
 - **APE-5**, ajout : « Les deux côtés montrent la même vue (dessin ou étape), avec le même zoom et le même déplacement, et leurs nombres clés. »
+- **APE-8**, ajout : « Fermer la grille des variantes, ou en ouvrir une autre, arrête la vignette en cours de calcul. »
+- **GEN-3**, ajout : « Les techniques, effets et modificateurs se choisissent sur des vignettes regroupées par famille, avec une recherche sur le nom et la description, sans tenir compte des accents ; Entrée choisit le premier résultat. »
 - **PLA-4** Deux modes de taille : ajuster à la feuille (marges et alignement) ou taille libre ; déplacer le dessin ou saisir une taille ou un décalage passe en taille libre sans le faire bouger.
 - **ENT-5**, nouvelle rédaction : « Recadrage en traçant un cadre sur l'image dans l'aperçu (poignées, déplacement), rotation par quart de tour, miroir horizontal et vertical. »
 - **EXP-6** Avant l'export, une liste de contrôle montre si le dessin tient dans la feuille, le nombre de tracés courts au-delà du seuil d'alerte, le profil machine et le verdict du validateur ; chaque problème a son bouton de correction, et l'export G-code reste désactivé, avec sa raison, tant que le validateur le refuserait.

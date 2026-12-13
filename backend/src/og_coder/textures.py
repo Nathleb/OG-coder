@@ -55,6 +55,9 @@ def _halftone(gray: np.ndarray, zone: np.ndarray, v: dict[str, ParamValue]) -> l
     centre = complex(w / 2, h / 2)
     cols = np.arange(-reach, reach + cell, cell)
     lines: list[Line] = []
+    centres: list[np.ndarray] = []  # concentric rings are built at the end, by radius
+    counts: list[np.ndarray] = []
+    pitch = cell / 2 / rings
     tone = ndimage.gaussian_filter(gray.astype(np.float64), cell / 3)
     for k, y in enumerate(np.arange(-reach, reach + row_step, row_step)):
         shift = cell / 2 if v["staggered"] and k % 2 else 0.0
@@ -63,14 +66,30 @@ def _halftone(gray: np.ndarray, zone: np.ndarray, v: dict[str, ParamValue]) -> l
         z = _sample(zone.astype(np.float64), pts, 0.0) > 0.5
         dark = np.clip(1 - t, 0, 1) ** gamma
         count = np.rint(dark * rings).astype(int)
-        pitch = cell / 2 / rings
         drawn = z & (t <= lightest) & (count > 0)
-        for p, n in zip(pts[drawn], count[drawn], strict=True):
-            if v["spiral"]:
-                lines.append(_spiral_disc(p, n * pitch, pitch))
-            else:
-                lines += [_circle(p, j * pitch) for j in range(1, n + 1)]
+        if v["spiral"]:
+            lines += [
+                _spiral_disc(p, n * pitch, pitch)
+                for p, n in zip(pts[drawn], count[drawn], strict=True)
+            ]
+        else:
+            centres.append(pts[drawn])
+            counts.append(count[drawn])
+    if centres:
+        lines += _rings(np.concatenate(centres), np.concatenate(counts), pitch)
     return lines
+
+
+def _rings(centres: np.ndarray, counts: np.ndarray, pitch: float) -> list[Line]:
+    """Rings 1..count of radius j * pitch around each centre, the same polygons as `_circle`,
+    built a radius at a time instead of a circle at a time."""
+    out: list[Line] = []
+    for j in range(1, int(counts.max(initial=0)) + 1):
+        around = centres[counts >= j]
+        if len(around):
+            ring = _circle(0j, j * pitch)
+            out += list(around[:, None] + ring[None, :])
+    return out
 
 
 HALFTONE = Generator(

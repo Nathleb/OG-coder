@@ -12,10 +12,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
+import contourpy
 import numpy as np
 from pydantic import BaseModel
 from skan import Skeleton, summarize
-from skimage import measure, morphology
+from skimage import morphology
 
 from .model import Line
 
@@ -134,12 +135,8 @@ def ink_mask(gray: np.ndarray, zone: np.ndarray, threshold: float, specks: int) 
 def _contours(gray: np.ndarray, zone: np.ndarray, v: dict[str, ParamValue]) -> list[Line]:
     mask = ink_mask(gray, zone, float(v["threshold"]), int(v["specks"]))
     padded = np.pad(mask, 1).astype(np.float32)  # closes the shapes that touch the border
-    lines = []
-    for c in measure.find_contours(padded, 0.5):
-        if len(c) >= 2:
-            # pixel (i, j) covers [j, j + 1] x [i, i + 1]; undo the padding
-            lines.append((c[:, 1] - 0.5) + 1j * (c[:, 0] - 0.5))
-    return lines
+    # pixel (i, j) covers [j, j + 1] x [i, i + 1]; undo the padding
+    return iso_lines(padded, np.array([0.5]), offset=-0.5)
 
 
 CONTOURS = Generator(
@@ -319,12 +316,26 @@ def clip_to_mask(lines: list[Line], mask: np.ndarray) -> list[Line]:
 def _levels(gray: np.ndarray, zone: np.ndarray, v: dict[str, ParamValue]) -> list[Line]:
     n = int(v["levels"])
     low, high = sorted((float(v["low"]) / 100, float(v["high"]) / 100))
+    levels = np.linspace(low, high, n) if n > 1 else np.array([(low + high) / 2])
+    return clip_to_mask(iso_lines(gray, levels), zone)
+
+
+def iso_lines(
+    values: np.ndarray, levels: np.ndarray, offset: float = 0.5, min_points: int = 2
+) -> list[Line]:
+    """The lines where `values` equal each level. Sample (i, j) sits at (j, i) + offset: 0.5
+    puts it at its pixel's centre, -0.5 undoes a padding of one. contourpy, in C++, is about
+    10 times faster than skimage's find_contours on a large image."""
+    gen = contourpy.contour_generator(
+        z=np.asarray(values, dtype=np.float64), line_type=contourpy.LineType.Separate
+    )
     lines: list[Line] = []
-    for level in np.linspace(low, high, n) if n > 1 else [(low + high) / 2]:
-        for c in measure.find_contours(gray, float(level)):
-            if len(c) >= 2:
-                lines.append((c[:, 1] + 0.5) + 1j * (c[:, 0] + 0.5))
-    return clip_to_mask(lines, zone)
+    for found in gen.multi_lines(np.asarray(levels, dtype=np.float64)):
+        for c in found:
+            xy = np.asarray(c)
+            if len(xy) >= min_points:
+                lines.append((xy[:, 0] + offset) + 1j * (xy[:, 1] + offset))
+    return lines
 
 
 LEVELS = Generator(

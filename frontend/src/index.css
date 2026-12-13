@@ -3628,6 +3628,17 @@ button.icon.dice:hover:not(:disabled) {
   font-size: 14px;
 }
 
+.pick-search {
+  flex: 1;
+  min-width: 120px;
+  max-width: 240px;
+  margin-left: auto;
+}
+
+.pick-tabs + .pick-search {
+  margin-left: 0;
+}
+
 .pick-tabs {
   display: flex;
   gap: 2px;

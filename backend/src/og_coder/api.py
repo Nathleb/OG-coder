@@ -405,6 +405,11 @@ def create_app(
     def cancel(doc_id: str) -> bool:
         return jobs.cancel(doc_id)
 
+    @app.post("/api/variant/{doc_id}/cancel")
+    def cancel_variant(doc_id: str, grid: str) -> bool:
+        """The grid `grid` was closed or replaced: stop its cell, if it still runs."""
+        return jobs.cancel("variants:" + doc_id, grid)
+
     @app.get("/api/generators")
     def generators() -> list[GeneratorSpec]:
         return [g.spec for g in GENERATORS.values()]
@@ -738,12 +743,13 @@ def create_app(
         )
 
     @app.post("/api/variant")
-    def variant(req: ProcessRequest) -> VariantResult:
+    def variant(req: ProcessRequest, grid: str = "") -> VariantResult:
         """APE-8: one cell of the variants grid. The grid asks for its cells one by one;
-        a new grid cancels the cell of an older one still running."""
+        a new grid cancels the cell of an older one still running. `grid` names the grid,
+        so that closing it cancels its own cell and never a newer grid's."""
         session(req.doc_id)
         key = "variants:" + req.doc_id
-        job = jobs.start(key)
+        job = jobs.start(key, grid)
         try:
             profile = profiles.get(req.profile_id)
             drawing = clean(req, profile, job.tick)[1].drawing

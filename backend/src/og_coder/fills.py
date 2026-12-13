@@ -9,7 +9,6 @@ from __future__ import annotations
 import numpy as np
 import shapely
 from scipy import ndimage
-from skimage import measure
 
 from .generators import (
     MM_PER_PX,
@@ -21,6 +20,7 @@ from .generators import (
     ParamValue,
     hatch_pass,
     ink_mask,
+    iso_lines,
     runs,
 )
 from .lineops import mask_shapes, solid_fill
@@ -150,12 +150,7 @@ def _concentric(gray: np.ndarray, zone: np.ndarray, v: dict[str, ParamValue]) ->
     levels = np.arange(spacing / 2, top, spacing)
     if rings > 0:
         levels = levels[:rings]
-    lines: list[Line] = []
-    for level in levels:
-        for c in measure.find_contours(dist, float(level)):
-            if len(c) >= 3:
-                lines.append((c[:, 1] - 0.5) + 1j * (c[:, 0] - 0.5))
-    return lines
+    return iso_lines(dist, levels, offset=-0.5, min_points=3)
 
 
 CONCENTRIC = Generator(
