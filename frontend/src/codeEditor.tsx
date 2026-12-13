@@ -99,7 +99,7 @@ const API: Snippet[] = [
   {
     label: 'sheet.text',
     code: 'sheet.text("Bonjour", 20, 30, size=12, font="futural", align="left", angle=0)',
-    detail: "texte d'un seul trait (polices Hershey), y au milieu des lettres",
+    detail: "texte d'un seul trait (polices Hershey ou EMS, accents compris), y au milieu des lettres",
   },
   {
     label: 'sheet.effect',

@@ -1028,6 +1028,7 @@ dependencies = [
     { name = "scipy" },
     { name = "shapely" },
     { name = "skan" },
+    { name = "svgelements" },
     { name = "uvicorn", extra = ["standard"] },
     { name = "vpype" },
 ]
@@ -1051,6 +1052,7 @@ requires-dist = [
     { name = "scipy", specifier = ">=1.18.1" },
     { name = "shapely", specifier = ">=2.2.0" },
     { name = "skan", specifier = ">=0.13.1" },
+    { name = "svgelements", specifier = ">=1.9.6" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.56.0" },
     { name = "vpype", specifier = ">=1.15.0" },
 ]

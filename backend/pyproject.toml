@@ -16,6 +16,7 @@ dependencies = [
     "scipy>=1.18.1",
     "shapely>=2.2.0",
     "skan>=0.13.1",
+    "svgelements>=1.9.6",
     "uvicorn[standard]>=0.56.0",
     "vpype>=1.15.0",
 ]
@@ -48,7 +49,7 @@ plugins = ["pydantic.mypy"]
 untyped_calls_exclude = ["skimage", "skan"]
 
 [[tool.mypy.overrides]]
-module = ["vpype", "vpype.*", "scipy", "scipy.*", "shapely", "shapely.*", "skimage", "skimage.*", "skan", "skan.*"]
+module = ["vpype", "vpype.*", "scipy", "scipy.*", "shapely", "shapely.*", "skimage", "skimage.*", "skan", "skan.*", "svgelements", "svgelements.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
