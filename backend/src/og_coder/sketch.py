@@ -379,9 +379,10 @@ class Sheet:
         angle: float = 0.0,
         spacing: float = 0.0,
     ) -> float:
-        """A line of single-stroke text (Hershey fonts of vpype): `size` mm high, from (x, y),
-        y the middle of the letters; `align` left, center or right; `angle` in degrees.
-        Returns its width in mm."""
+        """A line of single-stroke text: `size` mm high, from (x, y), y the middle of the
+        letters; `font` an id of og_coder.glyphs.FONTS (a Hershey font of vpype, or an EMS
+        font with accents such as "EMSReadability"); `align` left, center or right; `angle`
+        in degrees. Returns its width in mm."""
         from .glyphs import text_line
 
         strokes, width = text_line(text, font, size, spacing)

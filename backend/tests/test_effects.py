@@ -6,6 +6,7 @@ import pytest
 
 from og_coder.compose import Couche, Drawn, compose
 from og_coder.effects import EFFECTS, values
+from og_coder.glyphs import fold, text_line
 from og_coder.lineops import flatten
 from og_coder.modifiers import MODIFIERS, ModContext
 from og_coder.progress import no_tick
@@ -103,3 +104,16 @@ def test_the_open_sketch_as_a_couche_draws_as_the_sketch_alone() -> None:
     lines = stacked.drawing.all_lines()
     assert len(lines) == len(alone)
     assert all(np.array_equal(a, b) for a, b in zip(alone, lines, strict=True))
+
+
+def test_svg_font_draws_the_accents_a_hershey_font_drops() -> None:
+    """CMP-2: an EMS font draws é, à, ë, ç; the Hershey fonts fall back to e, a, e, c."""
+    text = "Été à Noël, ça"
+    accented, width = text_line(text, "EMSReadability", 10)
+    folded, _ = text_line(fold(text), "EMSReadability", 10)
+    assert len(accented) > len(folded)
+    pts = np.concatenate(accented)
+    assert pts.imag.min() < -0.375 * 10  # the accent of É rises above the capitals
+    hershey, _ = text_line(text, "futural", 10)
+    assert len(hershey) == len(text_line(fold(text), "futural", 10)[0])
+    assert 50 < width < 100

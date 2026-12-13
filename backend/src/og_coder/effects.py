@@ -403,10 +403,10 @@ def _paths(sheet: Sheet, p: P) -> list[Line]:
 
 def _text_path(sheet: Sheet, p: P, rng: np.random.Generator) -> None:
     sheet.solid = False  # a letter masks with its strokes, an O is not a disc
-    from .glyphs import fold
+    from .glyphs import clean
 
     font, size = font_name(p["font"]), float(p["size"])
-    text = fold(str(p["text"])).replace("\n", " ") or " "
+    text = clean(str(p["text"])).replace("\n", " ") or " "
     gap = float(p["tracking"])
     frame = _frame(sheet, float(p["margin"]))
     i = 0
@@ -467,10 +467,10 @@ def _cells(sheet: Sheet, p: P) -> tuple[np.ndarray, np.ndarray]:
 
 def _glyphs(sheet: Sheet, p: P, rng: np.random.Generator) -> None:
     sheet.solid = False  # a letter masks with its strokes, an O is not a disc
-    from .glyphs import fold
+    from .glyphs import clean
 
     font = font_name(p["font"])
-    chars = fold(str(p["chars"])).replace("\n", "") or "/\\"
+    chars = clean(str(p["chars"])).replace("\n", "") or "/\\"
     z, base = _cells(sheet, p)
     if not len(z):
         return
@@ -510,11 +510,11 @@ def _glyphs(sheet: Sheet, p: P, rng: np.random.Generator) -> None:
 def _text_wall(sheet: Sheet, p: P, rng: np.random.Generator) -> None:
     """Text in rows over the sheet, its letters larger and bolder where the grey is dark."""
     sheet.solid = False
-    from .glyphs import fold
+    from .glyphs import clean
     from .lineops import offset
 
     font, size = font_name(p["font"]), float(p["size"])
-    text = fold(str(p["text"])).replace("\n", " ") or " "
+    text = clean(str(p["text"])).replace("\n", " ") or " "
     x0, y0, x1, y1 = _frame(sheet, float(p["margin"]))
     shade = sampled(field_from(sheet, p, _seed(rng)), sheet.width, sheet.height, 0.5)
     amount, bold = float(p["size_by_gray"]), int(p["bold"])
@@ -1045,7 +1045,8 @@ EFFECTS: dict[str, Effect] = {
             "text",
             "Texte",
             "Texte",
-            "Un texte en polices d'un seul trait (Hershey). Les accents sont omis.",
+            "Un texte en polices d'un seul trait. Les polices marquées « accents » les dessinent ; "
+            "les autres les omettent.",
             [
                 param("text", "Texte", "OG-coder", help="Plusieurs lignes possibles."),
                 param("font", "Police", 1, choices=FONT_LABELS),
