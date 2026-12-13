@@ -37,7 +37,7 @@ CI (`.github/workflows/ci.yml`) runs the same checks.
 ## Architecture
 
 - `backend/src/og_coder/`: FastAPI server (Python 3.12, uv).
-  - `model.py`: `Drawing` of `Layer`s; lines are complex numpy arrays in mm, page space (origin top-left, Y down).
+  - `model.py`: `Drawing` of `Layer`s; lines are complex numpy arrays in mm, page space (origin top-left, Y down). A layer may set its own servo value (S of M3) and drawing speed; sketches give them with `sheet.layer(n, name=, servo=, feed=)`.
   - `importers.py`: SVG via vpype (top-level groups become layers), G-code parser (Y flipped with the profile height).
   - `image.py`: image loading (transparency as white) and preprocessing to a float grey array.
   - `generators.py`: generators declare their parameters (`ParamSpec`) and turn the grey array into lines in pixels; the UI builds its fields from `/api/generators`. Centreline uses skan, which compiles with numba on first use: the server warms it up at start.
@@ -47,6 +47,7 @@ CI (`.github/workflows/ci.yml`) runs the same checks.
   - `documents.py`: an imported document and its cached steps (grey image, generator lines per layer, zone and technique), so placement and cleanup changes rerun neither. An image document has layers, each with a grey zone, optionally a colour, and one or more techniques. Image pixels map to mm so the image fills the sheet; placement then fits and scales the whole image frame.
   - Saved settings that predate layers (a single `generator`) are converted to one layer when read (`projects.py`).
   - `cleanup.py`: the pipeline placement -> group -> smooth/simplify -> overlaps -> min length -> merge -> sort/reloop, recording each step for the step view. `merge_lines` and `sort_lines` reimplement vpype's linemerge and linesort with one KD-tree, about 100 times faster on large files.
+  - `calibration.py`: the in-stroke pressure test G-code (S on each G1, needs Grbl laser mode); the calibration chart itself is the gallery sketch `mire_de_calibration.py`.
   - `stats.py`, `lift_target.py`, `gcode.py` (writer and validator, shared with the tests), `svg_export.py`, `profiles.py` (JSON in `~/.config/og-coder/`, or `OG_CODER_CONFIG_DIR`).
   - `progress.py`: one job per document; the pipeline ticks between steps, and a newer computation or the cancel button stops the older one at its next tick.
   - `sketch.py`: generative sketches, Python files with `PARAMS` and `draw(sheet, p, rng)`, run by `documents.py` and read again at each computation; `sheet.render(shade, technique, **settings)` is the shader mode, a grey computed on a grid of the sheet and drawn by an image technique, and `fbm` fractal noise; `sketches/` is the gallery copied into `Sketches/` next to the projects; `.galerie.json` there records the version copied, so a new or updated gallery sketch reaches the folder while an edited or deleted one is left alone. `folders.py` says where the projects, notebook and sketches live.

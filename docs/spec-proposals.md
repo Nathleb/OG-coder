@@ -15,6 +15,13 @@ approved and copied into the spec, delete it from this file; delete the file whe
 | **GEN-23** | Traits au plus sombre | des gribouillis partent du plus sombre et vont vers les pixels les plus foncés en les éclaircissant, comme un croquis au crayon ; peu de levées | densité, longueur min et max des traits, essais d'angle, longueur des gribouillis, écart toléré, effacement et rayon, tonalité, directionnalité, courbes, graine | ensuite |
 | **GEN-24** | Formes sur points | une forme (cercle, carré, triangle, étoile, croix, ×, spirale, au hasard) sur chaque point du pointillisme, plus grande et plus remplie dans les sombres | points, forme, taille min et max, remplissage, rotation (alignée, au hasard, selon le dégradé), graine | ensuite |
 
+## Machine, stylos et calques
+
+- **MAC-3**, ajout : « Le profil donne aussi le S maximal du servo ($30). »
+- **MAC-4** Un fichier d'essai de pression, pour le profil actif : trois traits de 120 mm étiquetés A, B, C. A fait varier S sur chaque G1, de S min à S max puis retour, et demande le mode laser $32=1. B change S par M3 tous les 10 mm sans lever le stylo. C est tracé au stylo baissé du profil. Il passe le validateur et n'entre pas au carnet.
+- **CAL-5** Un calque peut fixer sa valeur S de M3 et sa vitesse de tracé ; sans elles, celles du profil machine s'appliquent. Un sketch les donne pour chacun de ses calques ; une couche qui garde les calques de son effet les garde, une couche qui force un calque les abandonne. La durée estimée et la simulation suivent la vitesse du calque.
+- **TST-1**, ajout : « valeur S entre 0 et le S maximal du profil, vitesse F strictement positive ».
+
 ## Règles communes des générateurs
 
 - **GEN-1**, ajout en fin de règle : « Un paramètre entier peut nommer ses valeurs : l'interface montre alors une liste de choix. »
@@ -26,6 +33,7 @@ approved and copied into the spec, delete it from this file; delete the file whe
 - **GNR-5**, nouvelle rédaction : « Une galerie de départ : champ de flux sur bruit, spirales, grille déformée, cercles concentriques perturbés (plusieurs groupes, en grille ou au hasard, qui se cachent), harmonographe, tuiles de Truchet, et trois shaders : interférences, métaballes, nuages tordus. »
 - **GNR-6** La galerie livrée suit les mises à jour : un nouveau sketch arrive dans le dossier, une copie jamais modifiée prend la nouvelle version ; une copie modifiée ou supprimée n'est pas touchée.
 - **GNR-7** L'atelier a un éditeur de code du sketch, à côté du dessin. Une pause dans la frappe enregistre le fichier et recalcule le dessin. Une erreur est signalée sur sa ligne. Un aide-mémoire et la complétion insèrent les fonctions des sketches et l'appel de chaque technique.
+- **GNR-5**, ajout : « une mire de calibration : une ligne par valeur S, une colonne par vitesse ; chaque case est un calque à son S et sa vitesse (carré hachuré, trait, cercle, zigzag) ; les étiquettes sont tracées d'abord ; un cadre de la zone utile avec des croix d'angle est en option. »
 - **GNR-8** Un sketch peut être un shader : une fonction donne le gris de chaque point de la feuille, et une technique des tracés (GEN-6 à GEN-22) le dessine comme une image. Un nouveau sketch part d'une feuille vide ou d'un shader.
 
 ## Composition de l'atelier
@@ -39,5 +47,6 @@ approved and copied into the spec, delete it from this file; delete the file whe
 ## Feuille de route (section « Ensuite »)
 
 - [ ] Trame de cercles, gribouillis, maillage, relief ; harmonographe, Truchet, cercles multiples (GEN-19 à GEN-22, GNR-5, GNR-6)
+- [ ] Mire de calibration, essai de pression, S et vitesse par calque (MAC-3, MAC-4, CAL-5, TST-1, GNR-5)
 - [ ] Traits au plus sombre, formes sur points (GEN-23, GEN-24)
 - [ ] Éditeur de code et shaders dans l'atelier, arrêt des sketches qui bouclent (GNR-7, GNR-8, GEN-1, GEN-5)
