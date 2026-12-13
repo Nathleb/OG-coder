@@ -1,7 +1,7 @@
 // Sheet preview on a canvas (APE-1 to APE-3, NET-5): zoom, pan, scale 1, layers, travel moves;
 // animated simulation (APE-4) and PNG of the sheet (EXP-4). Its buttons live in the toolbar of
 // the work area, which drives it through `handle` and the move and simulate props.
-import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react'
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import type { ProcessResult } from './api'
 
 import { clock, LAYER_COLORS, lineLength, SHORT_OVERLAY, SMALL_LINE_MM } from './geometry'
@@ -36,8 +36,17 @@ function clean(options: PreviewOptions): PreviewOptions {
   return { ...options, showSmall: false, showTravel: false, showRemoved: false }
 }
 
-interface View {
+/** Zoom and pan: the scale and the point of the sheet at the centre of the canvas. Two previews
+ * side by side share it (APE-5), whatever their sizes. */
+export interface View {
   scale: number // CSS px per mm
+  cx: number // mm, page space
+  cy: number
+}
+
+/** Where the sheet lies on the canvas: its origin in CSS px and the scale. */
+interface Screen {
+  scale: number
   x: number
   y: number
 }
@@ -135,10 +144,14 @@ function drawScene(ctx: CanvasRenderingContext2D, scene: Scene) {
   if (shift) ctx.translate(shift.dx, shift.dy)
   const opacity = options.imageOnly ? 1 : options.imageOpacity
   if (bitmap && result.image && opacity > 0) {
+    // PLA-1: the image turns with the lines, about the centre of its rect
     const [ix0, iy0, ix1, iy1] = result.image.rect
+    ctx.save()
     ctx.globalAlpha = opacity
-    ctx.drawImage(bitmap, ix0, iy0, ix1 - ix0, iy1 - iy0)
-    ctx.globalAlpha = 1
+    ctx.translate((ix0 + ix1) / 2, (iy0 + iy1) / 2)
+    if (result.image.angle) ctx.rotate(result.image.angle)
+    ctx.drawImage(bitmap, -(ix1 - ix0) / 2, -(iy1 - iy0) / 2, ix1 - ix0, iy1 - iy0)
+    ctx.restore()
   }
   if (options.imageOnly) {
     if (shift) ctx.translate(-shift.dx, -shift.dy)
@@ -209,7 +222,9 @@ export function Preview({
   options,
   onMove,
   timing,
-  title,
+  header,
+  view: sharedView,
+  onView,
   role = 'current',
   fileName = 'apercu',
   handle,
@@ -222,7 +237,9 @@ export function Preview({
   options: PreviewOptions
   onMove?: (dx: number, dy: number) => void // mm, machine axes (Y up); absent: read-only
   timing?: Timing // APE-4: speeds of the machine profile
-  title?: string // a header with the title, in the side by side comparison
+  header?: ReactNode // a bar above the canvas, in the side by side comparison
+  view?: View | null // APE-5: zoom and pan shared with another preview; null fits the sheet
+  onView?: (v: View | null) => void // given: the view is the caller's
   role?: 'current' | 'snapshot' // the thumbnails capture the current preview
   fileName?: string // EXP-4: stem of the PNG
   handle?: Ref<PreviewHandle>
@@ -234,7 +251,9 @@ export function Preview({
   const wrapRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [size, setSize] = useState({ w: 800, h: 600 })
-  const [view, setView] = useState<View | null>(null)
+  const [ownView, setOwnView] = useState<View | null>(null)
+  const view = onView ? (sharedView ?? null) : ownView
+  const setView = onView ?? setOwnView
   const drag = useRef<{ x: number; y: number; move: boolean } | null>(null)
   const [pending, setPending] = useState<Pending | null>(null)
   const shift = pending?.result === result ? pending : null
@@ -285,19 +304,22 @@ export function Preview({
     return () => ro.disconnect()
   }, [])
 
-  const fitView = (): View => {
-    const scale = Math.min(size.w / sheetW, size.h / sheetH) * 0.94
-    return { scale, x: (size.w - sheetW * scale) / 2, y: (size.h - sheetH * scale) / 2 }
-  }
-  const current = view ?? fitView()
+  const shown: View = useMemo(
+    () => view ?? { scale: Math.min(size.w / sheetW, size.h / sheetH) * 0.94, cx: sheetW / 2, cy: sheetH / 2 },
+    [view, size, sheetW, sheetH],
+  )
+  const current: Screen = useMemo(
+    () => ({ scale: shown.scale, x: size.w / 2 - shown.cx * shown.scale, y: size.h / 2 - shown.cy * shown.scale }),
+    [shown, size],
+  )
+  /** The view that puts the sheet origin at (x, y) CSS px with this scale. */
+  const viewOf = (scale: number, x: number, y: number): View => ({
+    scale,
+    cx: (size.w / 2 - x) / scale,
+    cy: (size.h / 2 - y) / scale,
+  })
 
-  const scaleOne = () => {
-    const cx = size.w / 2
-    const cy = size.h / 2
-    const mx = (cx - current.x) / current.scale
-    const my = (cy - current.y) / current.scale
-    setView({ scale: CSS_PX_PER_MM, x: cx - mx * CSS_PX_PER_MM, y: cy - my * CSS_PX_PER_MM })
-  }
+  const scaleOne = () => setView({ ...shown, scale: CSS_PX_PER_MM })
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -380,7 +402,7 @@ export function Preview({
     const factor = Math.exp(-e.deltaY * 0.0015)
     const scale = Math.min(Math.max(current.scale * factor, 0.2), 400)
     const k = scale / current.scale
-    setView({ scale, x: cx - (cx - current.x) * k, y: cy - (cy - current.y) * k })
+    setView(viewOf(scale, cx - (cx - current.x) * k, cy - (cy - current.y) * k))
   }
   const onPointerDown = (e: React.PointerEvent) => {
     drag.current = { x: e.clientX, y: e.clientY, move: Boolean(onMove) && (moveMode || e.shiftKey) }
@@ -393,8 +415,14 @@ export function Preview({
     const x = (e.clientX - rect.left - current.x) / current.scale - (shift?.dx ?? 0)
     const y = (e.clientY - rect.top - current.y) / current.scale - (shift?.dy ?? 0)
     const [ix0, iy0, ix1, iy1] = result.image.rect
-    const px = Math.floor(((x - ix0) / (ix1 - ix0)) * grey.width)
-    const py = Math.floor(((y - iy0) / (iy1 - iy0)) * grey.height)
+    // back into the image before it turned
+    const a = -(result.image.angle ?? 0)
+    const ox = (ix0 + ix1) / 2
+    const oy = (iy0 + iy1) / 2
+    const ux = ox + (x - ox) * Math.cos(a) - (y - oy) * Math.sin(a)
+    const uy = oy + (x - ox) * Math.sin(a) + (y - oy) * Math.cos(a)
+    const px = Math.floor(((ux - ix0) / (ix1 - ix0)) * grey.width)
+    const py = Math.floor(((uy - iy0) / (iy1 - iy0)) * grey.height)
     if (px < 0 || py < 0 || px >= grey.width || py >= grey.height) return setProbe(null)
     setProbe(grey.data[(py * grey.width + px) * 4] / 255)
   }
@@ -409,7 +437,7 @@ export function Preview({
       const base = shift ?? { dx: 0, dy: 0 }
       setPending({ result, dx: base.dx + dx / current.scale, dy: base.dy + dy / current.scale })
     } else {
-      setView({ ...current, x: current.x + dx, y: current.y + dy })
+      setView(viewOf(current.scale, current.x + dx, current.y + dy))
     }
   }
   const onPointerUp = () => {
@@ -421,22 +449,7 @@ export function Preview({
 
   return (
     <div className="preview" data-role={role}>
-      {title && (
-        <div className="preview-toolbar preview-title">
-          <strong>{title}</strong>
-          {role === 'snapshot' && (
-            <>
-              <span className="spacer" />
-              <button onClick={() => setView(null)} title="Voir toute la feuille">
-                Ajuster
-              </button>
-              <button onClick={scaleOne} title="1 mm à l'écran vaut 1 mm sur le papier">
-                1:1
-              </button>
-            </>
-          )}
-        </div>
-      )}
+      {header && <div className="preview-toolbar preview-title">{header}</div>}
       {sim && timeline && (
         <div className="preview-toolbar sim-bar">
           <button

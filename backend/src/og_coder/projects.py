@@ -25,6 +25,7 @@ from .profiles import config_dir
 
 PROJECT_FILE = "project.json"
 THUMBNAIL = "apercu.png"
+ATTACHED_IMAGE = "image_jointe"  # the image attached to a sketch, with its own suffix
 
 
 def _layers_from_generator(data: Any) -> Any:
@@ -65,6 +66,8 @@ class ProjectFile(BaseModel):
     # a sketch project follows this file of the sketches folder when it still exists; the
     # input copy is then a backup (older sketch projects follow their own copy)
     sketch: str | None = None
+    # the image attached to a sketch (GNR-4), a file of the project folder
+    sketch_image: str | None = None
 
 
 class ProjectInfo(BaseModel):
@@ -104,6 +107,7 @@ class ProjectStore:
         settings: Settings,
         thumbnail: bytes | None,
         sketch: str | None = None,
+        image: tuple[str, bytes] | None = None,
     ) -> ProjectInfo:
         """A new project; its name and folder get a number when already used."""
         taken = self._taken()
@@ -115,7 +119,7 @@ class ProjectStore:
             name = f"{base} {n}"
         slug = slugify(name)
         self._folder(slug).mkdir(parents=True)
-        return self._write(slug, name, input_name, data, settings, thumbnail, sketch, _now())
+        return self._write(slug, name, input_name, data, settings, thumbnail, sketch, _now(), image)
 
     def update(
         self,
@@ -125,14 +129,17 @@ class ProjectStore:
         settings: Settings,
         thumbnail: bytes | None,
         sketch: str | None = None,
+        image: tuple[str, bytes] | None = None,
     ) -> ProjectInfo:
         """Saves the settings and the input of an existing project, keeping its name."""
         old, _ = self.load_file(slug)
         folder = self._folder(slug)
         if old.input != Path(input_name).name:
             (folder / old.input).unlink(missing_ok=True)
+        if old.sketch_image and image is None:
+            (folder / old.sketch_image).unlink(missing_ok=True)
         return self._write(
-            slug, old.name, input_name, data, settings, thumbnail, sketch, old.created
+            slug, old.name, input_name, data, settings, thumbnail, sketch, old.created, image
         )
 
     def rename(self, slug: str, name: str) -> ProjectInfo:
@@ -168,10 +175,20 @@ class ProjectStore:
         thumbnail: bytes | None,
         sketch: str | None,
         created: str,
+        image: tuple[str, bytes] | None = None,
     ) -> ProjectInfo:
         folder = self._folder(slug)
         input_file = Path(input_name).name
         (folder / input_file).write_bytes(data)
+        image_file = None
+        if image is not None:
+            image_file = ATTACHED_IMAGE + (Path(image[0]).suffix.lower() or ".png")
+            for old in folder.glob(ATTACHED_IMAGE + ".*"):
+                if old.name != image_file:
+                    old.unlink(missing_ok=True)
+            target = folder / image_file
+            if not target.is_file() or target.read_bytes() != image[1]:  # saved at each pause
+                target.write_bytes(image[1])
         project = ProjectFile(
             name=name,
             input=input_file,
@@ -179,6 +196,7 @@ class ProjectStore:
             created=created,
             updated=_now(),
             sketch=sketch,
+            sketch_image=image_file,
         )
         (folder / PROJECT_FILE).write_text(project.model_dump_json(indent=2), encoding="utf-8")
         if thumbnail:
@@ -212,6 +230,13 @@ class ProjectStore:
         """The input copy on disk: a sketch is read from there (GNR-2)."""
         project, _ = self.load(slug)
         return self._folder(slug) / project.input
+
+    def attached_image(self, slug: str) -> tuple[str, bytes] | None:
+        """The image attached to a sketch project, if any (GNR-4)."""
+        project, folder = self.load_file(slug)
+        if not project.sketch_image or not (folder / project.sketch_image).is_file():
+            return None
+        return project.sketch_image, (folder / project.sketch_image).read_bytes()
 
     def thumbnail(self, slug: str) -> bytes | None:
         path = self._folder(slug) / THUMBNAIL

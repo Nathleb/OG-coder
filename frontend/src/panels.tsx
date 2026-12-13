@@ -1,11 +1,5 @@
 // Settings of each step of the workflow, shown one at a time in the sidebar.
-import type {
-  CleanupParams,
-  ExportRefused,
-  ImageParams,
-  LiftTargetResult,
-  MachineProfile,
-} from './api'
+import type { CleanupParams, ImageParams, LiftTargetResult, MachineProfile } from './api'
 import { pressureTest } from './api'
 import { Check, NumberField } from './fields'
 import { fr } from './text'
@@ -14,14 +8,29 @@ import { useState } from 'react'
 type Setter<T> = <K extends keyof T>(key: K) => (v: T[K]) => void
 
 /** Framing and preprocessing of the image (ENT-5, PRE-1 to PRE-4). */
+function cropText(p: ImageParams): string {
+  const sides = [
+    [p.crop_left, 'à gauche'],
+    [p.crop_right, 'à droite'],
+    [p.crop_top, 'en haut'],
+    [p.crop_bottom, 'en bas'],
+  ] as const
+  const cut = sides.filter(([v]) => v > 0)
+  return cut.length ? `Rogné ${cut.map(([v, side]) => `${fr(v, 1)} % ${side}`).join(', ')}` : 'Image entière'
+}
+
 export function ImageSettings({
   image,
   setImage,
   setImg,
+  onCrop,
+  cropping = false,
 }: {
   image: ImageParams
   setImage: (f: (c: ImageParams) => ImageParams) => void
   setImg: Setter<ImageParams>
+  onCrop?: () => void // opens the crop editor in the preview area (ENT-5)
+  cropping?: boolean
 }) {
   return (
     <>
@@ -41,15 +50,17 @@ export function ImageSettings({
         <Check label="Miroir ↔" checked={image.mirror_x} onChange={setImg('mirror_x')} />
         <Check label="Miroir ↕" checked={image.mirror_y} onChange={setImg('mirror_y')} />
       </div>
-      <div className="crop">
-        <NumberField label="Recadrer à gauche" unit="%" step={1} max={95} value={image.crop_left} onChange={setImg('crop_left')} />
-        <NumberField label="à droite" unit="%" step={1} max={95} value={image.crop_right} onChange={setImg('crop_right')} />
-        <NumberField label="en haut" unit="%" step={1} max={95} value={image.crop_top} onChange={setImg('crop_top')} />
-        <NumberField label="en bas" unit="%" step={1} max={95} value={image.crop_bottom} onChange={setImg('crop_bottom')} />
-      </div>
+      {onCrop && (
+        <div className="crop-summary">
+          <button className={cropping ? 'on' : ''} aria-pressed={cropping} onClick={onCrop}>
+            Recadrer dans l'aperçu
+          </button>
+          <span className="muted small">{cropText(image)}</span>
+        </div>
+      )}
       <p className="help">
-        Tourne par quart de tour, retourne en miroir et rogne chaque bord de l'image d'un pourcentage, avant tout
-        autre réglage.
+        Tourne par quart de tour et retourne en miroir l'image ; le recadrage se trace à la souris sur l'image entière,
+        avant tout autre réglage.
       </p>
       <NumberField
         label="Résolution"
@@ -113,71 +124,6 @@ export function ImageSettings({
         onChange={setImg('invert')}
         help="Échange le clair et le sombre, pour un dessin blanc sur fond noir."
       />
-
-    </>
-  )
-}
-
-/** Drawing extent on the sheet (PLA-3), with a shortcut to bring it back inside. */
-function Placement(props: {
-  bounds: [number, number, number, number]
-  width: number
-  height: number
-  onShift: (dx: number, dy: number) => void
-}) {
-  const [x0, y0, x1, y1] = props.bounds
-  const { width: w, height: h } = props
-  const outside = x0 < 0 || y0 < 0 || x1 > w || y1 > h
-  const fits = x1 - x0 <= w && y1 - y0 <= h
-  // round away from zero to 0.01 mm, so the rounded shift still lands inside the sheet
-  const up = (v: number) => (Math.sign(v) * Math.ceil(Math.abs(v) * 100)) / 100
-  const into = (lo: number, hi: number, max: number) => up(lo < 0 ? -lo : hi > max ? max - hi : 0)
-  return (
-    <div className={`small placement${outside ? ' alert' : ''}`}>
-      <p>
-        X {fr(x0, 1)} à {fr(x1, 1)} mm · Y {fr(y0, 1)} à {fr(y1, 1)} mm
-        {outside && ' · hors de la feuille'}
-      </p>
-      {outside && fits && (
-        <button onClick={() => props.onShift(into(x0, x1, w), into(y0, y1, h))}>Ramener dans la feuille</button>
-      )}
-      {outside && !fits && <p>Le dessin est plus grand que la feuille : réduisez la taille ou ajustez à la feuille.</p>}
-    </div>
-  )
-}
-
-/** Size and position of the drawing on the sheet (PLA-1 to PLA-3). */
-export function PlacementSettings({
-  cleanup,
-  set,
-  bounds,
-  profile,
-  shiftBy,
-}: {
-  cleanup: CleanupParams
-  set: Setter<CleanupParams>
-  bounds: [number, number, number, number] | null
-  profile: MachineProfile | undefined
-  shiftBy: (dx: number, dy: number) => void
-}) {
-  return (
-    <>
-      <Check
-        label="Ajuster à la feuille, centré"
-        checked={cleanup.fit}
-        onChange={set('fit')}
-        help="Agrandit ou réduit le dessin pour qu'il remplisse la feuille, marge comprise, et le centre. Les réglages ci-dessous s'appliquent ensuite."
-      />
-      {cleanup.fit && <NumberField label="Marge" unit="mm" step={1} max={50} value={cleanup.margin} onChange={set('margin')} help="Espace laissé blanc sur chaque bord de la feuille quand le dessin est ajusté." />}
-      <NumberField label="Taille" unit="%" step={5} min={1} max={400} value={cleanup.scale} onChange={set('scale')} help="Agrandit ou réduit le dessin autour de son centre. 100 % garde la taille actuelle." />
-      <NumberField label="Décalage X (→)" unit="mm" step={1} min={-1000} value={cleanup.offset_x} onChange={set('offset_x')} help="Déplace le dessin vers la droite ; une valeur négative le déplace vers la gauche." />
-      <NumberField label="Décalage Y (↑)" unit="mm" step={1} min={-1000} value={cleanup.offset_y} onChange={set('offset_y')} help="Déplace le dessin vers le haut de la machine ; une valeur négative le déplace vers le bas." />
-      {bounds && profile && (
-        <Placement bounds={bounds} width={profile.width} height={profile.height} onShift={shiftBy} />
-      )}
-      <p className="muted small">
-        Dans l'aperçu : le bouton « Déplacer le dessin » de la barre d'outils, ou Maj + glisser.
-      </p>
 
     </>
   )
@@ -357,62 +303,6 @@ export function LiftTarget({
           <p className="muted small">
             Une ligne par regroupement, longueurs en mm. « Perdu » : trait supprimé. « Ponts » : trait ajouté entre les extrémités reliées.
           </p>
-        </div>
-      )}
-
-    </>
-  )
-}
-
-/** G-code and SVG export (EXP-1, EXP-3, EXP-5). */
-export function ExportSettings({
-  split,
-  setSplit,
-  doc,
-  doExport,
-  exportMsg,
-  refused,
-}: {
-  split: boolean
-  setSplit: (v: boolean) => void
-  doc: unknown
-  doExport: (kind: 'gcode' | 'svg') => void
-  exportMsg: string | null
-  refused: ExportRefused | null
-}) {
-  return (
-    <>
-      <Check
-        label="Un fichier par calque"
-        checked={split}
-        onChange={setSplit}
-        help="Un G-code par calque, réunis dans un zip, pour changer de stylo entre deux fichiers."
-      />
-      <p className="help">
-        Le G-code passe par le validateur : s'il sort de la feuille ou s'écarte du profil machine, l'export est refusé et
-        rien n'est écrit. Le SVG garde un groupe par calque, lisible par les logiciels de dessin vectoriel.
-      </p>
-      <div className="row">
-        <button className="primary" disabled={!doc} onClick={() => doExport('gcode')}>
-          G-code
-        </button>
-        <button disabled={!doc} onClick={() => doExport('svg')}>
-          SVG
-        </button>
-      </div>
-      {exportMsg && <p className="small ok-text">{exportMsg}</p>}
-      {refused && (
-        <div className="refused">
-          <p>
-            <strong>{refused.message}</strong> {refused.total} erreur{refused.total > 1 ? 's' : ''}, rien n'a été écrit.
-          </p>
-          <ul>
-            {refused.issues.slice(0, 8).map((i, k) => (
-              <li key={k}>
-                ligne {i.line} · {i.message}
-              </li>
-            ))}
-          </ul>
         </div>
       )}
 
