@@ -62,6 +62,7 @@ OVERRIDES: dict[str, dict[str, dict[str, ParamValue]]] = {
         "waves": {"amplitude": 5},
         "spiral": {"amplitude": 3.5},
         "cross_stitch": {"mesh": 8},
+        "marker": {"threshold": 62, "pen": 2.5},
     },
     "effects": {
         "shape": {"kind": 3, "size": 85, "rings": 5},
