@@ -14,7 +14,7 @@ from numba import njit
 from scipy import ndimage
 
 from .darkest import DARKEST
-from .fills import CONCENTRIC, SPIRAL, TONAL
+from .fills import CONCENTRIC, MARKER, SPIRAL, TONAL
 from .generators import (
     CENTERLINE,
     CONTOURS,
@@ -473,6 +473,7 @@ GENERATORS: dict[str, Generator] = {
         TONAL,
         LEVELS,
         CONCENTRIC,
+        MARKER,
         FLOW,
         WAVES,
         SPIRAL,

@@ -22,7 +22,7 @@ import numpy as np
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from .cleanup import Frame
+from .cleanup import CleanupParams, Frame, placement
 from .colors import dominant_colors, nearest_color, to_lab
 from .compose import SELF, SKETCH_PREFIX, Couche, Drawn, compose, couche_rng
 from .effects import EFFECTS, Effect
@@ -361,7 +361,10 @@ class Document:
         sketch: dict[str, ParamValue] | None = None,
         composition: list[Couche] | None = None,
         sketch_code: SketchCode = _no_sketches,
+        cleanup: CleanupParams | None = None,
     ) -> Source:
+        """The drawing before cleanup. `cleanup` gives the placement, which the techniques
+        with settings in mm (a pen width) need to know the size of a pixel on paper."""
         if self.drawing is not None:
             return Source(self.drawing, None)
         if self.kind == "sketch":
@@ -371,14 +374,16 @@ class Document:
         # pixels to mm: the image fills the sheet before placement
         h, w = gray.shape
         mm_per_px = min(sheet[0] / w, sheet[1] / h)
+        image_frame = (0.0, 0.0, w * mm_per_px, h * mm_per_px)
+        on_paper = mm_per_px * (placement(image_frame, cleanup, sheet).k if cleanup else 1.0)
         colors = list(dict.fromkeys(la.color.lower() for la in layers if la.color))
         out = []
         for index, layer in enumerate(layers, start=1):
             lines: list[Line] = []
             for choice in layer.generators:
-                lines += self._generate(image, gray, layer, colors, choice, tick)
+                lines += self._generate(image, gray, layer, colors, choice, tick, on_paper)
             out.append(Layer(index, layer.name, [ln * mm_per_px for ln in lines], layer.color))
-        return Source(Drawing(out), (0.0, 0.0, w * mm_per_px, h * mm_per_px), image_key)
+        return Source(Drawing(out), image_frame, image_key)
 
     def _generate(
         self,
@@ -388,11 +393,12 @@ class Document:
         colors: list[str],
         choice: GeneratorChoice,
         tick: Tick,
+        mm_per_px: float = 1.0,
     ) -> list[Line]:
         gen = GENERATORS.get(choice.id)
         if gen is None:
             raise KeyError(f"Générateur inconnu : {choice.id}")
-        values = gen.values(choice.params)
+        values = gen.values(choice.params, round(mm_per_px, 9))
         zone = (layer.darker_than, layer.lighter_than)
         color = layer.color.lower() if layer.color else None
         key = _key(
