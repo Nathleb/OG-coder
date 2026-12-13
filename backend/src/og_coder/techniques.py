@@ -13,6 +13,7 @@ import numpy as np
 from numba import njit
 from scipy import ndimage
 
+from .darkest import DARKEST
 from .fills import CONCENTRIC, SPIRAL, TONAL
 from .generators import (
     CENTERLINE,
@@ -480,6 +481,7 @@ GENERATORS: dict[str, Generator] = {
         STIPPLE,
         TSP,
         SCRIBBLE,
+        DARKEST,
         MESH,
         CROSS_STITCH,
     )
