@@ -8,6 +8,7 @@ import {
   notebook,
   sketches,
   type CleanupParams,
+  type CompositionExample,
   type Couche,
   type EffectCatalogue,
   type ParamValue,
@@ -28,30 +29,39 @@ import {
   type MachineProfile,
   type ProcessResult,
 } from './api'
-import { Chip, NumberField } from './fields'
-import { Histogram } from './Histogram'
+import { Check, Chip, NumberField } from './fields'
 import { defaults, newLayer } from './layerDefaults'
 import { LayersEditor } from './layers'
 import { NotebookPanel } from './notebook'
-import { SketchCards, SketchGallery, SketchPanel } from './sketches'
-import { duration, LAYER_COLORS, SMALL_LINE_MM } from './geometry'
-import { Preview, type PreviewOptions } from './Preview'
+import { SketchPanel } from './sketches'
+import { sketchTitle } from './text'
+import { duration, LAYER_COLORS, SHORT_OVERLAY } from './geometry'
+import { Preview, type PreviewHandle, type PreviewOptions } from './Preview'
 import { CleanupSettings, ExportSettings, ImageSettings, LiftTarget, MachineSettings, PlacementSettings } from './panels'
-import { PresetPanel, ProjectList, ProjectPanel, RecentProjects } from './projects'
-import { Kpis, StatsTable, StepsTable } from './stats'
-import { firstStep, stepsFor, viewFor, type Mode, type StepId } from './steps'
+import { PresetPanel } from './projects'
+import { CALIBRATION_SKETCH, Home } from './home'
+import { DetailsDrawer, StatusBar } from './statusBar'
+import { firstStep, stepsFor, viewFor, viewLabel, type StepId } from './steps'
+import { TopBar, type SaveState } from './topbar'
 import { VariantsGrid, VariantsPanel, type Variant } from './variants'
 import { captureThumbnail } from './thumbnail'
 import { useHistory } from './useHistory'
 import { Shortcuts } from './shortcuts'
 import { useShortcuts } from './useShortcuts'
 import { useFullscreen } from './useFullscreen'
+import { useTheme } from './useTheme'
 import { ProgressBar } from './progressBar'
+import { Icon, Popover } from './ui'
 
 // CodeMirror is large: the editor loads the first time it opens
 const CodeEditor = lazy(() => import('./codeEditor').then((m) => ({ default: m.CodeEditor })))
 
 const ACCEPT = '.svg,.gcode,.nc,.ngc,.gc,.tap,.txt,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff'
+const LAST_PROJECT = 'og-last-project' // the project reopened on reload
+const SAVE_PAUSE_MS = 1000 // settings save after this pause
+
+const stemOf = (name: string) => name.replace(/\.[^.]+$/, '')
+const NEW_SKETCH: Record<SketchKind, string> = { blank: 'sketch', shader: 'shader', composition: 'composition' }
 
 export default function App() {
   const [profiles, setProfiles] = useState<MachineProfile[]>([])
@@ -72,16 +82,17 @@ export default function App() {
     visible: {},
     penWidth: 0.3,
     showTravel: false,
-    showSmall: true,
+    showSmall: false, // the short traces overlay hides the drawing: off until asked
     showRemoved: true,
     imageOpacity: 0.35,
     imageOnly: false,
     originalImage: false,
   })
-  const [viewStep, setViewStep] = useState<string | null>(null) // null: the result
+  const [viewStep, setViewStep] = useState<string | null>(null) // null: the cleaned drawing
   const [projects, setProjects] = useState<ProjectInfo[]>([])
-  const [projectName, setProjectName] = useState('')
-  const [projectMsg, setProjectMsg] = useState<string | null>(null)
+  const [project, setProject] = useState<{ slug: string; name: string } | null>(null)
+  const [save, setSave] = useState<SaveState>({ kind: 'idle' })
+  const [restoring, setRestoring] = useState(() => localStorage.getItem(LAST_PROJECT) !== null)
   const [presets, setPresets] = useState<Preset[]>([])
   const [entries, setEntries] = useState<NotebookEntry[]>([])
   const [sketchFiles, setSketchFiles] = useState<SketchFile[]>([])
@@ -108,8 +119,7 @@ export default function App() {
     result: ProcessResult
   } | null>(null)
   const [compare, setCompare] = useState(true)
-  const [mode, setMode] = useState<Mode>('file')
-  const [step, setStep] = useState<StepId>('entry')
+  const [step, setStep] = useState<StepId>('cleanup')
   const [machineOpen, setMachineOpen] = useState(false)
   const [variants, setVariants] = useState<Variant[] | null>(null) // APE-8
   // help under every setting, or folded behind its info button; kept between sessions
@@ -117,6 +127,16 @@ export default function App() {
   const [toast, setToast] = useState<{ id: number; text: string } | null>(null)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [fullscreen, setFullscreen] = useFullscreen()
+  const { choice: themeChoice, theme, choose: chooseTheme } = useTheme()
+  const [moveMode, setMoveMode] = useState(false)
+  const [simulate, setSimulate] = useState(false)
+  const previewHandle = useRef<PreviewHandle>(null)
+  // the details drawer under the preview, open or not, kept between sessions
+  const [detailsOpen, setDetailsOpenState] = useState(() => localStorage.getItem('og-details') === '1')
+  const setDetailsOpen = (open: boolean) => {
+    localStorage.setItem('og-details', open ? '1' : '0')
+    setDetailsOpenState(open)
+  }
   // the code editor of the workshop, open or not, kept between sessions
   const [codeOpen, setCodeOpenState] = useState(() => localStorage.getItem('og-code') === '1')
   const setCodeOpen = (open: boolean) => {
@@ -125,20 +145,14 @@ export default function App() {
   }
   // sizes of the zones, kept between sessions
   const mainLayout = useDefaultLayout({ id: 'og-main', storage: localStorage })
-  const workLayout = useDefaultLayout({ id: 'og-work', storage: localStorage })
   const compareLayout = useDefaultLayout({ id: 'og-compare', storage: localStorage })
   const codeLayout = useDefaultLayout({ id: 'og-code', storage: localStorage })
 
-  // APE-7: each step shows its own output in the preview
+  // APE-7: each step opens on its own output in the preview; the Vue menu changes it
   const goTo = useCallback((id: StepId) => {
     setStep(id)
     setViewStep(viewFor(id))
   }, [])
-  const switchMode = (next: Mode) => {
-    setMode(next)
-    const keep = doc && (doc.kind === 'sketch') === (next === 'workshop')
-    goTo(keep && doc ? firstStep(doc) : next === 'workshop' ? 'sketches' : 'entry')
-  }
 
   const snapshot = useMemo(
     () => ({ cleanup, image, layers, sketch, composition }),
@@ -189,7 +203,10 @@ export default function App() {
         setProfiles(p)
         setProfileId(p[0]?.id ?? '')
       })
-      .catch((e: Error) => setError(e.message))
+      .catch((e: Error) => {
+        setError(e.message)
+        setRestoring(false)
+      })
     api.projects().then(setProjects).catch(() => setProjects([]))
     api.presets().then(setPresets).catch(() => setPresets([]))
     notebook.list().then(setEntries).catch(() => setEntries([]))
@@ -217,15 +234,22 @@ export default function App() {
     [profile],
   )
   const shot = instant && instant.docId === doc?.doc_id ? instant : null
-  const stem = (doc?.name ?? 'dessin').replace(/\.[^.]+$/, '') // EXP-4: PNG file name
-  const settings: Settings = { profile_id: profileId, cleanup, image, layers, sketch, composition }
+  const settings: Settings = useMemo(
+    () => ({ profile_id: profileId, cleanup, image, layers, sketch, composition }),
+    [profileId, cleanup, image, layers, sketch, composition],
+  )
   const sketchVersion = sketchInfo?.version
+  const fileStem = project?.name ?? (doc ? stemOf(doc.name) : 'dessin') // EXP-4: PNG file name
   // size on the paper of one pixel of the working image, to show px settings in mm
   const mmPerPx =
     result?.image && doc?.size
       ? (result.image.rect[2] - result.image.rect[0]) /
         ((image.resolution * doc.size[0]) / Math.max(doc.size[0], doc.size[1]))
       : null
+
+  useEffect(() => {
+    document.title = project ? `${project.name} · OG-coder` : 'OG-coder'
+  }, [project])
 
   // Every change of a setting recomputes the cleanup, debounced, cancelling the previous call.
   useEffect(() => {
@@ -236,12 +260,7 @@ export default function App() {
       abort.current = ctrl
       setBusy(true)
       api
-        .process(
-          doc.doc_id,
-          { profile_id: profileId, cleanup, image, layers, sketch, composition },
-          viewStep === 'image' ? null : viewStep,
-          ctrl.signal,
-        )
+        .process(doc.doc_id, settings, viewStep === 'image' ? null : viewStep, ctrl.signal)
         .then((r) => {
           setResult(r)
           setError(null)
@@ -259,7 +278,7 @@ export default function App() {
     }, 200)
     return () => clearTimeout(timer)
     // sketchVersion: an edited sketch file recomputes (GNR-2)
-  }, [doc, profileId, cleanup, image, layers, sketch, composition, sketchVersion, viewStep])
+  }, [doc, profileId, settings, sketchVersion, viewStep])
 
   // GNR-2: follow the sketch file; a new version reloads its parameters and recomputes
   useEffect(() => {
@@ -298,85 +317,199 @@ export default function App() {
     setProgress(null)
   }
 
+  // --- automatic saving: every open document is a project ----------------------------------
+  const settingsKey = `${JSON.stringify(settings)}|${sketchVersion ?? ''}`
+  const hasResult = result !== null
+  const latest = useRef({ doc, project, settings, key: settingsKey, hasResult })
+  useEffect(() => {
+    latest.current = { doc, project, settings, key: settingsKey, hasResult }
+  })
+  const savedKey = useRef('') // settings of the last save; a save with a thumbnail ends in |r
+  const creating = useRef<string | null>(null) // the document whose project is being created
+  const newName = useRef<string | null>(null) // the name of the next project, else the file's
+
+  /** Saves the open document now if its settings changed; creates its project the first time. */
+  const persist = useCallback(async () => {
+    const { doc, project, settings, key, hasResult } = latest.current
+    if (!doc) return
+    const full = key + (hasResult ? '|r' : '')
+    if (project && full === savedKey.current) return
+    if (!project && creating.current === doc.doc_id) return
+    setSave({ kind: 'saving' })
+    const thumbnail = hasResult ? captureThumbnail() : null
+    try {
+      if (project) {
+        await api.saveProject(doc.doc_id, { slug: project.slug }, settings, thumbnail)
+      } else {
+        creating.current = doc.doc_id
+        const name = newName.current ?? (doc.kind === 'sketch' ? sketchTitle(doc.name) : stemOf(doc.name))
+        const info = await api.saveProject(doc.doc_id, { name }, settings, thumbnail)
+        if (latest.current.doc?.doc_id !== doc.doc_id) return // closed meanwhile
+        setProject({ slug: info.slug, name: info.name })
+        localStorage.setItem(LAST_PROJECT, info.slug)
+      }
+      savedKey.current = full
+      setSave({ kind: 'saved' })
+    } catch (e) {
+      creating.current = null
+      setSave({ kind: 'error', message: (e as Error).message })
+    }
+  }, [])
+
+  // a pause in the settings saves them, once the drawing they give is on screen (its thumbnail)
+  useEffect(() => {
+    if (!doc || busy) return
+    const timer = setTimeout(() => void persist(), project ? SAVE_PAUSE_MS : 0)
+    return () => clearTimeout(timer)
+  }, [doc, busy, settingsKey, hasResult, project, persist])
+
+  const forgetDocument = () => {
+    setProject(null)
+    setSave({ kind: 'idle' })
+    savedKey.current = ''
+    creating.current = null
+  }
+
   const importFrom = useCallback(
-    async (load: () => Promise<ImportResult>, startWith: Couche[] | null = null) => {
+    async (load: () => Promise<ImportResult>, startWith: Couche[] | null = null, name: string | null = null) => {
+      await persist()
       setError(null)
       setLift(null)
-      setResult(null)
       setExportMsg(null)
       try {
         const res = await load()
         const sheet = profile ?? { width: 300, height: 210 }
         const b = res.bounds
         const outside = b !== null && (b[0] < 0 || b[1] < 0 || b[2] > sheet.width || b[3] > sheet.height)
+        setResult(null)
         setCleanup((c) => ({ ...c, fit: res.kind === 'image' || (res.kind === 'svg' && outside) }))
         setPreview((p) => ({ ...p, visible: {} }))
-        setMode(res.kind === 'sketch' ? 'workshop' : 'file')
         goTo(firstStep(res))
         setVariants(null)
-        setProjectName(res.name.replace(/\.[^.]+$/, ''))
-        setProjectMsg(null)
+        setSimulate(false)
         setSketch({ seed: 1 })
         setComposition(startWith)
         setSketchInfo(null)
         resetHistory()
+        setProject(null)
+        setSave({ kind: 'idle' })
+        savedKey.current = ''
+        creating.current = null
+        newName.current = name
         setDoc(res)
         if (res.kind === 'sketch') sketches.list().then(setSketchFiles).catch(() => undefined)
       } catch (e) {
         setError((e as Error).message)
       }
     },
-    [profile, resetHistory, goTo],
+    [profile, resetHistory, goTo, persist],
   )
 
-  const openSketch = (name: string) => void importFrom(() => sketches.open(name))
-  const createSketch = (name: string, kind: SketchKind) =>
-    void importFrom(() => sketches.create(name, kind), kind === 'composition' ? [] : null)
+  const openProject = useCallback(
+    async (slug: string, quiet = false) => {
+      await persist()
+      setError(null)
+      setLift(null)
+      setExportMsg(null)
+      try {
+        const opened = await api.openProject(slug)
+        const st = opened.settings
+        if (st.profile_id && profiles.some((p) => p.id === st.profile_id)) setProfileId(st.profile_id)
+        setCleanup(st.cleanup)
+        setImage(st.image)
+        setLayers(st.layers)
+        setSketch(st.sketch ?? { seed: 1 })
+        setComposition(st.composition ?? null)
+        setSketchInfo(null)
+        setPreview((p) => ({ ...p, visible: {} }))
+        goTo(firstStep(opened.document))
+        setVariants(null)
+        setSimulate(false)
+        resetHistory()
+        setResult(null)
+        setProject({ slug, name: opened.name })
+        setSave({ kind: 'saved' })
+        savedKey.current = ''
+        creating.current = null
+        localStorage.setItem(LAST_PROJECT, slug)
+        setDoc(opened.document)
+      } catch (e) {
+        if (quiet) localStorage.removeItem(LAST_PROJECT)
+        else setError((e as Error).message)
+      }
+    },
+    [profiles, resetHistory, goTo, persist],
+  )
+
+  // the last open project comes back on reload, once the profiles are known
+  const profilesLoaded = profiles.length > 0
+  const restoreStarted = useRef(false)
+  useEffect(() => {
+    if (!profilesLoaded || !restoring || restoreStarted.current) return
+    restoreStarted.current = true
+    const slug = localStorage.getItem(LAST_PROJECT)
+    void Promise.resolve()
+      .then(() => (slug ? openProject(slug, true) : undefined))
+      .finally(() => setRestoring(false))
+  }, [profilesLoaded, restoring, openProject])
+
+  const goHome = async () => {
+    await persist()
+    abort.current?.abort()
+    setBusy(false)
+    setProgress(null)
+    setDoc(null)
+    setResult(null)
+    setVariants(null)
+    setSimulate(false)
+    setMoveMode(false)
+    setFullscreen(false)
+    forgetDocument()
+    localStorage.removeItem(LAST_PROJECT)
+    api.projects().then(setProjects).catch(() => undefined)
+    sketches.list().then(setSketchFiles).catch(() => undefined)
+  }
+
+  const renameProject = async (name: string) => {
+    if (!project) return
+    try {
+      const info = await api.renameProject(project.slug, name)
+      setProject({ slug: info.slug, name: info.name })
+      localStorage.setItem(LAST_PROJECT, info.slug)
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+
+  const deleteProject = async (p: ProjectInfo) => {
+    if (!confirm(`Supprimer le projet « ${p.name} » et son dossier ? Le fichier d'origine n'est pas touché.`)) return
+    try {
+      setProjects(await api.deleteProject(p.slug))
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+
+  const openFile = (file: File) => void importFrom(() => api.importFile(file, profileId))
+  /** A sketch of the folder reopens its project when it has one, with its seed and couches. */
+  const openSketch = (name: string) => {
+    const known = projects.find((p) => p.sketch === name)
+    if (known) void openProject(known.slug)
+    else void importFrom(() => sketches.open(name))
+  }
+  const createSketch = (kind: SketchKind) =>
+    void importFrom(() => sketches.create(NEW_SKETCH[kind], kind), kind === 'composition' ? [] : null)
+  const openExample = (ex: CompositionExample) =>
+    void importFrom(
+      () => sketches.create(ex.name, 'composition'),
+      ex.couches.map((c) => ({ ...c })),
+      ex.name,
+    )
   const setSketchImage = async (file: File | null) => {
     if (!doc) return
     try {
       setSketchInfo(file ? await sketches.setImage(doc.doc_id, file) : await sketches.dropImage(doc.doc_id))
       setSketch((v) => ({ ...v })) // recompute with or without the image
-    } catch (e) {
-      setError((e as Error).message)
-    }
-  }
-
-  const openProject = async (slug: string) => {
-    setError(null)
-    setLift(null)
-    setExportMsg(null)
-    try {
-      const opened = await api.openProject(slug)
-      const st = opened.settings
-      if (st.profile_id && profiles.some((p) => p.id === st.profile_id)) setProfileId(st.profile_id)
-      setCleanup(st.cleanup)
-      setImage(st.image)
-      setLayers(st.layers)
-      setSketch(st.sketch ?? { seed: 1 })
-      setComposition(st.composition ?? null)
-      setSketchInfo(null)
-      setPreview((p) => ({ ...p, visible: {} }))
-      setMode(opened.document.kind === 'sketch' ? 'workshop' : 'file')
-      goTo(firstStep(opened.document))
-      setVariants(null)
-      setProjectName(opened.name)
-      setProjectMsg(null)
-      resetHistory()
-      setResult(null)
-      setDoc(opened.document)
-    } catch (e) {
-      setError((e as Error).message)
-    }
-  }
-
-  const saveProject = async () => {
-    if (!doc) return
-    try {
-      const info = await api.saveProject(doc.doc_id, projectName.trim(), settings, captureThumbnail())
-      setProjectMsg(`Enregistré dans ${info.slug}.`)
-      notify(`Projet enregistré : ${info.slug}`)
-      setProjects(await api.projects())
     } catch (e) {
       setError((e as Error).message)
     }
@@ -464,8 +597,7 @@ export default function App() {
       )
       notify(kind === 'gcode' ? 'G-code validé et téléchargé' : 'SVG téléchargé')
       notebook.list().then(setEntries).catch(() => undefined)
-    }
-    else if (out.refused) setRefused(out.refused)
+    } else if (out.refused) setRefused(out.refused)
     else setError(out.error ?? 'Export impossible')
   }
 
@@ -488,24 +620,31 @@ export default function App() {
     setProfileId(list[0]?.id ?? '')
   }
 
-  const steps = stepsFor(mode, doc, Boolean(sketchInfo?.has_image))
-  const current = steps.find((s) => s.id === step && s.enabled) ? step : steps[0].id
+  const steps = doc ? stepsFor(doc) : []
+  const current = steps.find((s) => s.id === step) ? step : (steps[0]?.id ?? null)
+  const isSketch = doc?.kind === 'sketch'
+  const showsPreview = result !== null && !variants
   useShortcuts({
     step: (n) => {
       const target = steps[n]
-      if (target?.enabled) goTo(target.id)
+      if (target) goTo(target.id)
     },
     open: () => fileInput.current?.click(),
     help: () => setShowHelp((h) => !h),
     sheet: () => setShortcutsOpen((o) => !o),
     save: () => {
-      if (doc && result && projectName.trim()) void saveProject()
+      if (!doc) return
+      savedKey.current = '' // saves even when nothing changed
+      void persist().then(() => notify('Projet enregistré'))
     },
     code: () => {
-      if (doc?.kind === 'sketch') setCodeOpen(!codeOpen)
+      if (isSketch) setCodeOpen(!codeOpen)
+    },
+    details: () => {
+      if (result) setDetailsOpen(!detailsOpen)
     },
     fullscreen: () => {
-      if (fullscreen || (result && !variants)) setFullscreen(!fullscreen)
+      if (fullscreen || showsPreview) setFullscreen(!fullscreen)
     },
     escape: () => {
       setShortcutsOpen(false)
@@ -513,72 +652,302 @@ export default function App() {
       setFullscreen(false)
     },
   })
-  const preview1 = (
+
+  // --- the preview and its toolbar ---------------------------------------------------------
+  const viewOptions = result
+    ? [
+        { id: 'result', label: 'Dessin' },
+        ...(result.image ? [{ id: 'image', label: 'Image traitée' }] : []),
+        ...result.steps.filter((s) => s.id !== 'result').map((s) => ({ id: s.id, label: viewLabel(s.id, s.label) })),
+      ]
+    : []
+  const viewValue = viewStep ?? 'result'
+  if (result && !viewOptions.some((o) => o.id === viewValue)) {
+    viewOptions.push({ id: viewValue, label: viewLabel(viewValue, viewValue) })
+  }
+
+  const preview1 = result && (
     <Preview
-      result={result!}
+      result={result}
       options={{ ...preview, imageOnly: viewStep === 'image' }}
       onMove={shiftBy}
       timing={timing}
-      fileName={stem}
-      title={shot && compare ? `En cours · ${result!.after.total.lifts} levées · ${duration(result!.after.total.duration)}` : undefined}
+      fileName={fileStem}
+      handle={previewHandle}
+      moveMode={moveMode}
+      simulate={simulate}
+      onSimulateEnd={() => setSimulate(false)}
+      theme={theme}
+      title={shot && compare ? `En cours · ${result.after.total.lifts} levées · ${duration(result.after.total.duration)}` : undefined}
     />
   )
 
-  // the preview with what floats over it: loading bar, progress, full-screen exit
+  const toolbar = result && (
+    <div className="view-toolbar" role="toolbar" aria-label="Aperçu">
+      <label className="view-select" title="Ce que montre l'aperçu : le dessin, l'image traitée ou la sortie d'une étape du calcul">
+        <span>Vue</span>
+        <select value={viewValue} onChange={(e) => setViewStep(e.target.value === 'result' ? null : e.target.value)}>
+          {viewOptions.map((o) => (
+            <option key={o.id} value={o.id}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      {result.image && viewStep !== 'image' && (
+        <label className="opacity" title="Opacité de l'image sous les tracés">
+          <span>Image</span>
+          <input
+            type="range"
+            className="slider"
+            min={0}
+            max={1}
+            step={0.05}
+            value={preview.imageOpacity}
+            style={{ '--fill': `${preview.imageOpacity * 100}%` } as React.CSSProperties}
+            onChange={(e) => setPreview((p) => ({ ...p, imageOpacity: e.target.valueAsNumber }))}
+          />
+        </label>
+      )}
+      <span className="tool-group chips">
+        <Chip
+          label="À vide"
+          dot="rgb(0, 120, 255)"
+          hint="Déplacements stylo levé, en pointillés bleus, dans l'ordre de tracé"
+          on={preview.showTravel}
+          onChange={(v) => setPreview((p) => ({ ...p, showTravel: v }))}
+        />
+        <Chip
+          label={
+            <>
+              Courts <span className="chip-count">{result.after.total.small.toLocaleString('fr-FR')}</span>
+            </>
+          }
+          dot={SHORT_OVERLAY}
+          hint="Entoure en magenta les tracés de moins de 2 mm : ce sont eux qui multiplient les levées"
+          on={preview.showSmall}
+          onChange={(v) => setPreview((p) => ({ ...p, showSmall: v }))}
+        />
+        <Chip
+          label="Changements"
+          dot="rgb(255, 140, 0)"
+          hint="Dans la vue d'une étape du nettoyage : en orange ce qu'elle a supprimé, en vert les tracés qu'elle a reliés"
+          on={preview.showRemoved}
+          onChange={(v) => setPreview((p) => ({ ...p, showRemoved: v }))}
+        />
+        <Popover button={<Icon name="more" />} title="Autres options d'affichage" buttonClassName="icon" className="view-more">
+          {() => (
+            <>
+              <NumberField
+                label="Largeur du trait"
+                unit="mm"
+                step={0.05}
+                max={3}
+                slider={false}
+                hint="Largeur du trait dans l'aperçu : mettez celle de votre stylo pour juger la densité"
+                value={preview.penWidth}
+                onChange={(v) => setPreview((p) => ({ ...p, penWidth: v }))}
+              />
+              {result.image && (
+                <Check
+                  label="Image importée, sans les réglages"
+                  checked={preview.originalImage}
+                  onChange={(v) => setPreview((p) => ({ ...p, originalImage: v }))}
+                />
+              )}
+              {result.layers.length > 1 && (
+                <>
+                  <h3>Calques affichés</h3>
+                  {result.layers.map((l, i) => (
+                    <label key={l.id} className="check layer-toggle" title={l.servo != null ? `Stylo baissé à S${l.servo}` : undefined}>
+                      <input
+                        type="checkbox"
+                        checked={preview.visible[l.id] !== false}
+                        onChange={(e) =>
+                          setPreview((p) => ({ ...p, visible: { ...p.visible, [l.id]: e.target.checked } }))
+                        }
+                      />
+                      <span className="layer-dot" style={{ background: l.color ?? LAYER_COLORS[i % LAYER_COLORS.length] }} />
+                      <span>{l.name}</span>
+                    </label>
+                  ))}
+                </>
+              )}
+            </>
+          )}
+        </Popover>
+      </span>
+      <span className="spacer" />
+      <span className="tool-group">
+        <button className="icon" onClick={() => previewHandle.current?.fit()} title="Voir toute la feuille" aria-label="Ajuster">
+          <Icon name="fit" />
+        </button>
+        <button className="icon text" onClick={() => previewHandle.current?.scaleOne()} title="Échelle 1 : 1 mm à l'écran vaut 1 mm sur le papier">
+          1:1
+        </button>
+        <button
+          className={`icon${moveMode ? ' on' : ''}`}
+          onClick={() => setMoveMode((m) => !m)}
+          aria-pressed={moveMode}
+          title="Déplacer le dessin sur la feuille en le glissant (ou Maj + glisser)"
+          aria-label="Déplacer le dessin"
+        >
+          <Icon name="move" />
+        </button>
+        <button
+          className={`icon${simulate ? ' on' : ''}`}
+          disabled={!timing}
+          onClick={() => setSimulate((s) => !s)}
+          aria-pressed={simulate}
+          title="Simuler : rejoue le tracé dans l'ordre réel, aux vitesses de la machine"
+          aria-label="Simuler"
+        >
+          <Icon name="play" />
+        </button>
+      </span>
+      <span className="tool-group">
+        <button
+          className="icon"
+          disabled={!doc || busy}
+          onClick={() => {
+            if (!doc || !result) return
+            setInstant({ docId: doc.doc_id, cleanup, image, layers, result })
+            setCompare(true)
+            notify('Instantané gardé : il s’affiche à gauche du réglage en cours')
+          }}
+          title="Instantané : garde ce réglage et son résultat pour les comparer côte à côte aux suivants"
+          aria-label="Instantané"
+        >
+          <Icon name="camera" />
+        </button>
+        {shot && (
+          <>
+            <button
+              className={`icon${compare ? ' on' : ''}`}
+              onClick={() => setCompare((c) => !c)}
+              aria-pressed={compare}
+              title="Comparer : l'instantané à gauche, le réglage en cours à droite"
+              aria-label="Comparer"
+            >
+              <Icon name="compare" />
+            </button>
+            <button className="text-button" onClick={() => applySettings(shot)} title="Revenir aux réglages de l'instantané (Ctrl+Z pour annuler)">
+              Reprendre
+            </button>
+            <button className="icon" onClick={() => setInstant(null)} title="Oublier l'instantané" aria-label="Oublier l'instantané">
+              <Icon name="close" size={13} />
+            </button>
+          </>
+        )}
+        <Popover
+          button={<Icon name="grid" />}
+          title="Variantes : plusieurs rendus du document côte à côte"
+          buttonClassName="icon"
+          align="right"
+          className="variants-pop"
+        >
+          {(close) => (
+            <VariantsPanel
+              key={doc!.doc_id}
+              look={{ cleanup, image, layers, sketch, composition }}
+              presets={presets}
+              generators={generators}
+              sketchParams={isSketch ? (sketchInfo?.params ?? []) : null}
+              hasImage={doc!.kind === 'image' || Boolean(sketchInfo?.has_image)}
+              hasLayers={doc!.kind === 'image'}
+              preferGroup={current === 'image' ? 'Image' : current === 'cleanup' ? 'Nettoyage' : current === 'sketch' ? 'Sketch' : ''}
+              onShow={(v) => {
+                close()
+                setVariants(v)
+              }}
+            />
+          )}
+        </Popover>
+      </span>
+      <span className="tool-group">
+        <button className="text-button" onClick={() => previewHandle.current?.savePng()} title="Télécharger la feuille en PNG d'environ 250 ppp, sans les repères d'aide">
+          PNG
+        </button>
+        <button
+          className="icon"
+          onClick={() => setFullscreen(!fullscreen)}
+          title={fullscreen ? 'Quitter le plein écran (F ou Échap)' : 'Plein écran (F)'}
+          aria-label="Plein écran"
+        >
+          <Icon name={fullscreen ? 'exitFit' : 'fullscreen'} />
+        </button>
+        {isSketch && (
+          <button
+            className={`text-button${codeOpen ? ' on' : ''}`}
+            onClick={() => setCodeOpen(!codeOpen)}
+            aria-pressed={codeOpen}
+            title="Éditer le code du sketch à côté du dessin (touche E)"
+          >
+            <Icon name="code" /> Code
+          </button>
+        )}
+      </span>
+    </div>
+  )
+
+  // the preview with what floats over it: the computation pill
   const previewZone = (
-    <div className={`preview-zone${busy ? ' computing' : ''}`}>
+    <div className={`preview-zone${busy && result ? ' computing' : ''}`}>
+      {result ? (
+        shot && compare ? (
+          <Group orientation="horizontal" className="compare" id="og-compare" {...compareLayout}>
+            <Panel id="snapshot" minSize="15%">
+              <Preview
+                result={shot.result}
+                options={preview}
+                timing={timing}
+                title={`Instantané · ${shot.result.after.total.lifts} levées · ${duration(shot.result.after.total.duration)}`}
+                role="snapshot"
+                fileName={`${fileStem}_instantane`}
+                theme={theme}
+              />
+            </Panel>
+            <Separator className="resize-handle vertical" />
+            <Panel id="current" minSize="15%">
+              {preview1}
+            </Panel>
+          </Group>
+        ) : (
+          preview1
+        )
+      ) : (
+        <div className="preview-empty">{!busy && error && <span className="muted">Pas de dessin à montrer.</span>}</div>
+      )}
       {busy && (
-        <div className="preview-loader">
+        <div className={`compute-pill${result ? '' : ' first'}`} role="status">
+          <span className="spinner" />
+          <span className="compute-text">
+            Calcul{progress?.stage ? ` : ${progress.stage}` : '…'}
+            {progress?.fraction != null && <strong> {Math.round(progress.fraction * 100)} %</strong>}
+          </span>
+          <button className="link" onClick={cancelCompute}>
+            Annuler
+          </button>
           <ProgressBar fraction={progress?.fraction} label="Calcul" />
         </div>
-      )}
-      {fullscreen && (
-        <button className="fs-exit" onClick={() => setFullscreen(false)} title="Quitter le plein écran (F ou Échap)">
-          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-            <path d="M6 2v4H2M14 6h-4V2M10 14v-4h4M2 10h4v4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-          Quitter
-        </button>
-      )}
-      {busy && progress && progress.elapsed > 0.4 && (
-        <div className="status-pill" role="status">
-          <div className="status-text">
-            <span className="status-stage">{progress.stage}</span>
-            <span className="muted">
-              {progress.fraction !== null && `${Math.round(progress.fraction * 100)} % · `}
-              {progress.elapsed.toFixed(0)} s
-            </span>
-            <ProgressBar fraction={progress.fraction} label={progress.stage} />
-          </div>
-          <button onClick={cancelCompute}>Annuler</button>
-        </div>
-      )}
-      {shot && compare ? (
-        <Group orientation="horizontal" className="compare" id="og-compare" {...compareLayout}>
-          <Panel id="snapshot" minSize="15%">
-            <Preview
-              result={shot.result}
-              options={preview}
-              timing={timing}
-              title={`Instantané · ${shot.result.after.total.lifts} levées · ${duration(shot.result.after.total.duration)}`}
-              role="snapshot"
-              fileName={`${stem}_instantane`}
-            />
-          </Panel>
-          <Separator className="resize-handle vertical" />
-          <Panel id="current" minSize="15%">
-            {preview1}
-          </Panel>
-        </Group>
-      ) : (
-        preview1
       )}
     </div>
   )
 
+  const errorBanner = error && !(codeOpen && isSketch && error.startsWith('Sketch')) && (
+    <div className="error" role="alert">
+      {error}
+      <button className="icon" onClick={() => setError(null)} title="Fermer" aria-label="Fermer">
+        ✕
+      </button>
+    </div>
+  )
+
+  const stepTitle = steps.find((s) => s.id === current)?.label
+
   return (
     <div
-      className={`app${dragging ? ' dragging' : ''}${showHelp ? ' show-help' : ''}${busy ? ' busy' : ''}${fullscreen && result && !variants ? ' fullscreen' : ''}`}
+      className={`app${dragging ? ' dragging' : ''}${showHelp ? ' show-help' : ''}${busy ? ' busy' : ''}${fullscreen && showsPreview ? ' fullscreen' : ''}`}
       onDragOver={(e) => {
         e.preventDefault()
         setDragging(true)
@@ -590,75 +959,35 @@ export default function App() {
         e.preventDefault()
         setDragging(false)
         const file = e.dataTransfer.files[0]
-        if (file) void importFrom(() => api.importFile(file, profileId))
+        if (file) openFile(file)
       }}
     >
-      <header className="topbar">
-        <h1 className="brand">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path
-              d="M4 19c3-9 6-13 9-10s2 7 7-4"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-            <circle cx="20" cy="5" r="2.2" fill="currentColor" />
-          </svg>
-          OG-coder
-        </h1>
-        <div className="segmented" role="tablist" aria-label="Mode">
-          <button role="tab" aria-selected={mode === 'file'} className={mode === 'file' ? 'on' : ''} onClick={() => switchMode('file')}>
-            Fichier
-          </button>
-          <button
-            role="tab"
-            aria-selected={mode === 'workshop'}
-            className={mode === 'workshop' ? 'on' : ''}
-            onClick={() => switchMode('workshop')}
-          >
-            Atelier génératif
-          </button>
-        </div>
-        <nav className="stepper" aria-label="Étapes">
-          {steps.map((s, i) => (
-            <span key={s.id} className="row" style={{ gap: 0, flexWrap: 'nowrap' }}>
-              {i > 0 && <span className="link-line" aria-hidden="true" />}
-              <button
-                className={s.id === current ? 'current' : ''}
-                disabled={!s.enabled}
-                onClick={() => goTo(s.id)}
-                title={`${s.label} (touche ${i + 1})`}
-                aria-current={s.id === current ? 'step' : undefined}
-              >
-                <span className="step-number">{i + 1}</span> {s.label}
-              </button>
-            </span>
-          ))}
-        </nav>
-        <span className="doc-name">{doc && <span className="doc-chip" title={doc.name}>{doc.name}</span>}</span>
-        <span className="undo">
-          <button className="icon" disabled={!history.canUndo} onClick={history.undo} title="Annuler le dernier réglage (Ctrl+Z)">
-            ↶
-          </button>
-          <button className="icon" disabled={!history.canRedo} onClick={history.redo} title="Rétablir (Ctrl+Y)">
-            ↷
-          </button>
-        </span>
-        <button
-          className={`icon toggle-help${showHelp ? ' on' : ''}`}
-          onClick={() => setShowHelp((h) => !h)}
-          aria-pressed={showHelp}
-          title="Afficher l'aide sous chaque réglage (touche H). Raccourcis : touche ?"
-        >
-          Aide
-        </button>
-        <button onClick={() => setMachineOpen(true)} title="Profil machine : zone utile, servo, vitesses">
-          {profile?.name ?? 'Machine…'}
-        </button>
-        <div className={`busy-bar${busy ? ' on' : ''}`} aria-hidden="true" />
-      </header>
+      <TopBar
+        busy={busy}
+        onHome={() => void goHome()}
+        doc={
+          doc
+            ? {
+                name: project?.name ?? (isSketch ? sketchTitle(doc.name) : stemOf(doc.name)),
+                canRename: project !== null,
+                onRename: (name) => void renameProject(name),
+                save,
+              }
+            : null
+        }
+        steps={steps}
+        current={current}
+        onStep={goTo}
+        canUndo={history.canUndo}
+        canRedo={history.canRedo}
+        onUndo={history.undo}
+        onRedo={history.redo}
+        machineName={profile?.name ?? '…'}
+        onMachine={() => setMachineOpen(true)}
+        onHelp={() => setShortcutsOpen(true)}
+        theme={themeChoice}
+        onTheme={chooseTheme}
+      />
 
       <input
         ref={fileInput}
@@ -667,11 +996,18 @@ export default function App() {
         accept={ACCEPT}
         onChange={(e) => {
           const file = e.target.files?.[0]
-          if (file) void importFrom(() => api.importFile(file, profileId))
+          if (file) openFile(file)
           e.target.value = ''
         }}
       />
-      {shortcutsOpen && <Shortcuts steps={steps.map((s) => s.label)} onClose={() => setShortcutsOpen(false)} />}
+      {shortcutsOpen && (
+        <Shortcuts
+          steps={steps.map((s) => s.label)}
+          showHelp={showHelp}
+          onShowHelp={setShowHelp}
+          onClose={() => setShortcutsOpen(false)}
+        />
+      )}
       {toast && (
         <div className="toast" key={toast.id} role="status">
           {toast.text}
@@ -680,10 +1016,12 @@ export default function App() {
 
       {machineOpen && (
         <div className="modal-backdrop" onClick={() => setMachineOpen(false)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
+          <div className="modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Machine">
             <div className="row modal-head">
-              <h2>Profil machine</h2>
-              <button onClick={() => setMachineOpen(false)}>Fermer</button>
+              <h2>Machine</h2>
+              <button className="icon" onClick={() => setMachineOpen(false)} title="Fermer (Échap)" aria-label="Fermer">
+                ✕
+              </button>
             </div>
             <MachineSettings
               profileId={profileId}
@@ -695,412 +1033,221 @@ export default function App() {
               saveProfile={saveProfile}
               deleteProfile={deleteProfile}
             />
+            <div className="modal-foot">
+              <button
+                onClick={() => {
+                  setMachineOpen(false)
+                  openSketch(CALIBRATION_SKETCH)
+                }}
+                title="Une feuille d'essai pour régler le stylo et vérifier les dimensions"
+              >
+                <Icon name="target" /> Ouvrir la mire de calibration
+              </button>
+            </div>
           </div>
         </div>
       )}
 
-      <Group orientation="horizontal" className="workspace" id="og-main" {...mainLayout}>
-        <Panel id="side" defaultSize={340} minSize={220} maxSize="60%">
-          <aside className="sidebar">
-            {current === 'entry' && (
-              <section>
-                <h2>Entrée</h2>
-                <label className="file-button">
-                  Importer une image, un SVG ou un G-code
-                  <input
-                    type="file"
-                    accept={ACCEPT}
-                    onChange={(e) => {
-                      const file = e.target.files?.[0]
-                      if (file) void importFrom(() => api.importFile(file, profileId))
-                      e.target.value = ''
-                    }}
-                  />
-                </label>
-                <p className="muted small">
-                  ou glisser-déposer le fichier dans la fenêtre. Images : PNG, JPG, WebP, BMP, TIFF. Un fichier .py ouvre
-                  l'atelier génératif.
-                </p>
-                {doc && (
-                  <p className="small">
-                    <strong>{doc.name}</strong> ·{' '}
-                    {doc.kind === 'image' && doc.size
-                      ? `image ${doc.size[0]} × ${doc.size[1]} px`
-                      : `${doc.kind === 'svg' ? 'SVG' : 'G-code'} · ${doc.layers} calque${doc.layers > 1 ? 's' : ''}`}
-                  </p>
-                )}
-                <h3>Projets</h3>
-                <ProjectList projects={projects} onOpen={openProject} />
-              </section>
-            )}
-
-            {current === 'sketches' && (
-              <section>
-                <h2>Sketches</h2>
-                <SketchGallery files={sketchFiles} onOpen={openSketch} onCreate={createSketch} />
-              </section>
-            )}
-
-            {current === 'sketch' && (
-              <section>
-                <h2>Sketch</h2>
-                <SketchPanel
-                  info={sketchInfo}
-                  values={sketch}
-                  onChange={setSketch}
-                  onImage={setSketchImage}
-                  editorOpen={codeOpen}
-                  name={doc?.name ?? ''}
-                  composition={composition}
-                  onComposition={setComposition}
-                  catalogue={catalogue}
-                />
-              </section>
-            )}
-
-            {current === 'image' && (
-              <section>
-                <h2>Image</h2>
-                <ImageSettings image={image} setImage={setImage} setImg={setImg} />
-              </section>
-            )}
-
-            {current === 'traces' && (
-              <>
+      {!doc ? (
+        <main className="home-main">
+          {errorBanner}
+          {restoring ? (
+            <div className="restoring muted">
+              <span className="spinner" /> Ouverture du dernier projet…
+            </div>
+          ) : (
+            <Home
+              accept={ACCEPT}
+              projects={projects}
+              sketchFiles={sketchFiles}
+              examples={catalogue?.examples ?? []}
+              onFile={openFile}
+              onOpenProject={(slug) => void openProject(slug)}
+              onDeleteProject={(p) => void deleteProject(p)}
+              onOpenSketch={openSketch}
+              onNewSketch={createSketch}
+              onExample={openExample}
+            />
+          )}
+        </main>
+      ) : (
+        <Group orientation="horizontal" className="workspace" id="og-main" {...mainLayout}>
+          <Panel id="side" defaultSize={320} minSize={290} maxSize="50%">
+            <aside className="sidebar">
+              {stepTitle && <h1 className="step-title">{stepTitle}</h1>}
+              {current === 'sketch' && (
                 <section>
-                  <h2>Préréglages</h2>
-                  <PresetPanel presets={presets} onApply={applyPreset} onSave={savePreset} onDelete={deletePreset} />
-                </section>
-                <section>
-                  <h2>Calques et techniques</h2>
-                  <LayersEditor
-                    layers={layers}
-                    onChange={setLayers}
-                    generators={generators}
-                    mmPerPx={mmPerPx}
-                    onSeparate={separateColors}
+                  <SketchPanel
+                    info={sketchInfo}
+                    values={sketch}
+                    onChange={setSketch}
+                    onImage={setSketchImage}
+                    editorOpen={codeOpen}
+                    name={doc.name}
+                    composition={composition}
+                    onComposition={setComposition}
+                    catalogue={catalogue}
+                    imageSettings={<ImageSettings image={image} setImage={setImage} setImg={setImg} />}
                   />
                 </section>
-              </>
-            )}
+              )}
 
-            {current === 'cleanup' && (
-              <>
+              {current === 'image' && (
                 <section>
-                  <h2>Nettoyage</h2>
-                  <CleanupSettings cleanup={cleanup} set={set} />
+                  <ImageSettings image={image} setImage={setImage} setImg={setImg} />
                 </section>
-                <section>
-                  <h2>Objectif de levées</h2>
-                  <LiftTarget
-                    target={target}
-                    setTarget={setTarget}
-                    doc={doc}
-                    liftBusy={liftBusy}
-                    runLiftTarget={runLiftTarget}
-                    lift={lift}
-                    setCleanup={setCleanup}
-                  />
-                </section>
-              </>
-            )}
+              )}
 
-            {current === 'placement' && (
-              <section>
-                <h2>Placement</h2>
-                <PlacementSettings
-                  cleanup={cleanup}
-                  set={set}
-                  bounds={result?.bounds ?? null}
-                  profile={profile}
-                  shiftBy={shiftBy}
-                />
-              </section>
-            )}
+              {current === 'traces' && (
+                <>
+                  <section>
+                    <h2>Préréglages</h2>
+                    <PresetPanel presets={presets} onApply={applyPreset} onSave={savePreset} onDelete={deletePreset} />
+                  </section>
+                  <section>
+                    <h2>Calques et techniques</h2>
+                    <LayersEditor
+                      layers={layers}
+                      onChange={setLayers}
+                      generators={generators}
+                      mmPerPx={mmPerPx}
+                      onSeparate={separateColors}
+                    />
+                  </section>
+                </>
+              )}
 
-            {current === 'export' && (
-              <>
+              {current === 'cleanup' && (
+                <>
+                  <section>
+                    <CleanupSettings cleanup={cleanup} set={set} />
+                  </section>
+                  <section>
+                    <h2>Objectif de levées</h2>
+                    <LiftTarget
+                      target={target}
+                      setTarget={setTarget}
+                      doc={doc}
+                      liftBusy={liftBusy}
+                      runLiftTarget={runLiftTarget}
+                      lift={lift}
+                      setCleanup={setCleanup}
+                    />
+                  </section>
+                </>
+              )}
+
+              {current === 'placement' && (
                 <section>
-                  <h2>Export</h2>
-                  <ExportSettings
-                    split={split}
-                    setSplit={setSplit}
-                    doc={doc}
-                    doExport={doExport}
-                    exportMsg={exportMsg}
-                    refused={refused}
+                  <PlacementSettings
+                    cleanup={cleanup}
+                    set={set}
+                    bounds={result?.bounds ?? null}
+                    profile={profile}
+                    shiftBy={shiftBy}
                   />
                 </section>
-                <section>
-                  <h2>Projet</h2>
-                  <ProjectPanel
-                    name={projectName}
-                    onName={setProjectName}
-                    onSave={saveProject}
-                    canSave={result !== null}
-                    message={projectMsg}
-                    projects={projects}
-                    onOpen={openProject}
+              )}
+
+              {current === 'export' && (
+                <>
+                  <section>
+                    <ExportSettings
+                      split={split}
+                      setSplit={setSplit}
+                      doc={doc}
+                      doExport={doExport}
+                      exportMsg={exportMsg}
+                      refused={refused}
+                    />
+                  </section>
+                  <section>
+                    <h2>Carnet</h2>
+                    <NotebookPanel
+                      entries={entries}
+                      onEntries={setEntries}
+                      onApply={(e) => applySettings(e.settings)}
+                      onError={setError}
+                    />
+                  </section>
+                </>
+              )}
+            </aside>
+          </Panel>
+          <Separator className="resize-handle vertical" />
+          <Panel id="work" minSize="30%">
+            <main className="work">
+              {errorBanner}
+              <div className="view-area">
+                {variants ? (
+                  <VariantsGrid
+                    docId={doc.doc_id}
+                    profileId={profileId}
+                    variants={variants}
+                    onAdopt={adoptVariant}
+                    onClose={() => setVariants(null)}
                   />
-                </section>
-                <section>
-                  <h2>Carnet</h2>
-                  <NotebookPanel
-                    entries={entries}
-                    onEntries={setEntries}
-                    onApply={(e) => applySettings(e.settings)}
-                    onError={setError}
-                  />
-                </section>
-              </>
-            )}
-            {doc && ['traces', 'sketch', 'image', 'cleanup'].includes(current) && (
-              <section>
-                <h2>Variantes</h2>
-                <VariantsPanel
-                  key={doc.doc_id}
-                  look={{ cleanup, image, layers, sketch, composition }}
-                  presets={presets}
-                  generators={generators}
-                  sketchParams={doc.kind === 'sketch' ? (sketchInfo?.params ?? []) : null}
-                  hasImage={doc.kind === 'image' || Boolean(sketchInfo?.has_image)}
-                  hasLayers={doc.kind === 'image'}
-                  preferGroup={
-                    current === 'image' ? 'Image' : current === 'cleanup' ? 'Nettoyage' : current === 'sketch' ? 'Sketch' : ''
-                  }
-                  onShow={setVariants}
-                />
-              </section>
-            )}
-          </aside>
-        </Panel>
-        <Separator className="resize-handle vertical" />
-        <Panel id="work" minSize="30%">
-          <main>
-            {error && !(codeOpen && doc?.kind === 'sketch' && error.startsWith('Sketch')) && (
-              <div className="error" role="alert">
-                {error}
-                <button className="icon" onClick={() => setError(null)} title="Fermer">
-                  ✕
-                </button>
-              </div>
-            )}
-            {!result && (
-              <div className="empty">
-                {busy ? (
-                  <div className="computing">
-                    <span className="spinner" />
-                    <div className="computing-text">
-                      <strong>{progress ? progress.stage : 'Calcul en cours'}</strong>
-                      <span className="muted small">
-                        {progress
-                          ? `${progress.fraction !== null ? `${Math.round(progress.fraction * 100)} % · ` : ''}${progress.elapsed.toFixed(0)} s`
-                          : 'premier calcul du document'}
-                      </span>
-                      <ProgressBar fraction={progress?.fraction} label="Calcul" />
-                    </div>
-                  </div>
-                ) : mode === 'file' ? (
-                  <>
-                    <label className="dropzone">
-                      <svg viewBox="0 0 48 48" aria-hidden="true">
-                        <path
-                          d="M10 34c5-14 10-20 15-15s4 10 13-6"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2.5"
-                          strokeLinecap="round"
-                        />
-                        <path d="M24 44V30m0 0-5 5m5-5 5 5" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" opacity="0.5" />
-                      </svg>
-                      <strong>Déposez une image, un SVG ou un G-code</strong>
-                      <span>ou cliquez pour choisir un fichier · PNG, JPG, WebP, BMP, TIFF</span>
-                      <input
-                        type="file"
-                        accept={ACCEPT}
-                        onChange={(e) => {
-                          const file = e.target.files?.[0]
-                          if (file) void importFrom(() => api.importFile(file, profileId))
-                          e.target.value = ''
-                        }}
-                      />
-                    </label>
-                    <RecentProjects projects={projects} onOpen={openProject} />
-                  </>
                 ) : (
                   <>
-                    <p>Choisissez un sketch, ou créez une feuille vide dans le panneau de gauche.</p>
-                    <SketchCards files={sketchFiles} onOpen={openSketch} />
+                    {toolbar}
+                    <div className="view-body">
+                      {isSketch && codeOpen && !fullscreen ? (
+                        <Group orientation="horizontal" className="code-split" id="og-code" {...codeLayout}>
+                          <Panel id="code" defaultSize="42%" minSize="22%">
+                            <Suspense
+                              fallback={
+                                <div className="code-panel code-loading">
+                                  <span className="muted small">Ouverture de l'éditeur…</span>
+                                  <ProgressBar fraction={null} label="Chargement de l'éditeur" />
+                                </div>
+                              }
+                            >
+                              <CodeEditor
+                                key={doc.doc_id}
+                                docId={doc.doc_id}
+                                fileName={doc.name}
+                                version={sketchInfo?.version}
+                                error={sketchInfo?.error ?? (error?.startsWith('Sketch') ? error : null)}
+                                busy={busy}
+                                generators={generators}
+                                onSaved={takeSketchInfo}
+                                onClose={() => setCodeOpen(false)}
+                              />
+                            </Suspense>
+                          </Panel>
+                          <Separator className="resize-handle vertical" />
+                          <Panel id="drawing" minSize="25%">
+                            {previewZone}
+                          </Panel>
+                        </Group>
+                      ) : (
+                        previewZone
+                      )}
+                    </div>
                   </>
                 )}
-              </div>
-            )}
-            {doc && variants && (
-              <VariantsGrid
-                docId={doc.doc_id}
-                profileId={profileId}
-                variants={variants}
-                onAdopt={adoptVariant}
-                onClose={() => setVariants(null)}
-              />
-            )}
-            {result && !variants && (
-              <>
-            <div className="toolbar">
-              {doc?.kind === 'sketch' && (
-                <>
-                  <Chip
-                    label="Code"
-                    hint="Éditer le code du sketch ici, à côté du dessin (touche E)"
-                    on={codeOpen}
-                    onChange={setCodeOpen}
+                {detailsOpen && result && (
+                  <DetailsDrawer
+                    result={result}
+                    shown={viewStep ?? result.step}
+                    alert={smallAlert}
+                    onAlert={setSmallAlert}
+                    feed={profile?.feed ?? 1500}
+                    minLength={cleanup.min_length}
                   />
-                  <span className="sep" />
-                </>
-              )}
-              {result.layers.length > 1 &&
-                result.layers.map((l, i) => (
-                  <Chip
-                    key={l.id}
-                    label={l.name}
-                    dot={l.color ?? LAYER_COLORS[i % LAYER_COLORS.length]}
-                    on={preview.visible[l.id] !== false}
-                    onChange={(v) => setPreview((p) => ({ ...p, visible: { ...p.visible, [l.id]: v } }))}
-                    hint={
-                      'Afficher ou masquer ce calque' +
-                      (l.servo != null ? ` · stylo baissé M3 S${l.servo}` : '') +
-                      (l.feed != null ? ` · vitesse ${l.feed} mm/min` : '')
-                    }
-                  />
-                ))}
-              {result.layers.length > 1 && <span className="sep" />}
-              <Chip label="Trajets à vide" dot="rgb(0, 120, 255)" hint="Déplacements stylo levé, en pointillés bleus, dans l'ordre de tracé" on={preview.showTravel} onChange={(v) => setPreview((p) => ({ ...p, showTravel: v }))} />
-              <Chip label={`Tracés < ${SMALL_LINE_MM} mm`} dot="rgb(230, 0, 60)" hint="Petits tracés surlignés en rouge : ce sont eux qui multiplient les levées" on={preview.showSmall} onChange={(v) => setPreview((p) => ({ ...p, showSmall: v }))} />
-              <Chip label="Changements" dot="rgb(255, 140, 0)" hint="En orange, ce qui a été supprimé (longueur minimale, superpositions) ; en vert, les tracés obtenus en en reliant plusieurs (regroupement, fusion), dans la vue par étape" on={preview.showRemoved} onChange={(v) => setPreview((p) => ({ ...p, showRemoved: v }))} />
-              {result.image && (
-                <Chip
-                  label="Originale"
-                  hint="PRE-6 : montre l'image importée au lieu de l'image traitée"
-                  on={preview.originalImage}
-                  onChange={(v) => setPreview((p) => ({ ...p, originalImage: v }))}
+                )}
+                <StatusBar
+                  result={result}
+                  stale={busy}
+                  open={detailsOpen}
+                  onToggle={() => setDetailsOpen(!detailsOpen)}
+                  alert={smallAlert}
                 />
-              )}
-              {result.image && (
-                <label className="opacity" title="Transparence de l'image source sous les tracés">
-                  Image
-                  <input
-                    type="range"
-                    className="slider"
-                    min={0}
-                    max={1}
-                    step={0.05}
-                    value={preview.imageOpacity}
-                    style={{ '--fill': `${preview.imageOpacity * 100}%` } as React.CSSProperties}
-                    onChange={(e) => setPreview((p) => ({ ...p, imageOpacity: e.target.valueAsNumber }))}
-                  />
-                </label>
-              )}
-              <NumberField label="Trait" unit="mm" step={0.05} max={3} slider={false} hint="Largeur du trait dans l'aperçu : mettez celle de votre stylo pour juger la densité" value={preview.penWidth} onChange={(v) => setPreview((p) => ({ ...p, penWidth: v }))} />
-              <span className="spacer" />
-              <button className="icon" onClick={() => setFullscreen(true)} title="APE-9 : aperçu en plein écran (F, Échap pour revenir)" aria-label="Plein écran">
-                <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-                  <path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-              </button>
-              <button
-                disabled={!doc || busy}
-                onClick={() => {
-                  if (!doc) return
-                  setInstant({ docId: doc.doc_id, cleanup, image, layers, result })
-                  notify('Instantané gardé : il s’affiche à gauche du réglage en cours')
-                }}
-                title="APE-5 : garde ce réglage et son résultat pour les comparer côte à côte au réglage en cours"
-              >
-                Instantané
-              </button>
-              {shot && (
-                <>
-                  <Chip label="Comparer" hint="Instantané à gauche, réglage en cours à droite" on={compare} onChange={setCompare} />
-                  <button onClick={() => applySettings(shot)} title="Revient aux réglages de l'instantané (Ctrl+Z pour annuler)">
-                    Reprendre
-                  </button>
-                  <button className="icon danger" onClick={() => setInstant(null)} title="Oublier l'instantané">
-                    ✕
-                  </button>
-                </>
-              )}
-            </div>
-                <Group orientation="vertical" className="work-split" id="og-work" {...workLayout}>
-                  <Panel id="preview" minSize={150}>
-                    {doc?.kind === 'sketch' && codeOpen ? (
-                      <Group orientation="horizontal" className="code-split" id="og-code" {...codeLayout}>
-                        <Panel id="code" defaultSize="42%" minSize="22%">
-                          <Suspense
-                            fallback={
-                              <div className="code-panel code-loading">
-                                <span className="muted small">Ouverture de l'éditeur…</span>
-                                <ProgressBar fraction={null} label="Chargement de l'éditeur" />
-                              </div>
-                            }
-                          >
-                          <CodeEditor
-                            key={doc.doc_id}
-                            docId={doc.doc_id}
-                            fileName={doc.name}
-                            version={sketchInfo?.version}
-                            error={sketchInfo?.error ?? (error?.startsWith('Sketch') ? error : null)}
-                            busy={busy}
-                            generators={generators}
-                            onSaved={takeSketchInfo}
-                            onClose={() => setCodeOpen(false)}
-                          />
-                          </Suspense>
-                        </Panel>
-                        <Separator className="resize-handle vertical" />
-                        <Panel id="drawing" minSize="25%">
-                          {previewZone}
-                        </Panel>
-                      </Group>
-                    ) : (
-                      previewZone
-                    )}
-                  </Panel>
-                  <Separator className="resize-handle horizontal" />
-                  <Panel id="stats" defaultSize={240} minSize={40} collapsible collapsedSize={0}>
-                    <div className="bottom">
-                      <Kpis
-                        before={result.before.total}
-                        after={result.after.total}
-                        alert={smallAlert}
-                        onAlert={setSmallAlert}
-                      />
-                      <div>
-                        <StepsTable
-                          steps={result.steps}
-                          shown={viewStep === 'image' ? 'image' : result.step}
-                          hasImage={result.image !== null}
-                          onShow={(id) => setViewStep(id === 'result' ? null : id)}
-                        />
-                        <details className="more">
-                          <summary>Toutes les statistiques{result.after.layers.length > 1 ? ', par calque' : ''}</summary>
-                          <StatsTable
-                            before={result.before}
-                            after={result.after}
-                            alert={smallAlert}
-                            feed={profile?.feed ?? 1500}
-                            pens={Object.fromEntries(result.layers.map((l) => [l.id, l]))}
-                          />
-                        </details>
-                      </div>
-                      <Histogram before={result.before.lengths} after={result.after.lengths} minLength={cleanup.min_length} />
-                    </div>
-                  </Panel>
-                </Group>
-              </>
-            )}
-          </main>
-        </Panel>
-      </Group>
+              </div>
+            </main>
+          </Panel>
+        </Group>
+      )}
     </div>
   )
 }
