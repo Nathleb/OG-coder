@@ -7,8 +7,10 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import numpy as np
+import shapely
 from PIL import Image, ImageDraw
 from scipy import ndimage
+from shapely.geometry.base import BaseGeometry
 
 from .model import Line
 
@@ -190,3 +192,274 @@ def offset(ln: Line, distance: float) -> Line:
     norm = np.abs(d)
     norm[norm == 0] = 1.0
     return np.asarray(ln + 1j * d / norm * distance)
+
+
+# --- solid fill for wide pens (markers, highlighters) -------------------------------------
+
+JOIN_SPACINGS = 2.0  # a stroke ending this many spacings from another's start, inside, joins it
+
+
+def shapes(lines: Sequence[Line], widen: float = 0.0) -> BaseGeometry:
+    """The region of a set of lines as polygons: its closed lines, filled, a closed line
+    inside another making a hole in it (and one inside that hole an island); with `widen`,
+    every line widened by that much."""
+    polys = []
+    for ln in lines:
+        if is_closed(ln):
+            poly = shapely.make_valid(shapely.Polygon(np.column_stack([ln.real, ln.imag])))
+            polys += _polygons(poly)
+    region: BaseGeometry = shapely.GeometryCollection()
+    if polys:
+        # depth: how many other shapes hold this one; even depths are filled, odd are holes
+        inner, outer = shapely.STRtree(polys).query(polys, predicate="within")
+        nested = inner != outer
+        inner, outer = inner[nested], outer[nested]
+        depth = np.bincount(inner, minlength=len(polys))
+        parts = []
+        for i in np.flatnonzero(depth % 2 == 0):
+            holes = inner[(outer == i) & (depth[inner] == depth[i] + 1)]
+            parts.append(shapely.difference(polys[i], shapely.union_all([polys[h] for h in holes])))
+        region = shapely.union_all(parts)
+    if widen > 0:
+        strokes = [
+            shapely.LineString(np.column_stack([ln.real, ln.imag])) for ln in lines if len(ln) >= 2
+        ]
+        region = shapely.union(region, shapely.union_all(shapely.buffer(strokes, widen)))
+    return region
+
+
+def mask_shapes(mask: np.ndarray, res: float, smooth: float = 0.0) -> BaseGeometry:
+    """The region of a boolean grid of cells of `res` units as polygons, its outline smoothed
+    over `smooth` units so that it keeps no staircase of pixels."""
+    field = np.asarray(mask, dtype=np.float64)
+    if smooth > 0:
+        field = ndimage.gaussian_filter(field, smooth / res)
+    return shapes(contours(field, res, 0.5))
+
+
+def _polygons(geom: BaseGeometry) -> list[shapely.Polygon]:
+    if isinstance(geom, shapely.Polygon):
+        return [] if geom.is_empty else [geom]
+    return [p for g in getattr(geom, "geoms", []) for p in _polygons(g)]
+
+
+def _arc(z: np.ndarray, i1: int, t1: float, i2: int, t2: float) -> np.ndarray:
+    """Along the ring of vertices z, forward from the point at edge i1, fraction t1, to the
+    point at edge i2, fraction t2; the whole ring when they are the same point."""
+    m = len(z)
+    a = z[i1] + t1 * (z[(i1 + 1) % m] - z[i1])
+    b = z[i2] + t2 * (z[(i2 + 1) % m] - z[i2])
+    count = (i2 - i1) % m
+    if count == 0 and t2 <= t1:
+        count = m
+    return np.concatenate([[a], z[(i1 + 1 + np.arange(count)) % m], [b]])
+
+
+@dataclass
+class _Stroke:
+    parts: list[np.ndarray]
+    stops: list[tuple[int, int]]  # (index in parts, crossing): where the pen is at a pass end
+
+    def line(self) -> Line:
+        z = np.concatenate(self.parts)
+        keep = np.r_[True, np.abs(np.diff(z)) > 1e-9]
+        return np.asarray(z[keep])
+
+
+def _fill_polygon(
+    poly: shapely.Polygon, turn: complex, spacing: float, outline: bool, zigzag: bool
+) -> list[Line]:
+    """Passes over one polygon, horizontal in the frame turned by `turn`, joined along its
+    edge into as few strokes as the shape allows; lines back in the polygon's frame."""
+    rings = [poly.exterior, *poly.interiors]
+    zs = [(np.asarray(r.coords)[:-1] @ np.array([1.0, 1j])) * turn for r in rings]
+    ys = np.concatenate([z.imag for z in zs])
+    top, bottom = float(ys.min()), float(ys.max())
+    eps = min(0.01 * spacing, (bottom - top) / 2)
+    n = int(np.ceil((bottom - top - 2 * eps) / spacing)) + 1
+    levels = np.linspace(top + eps, bottom - eps, n) if n > 1 else np.array([(top + bottom) / 2])
+
+    # crossings of every ring with every pass: an edge from y0 to y1 holds the levels in
+    # [min, max), so a pass through a vertex counts it once or twice, never an odd time
+    found = []
+    for r, z in enumerate(zs):
+        y0 = z.imag
+        y1 = np.roll(y0, -1)
+        lo = np.searchsorted(levels, np.minimum(y0, y1))
+        count = np.searchsorted(levels, np.maximum(y0, y1)) - lo
+        edge = np.repeat(np.arange(len(z)), count)
+        lvl = np.repeat(lo - np.cumsum(count) + count, count) + np.arange(int(count.sum()))
+        t = (levels[lvl] - y0[edge]) / (y1[edge] - y0[edge])
+        x = (z[edge] + t * (np.roll(z, -1)[edge] - z[edge])).real
+        found.append((np.full(len(edge), r), edge, t, lvl, x))
+    ring_of, edge_of, t_of, level_of, x_of = (np.concatenate(f) for f in zip(*found, strict=True))
+    if len(x_of) < 2:
+        return [np.append(zs[0], zs[0][:1]) * np.conj(turn)]
+
+    # passes: the crossings of a level, paired from left to right (even-odd)
+    order = np.lexsort((x_of, level_of))
+    ends = order.reshape(-1, 2)
+    seg_of = np.empty(len(order), dtype=np.int64)
+    seg_of[order] = np.arange(len(order)) // 2
+    other = np.empty(len(order), dtype=np.int64)
+    other[ends[:, 0]], other[ends[:, 1]] = ends[:, 1], ends[:, 0]
+    # neighbours along each ring: the arc between two consecutive crossings meets no pass,
+    # so it joins two passes on next levels, or closes a pass (a cap) or two (a notch)
+    nxt = np.empty(len(order), dtype=np.int64)
+    prv = np.empty(len(order), dtype=np.int64)
+    for r in range(len(zs)):
+        mine = np.flatnonzero(ring_of == r)
+        seq = mine[np.lexsort((t_of[mine], edge_of[mine]))]
+        nxt[seq], prv[seq] = np.roll(seq, -1), np.roll(seq, 1)
+
+    def point(c: int) -> complex:
+        return complex(x_of[c], levels[level_of[c]])
+
+    def near(c: int, forward: bool) -> int:
+        return int(nxt[c] if forward else prv[c])
+
+    drawn: set[int] = set()  # arcs drawn, by the crossing they leave forward
+
+    def arc(c: int, forward: bool) -> np.ndarray:
+        d = near(c, forward)
+        a, b = (c, d) if forward else (d, c)
+        drawn.add(a)
+        z = zs[ring_of[c]]
+        out = _arc(z, int(edge_of[a]), float(t_of[a]), int(edge_of[b]), float(t_of[b]))
+        return out if forward else out[::-1]
+
+    def cap(c: int) -> bool | None:
+        """Direction of an arc not drawn yet from c to the other end of its pass."""
+        for forward in (True, False):
+            if near(c, forward) == other[c] and (c if forward else near(c, False)) not in drawn:
+                return forward
+        return None
+
+    used = np.zeros(len(ends), dtype=bool)
+
+    def leads(c: int) -> bool:
+        return any(near(c, f) != other[c] and not used[seg_of[near(c, f)]] for f in (True, False))
+
+    strokes: list[_Stroke] = []
+    for s in range(len(ends)):
+        if used[s]:
+            continue
+        used[s] = True
+        a, b = int(ends[s, 0]), int(ends[s, 1])
+        if not zigzag:
+            strokes.append(_Stroke([np.array([point(a), point(b)])], [(0, a), (1, b)]))
+            continue
+        if not leads(b) and leads(a):
+            a, b = b, a  # finish the first pass where the next one starts
+        st = _Stroke([], [])
+        start = None if outline else cap(b)
+        if start is not None:
+            st.parts.append(arc(b, start))  # the edge beyond the first pass
+        st.stops.append((len(st.parts), a))
+        st.parts.append(np.array([point(a), point(b)]))
+        end, heading = b, 1
+        while True:
+            best: tuple[int, int, bool] | None = None
+            for forward in (True, False):
+                c = near(end, forward)
+                if c == other[end] or used[seg_of[c]]:
+                    continue
+                step = int(level_of[c] - level_of[end])
+                rank = 0 if step == heading else 1 if step == 0 else 2
+                if best is None or rank < best[0]:
+                    best = (rank, c, forward)
+            if best is None:
+                last = None if outline else cap(end)
+                if last is not None:
+                    st.parts.append(arc(end, last))  # the edge beyond the last pass
+                st.stops.append((len(st.parts), end))
+                break
+            _, c, forward = best
+            st.stops.append((len(st.parts), end))
+            st.parts.append(arc(end, forward))
+            used[seg_of[c]] = True
+            st.stops.append((len(st.parts), c))
+            st.parts.append(np.array([point(c), point(int(other[c]))]))
+            heading = int(level_of[c] - level_of[end]) or heading
+            end = int(other[c])
+        strokes.append(st)
+
+    if outline:
+        # each ring traced once, where a stroke starts on it (the passes then cover the
+        # blot where the pen lands), else where a stroke goes by, else on its own
+        inserts: list[list[tuple[int, np.ndarray]]] = [[] for _ in strokes]
+        for r, z in enumerate(zs):
+            spots = [
+                (k > 0, i, k, c)
+                for i, st in enumerate(strokes)
+                for k, c in st.stops
+                if ring_of[c] == r
+            ]
+            if spots:
+                _, i, k, c = min(spots, key=lambda spot: spot[:2])
+                e, t = int(edge_of[c]), float(t_of[c])
+                inserts[i].append((k, _arc(z, e, t, e, t)))
+            else:
+                strokes.append(_Stroke([np.append(z, z[:1])], []))
+        for st, ins in zip(strokes, inserts, strict=False):
+            for k, ring_loop in sorted(ins, key=lambda x: -x[0]):
+                st.parts.insert(k, ring_loop)
+    return [st.line() * np.conj(turn) for st in strokes]
+
+
+def _chain(strokes: list[Line], inside: BaseGeometry, reach: float) -> list[Line]:
+    """Strokes joined end to start when they are near and the join stays inside."""
+    shapely.prepare(inside)
+    pending = list(strokes)
+    out: list[Line] = []
+    while pending:
+        cur = pending.pop(0)
+        while True:
+            end = cur[-1]
+            best: tuple[float, int, bool] | None = None
+            for j, st in enumerate(pending):
+                for rev in (False, True):
+                    d = abs((st[-1] if rev else st[0]) - end)
+                    if d <= reach and (best is None or d < best[0]):
+                        best = (d, j, rev)
+            if best is None:
+                break
+            d, j, rev = best
+            nxt = pending[j][::-1] if rev else pending[j]
+            join = shapely.LineString([(end.real, end.imag), (nxt[0].real, nxt[0].imag)])
+            if d > 1e-9 and not inside.covers(join):
+                break
+            pending.pop(j)
+            cur = np.concatenate([cur, nxt])
+        out.append(cur)
+    return out
+
+
+def solid_fill(
+    region: BaseGeometry,
+    width: float,
+    overlap: float = 0.15,
+    angle: float = 0.0,
+    outline: bool = False,
+    zigzag: bool = True,
+) -> list[Line]:
+    """Lines that cover a region like a solid colour with a pen `width` wide (a marker, a
+    highlighter). The ink stays inside: the passes run in the region inset by half the
+    width, so parts thinner than the pen are left out. Passes are `angle` degrees from the
+    x axis, `overlap` (0 to 0.9) of the width over each other. With `zigzag` the passes of
+    a piece of the region are one back-and-forth stroke, joined along its edge, which they
+    also cover: each lift leaves a blot. Without it, every pass goes the same way.
+    `outline` traces the edge first, from where the passes then start."""
+    if width <= 0 or region.is_empty:
+        return []
+    spacing = width * (1 - float(np.clip(overlap, 0.0, 0.9)))
+    tidy = 0.05 * width  # slivers and spikes of the inset region, thinner than this, go
+    inset = region.buffer(-width / 2).buffer(-tidy).buffer(tidy).simplify(0.01 * width)
+    turn = np.exp(-1j * np.radians(angle))
+    out: list[Line] = []
+    for poly in _polygons(inset):
+        strokes = _fill_polygon(poly, turn, spacing, outline, zigzag)
+        if zigzag:
+            strokes = _chain(strokes, poly.buffer(0.01 * spacing), JOIN_SPACINGS * spacing)
+        out += strokes
+    return out
