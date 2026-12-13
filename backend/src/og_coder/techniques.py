@@ -13,6 +13,7 @@ import numpy as np
 from numba import njit
 from scipy import ndimage
 
+from .darkest import DARKEST
 from .fills import CONCENTRIC, SPIRAL, TONAL
 from .generators import (
     CENTERLINE,
@@ -27,7 +28,7 @@ from .generators import (
 )
 from .model import Line
 from .stipple import STIPPLE, TSP
-from .textures import HALFTONE, MESH, RELIEF, SCRIBBLE
+from .textures import HALFTONE, MESH, RELIEF, SCRIBBLE, SHAPES_ON_POINTS
 
 # --- GEN-9: flow lines ---------------------------------------------------------------------
 
@@ -480,6 +481,8 @@ GENERATORS: dict[str, Generator] = {
         STIPPLE,
         TSP,
         SCRIBBLE,
+        DARKEST,
+        SHAPES_ON_POINTS,
         MESH,
         CROSS_STITCH,
     )
