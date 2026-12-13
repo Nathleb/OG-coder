@@ -13,6 +13,7 @@ import numpy as np
 from .effects import EffectSpec
 from .generators import ParamSpec
 from .lineops import (
+    STROKE_MM,
     Raster,
     clip,
     contours,
@@ -20,7 +21,9 @@ from .lineops import (
     hatch,
     map_points,
     offset,
+    shapes,
     silhouette,
+    solid_fill,
     unflatten,
 )
 from .model import Line
@@ -257,11 +260,29 @@ def _bold(lines: list[Line], p: P, ctx: ModContext) -> list[Line]:
 
 # --- fill and frame --------------------------------------------------------------------------
 
-FILL_STYLES = ["Hachures", "Hachures croisées", "Contours concentriques", "Points"]
+FILL_STYLES = [
+    "Hachures",
+    "Hachures croisées",
+    "Contours concentriques",
+    "Points",
+    "Aplat (feutre)",
+]
+MARKER = 5  # the solid fill of a wide pen
 
 
 def _fill(lines: list[Line], p: P, ctx: ModContext) -> list[Line]:
     """The closed shapes of the couche (and its strokes, widened) filled."""
+    if int(p["style"]) == MARKER:
+        widen = float(p["widen"])
+        region = shapes(lines, widen + STROKE_MM / 2 if widen > 0 else 0.0)
+        solid = solid_fill(
+            region,
+            float(p["pen"]),
+            float(p["overlap"]) / 100,
+            float(p["angle"]),
+            outline=bool(p["outline"]),
+        )
+        return (list(lines) if p["keep"] else []) + solid
     res = 0.25
     sil = silhouette(lines, ctx.width, ctx.height, res, strokes=float(p["widen"]) > 0)
     sil = sil.grown(float(p["widen"]))
@@ -482,12 +503,41 @@ MODIFIERS: dict[str, Modifier] = {
             "Remplissage",
             "Remplir",
             "Remplit les formes fermées de la couche (et ses traits élargis) de hachures, "
-            "de contours "
-            "concentriques ou de points.",
+            "de contours concentriques, de points, ou d'un aplat au feutre : des "
+            "allers-retours de la largeur de la pointe, avec très peu de levers.",
             [
                 param("style", "Style", 1, choices=FILL_STYLES),
-                param("spacing", "Pas", 1.2, 0.2, 30, 0.1, "mm"),
+                param("spacing", "Pas", 1.2, 0.2, 30, 0.1, "mm", "Sauf pour l'aplat au feutre."),
                 param("angle", "Angle", 45.0, -180, 180, 1, "°"),
+                param(
+                    "pen",
+                    "Largeur de la pointe",
+                    4.0,
+                    0.5,
+                    15,
+                    0.1,
+                    "mm",
+                    "Aplat au feutre : largeur du trait du feutre ou du surligneur. L'encre "
+                    "reste dans la forme ; les parties plus fines que la pointe restent vides.",
+                ),
+                param(
+                    "overlap",
+                    "Chevauchement",
+                    15.0,
+                    0,
+                    60,
+                    1,
+                    "%",
+                    "Aplat au feutre : part de la largeur que deux passages voisins partagent. "
+                    "Plus il est grand, moins il reste de blanc entre eux.",
+                ),
+                param(
+                    "outline",
+                    "Contour",
+                    True,
+                    help="Aplat au feutre : trace d'abord le bord de la forme, pour un bord net ; "
+                    "sans lui, les allers-retours laissent des festons au bord.",
+                ),
                 param(
                     "widen",
                     "Élargir les traits",

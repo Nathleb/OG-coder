@@ -1,4 +1,4 @@
-"""Fill techniques: spiral, concentric fill and tonal hatching.
+"""Fill techniques: spiral, concentric fill, tonal hatching and marker fill.
 
 Same contract as `generators.py`: grey array (0 is black), zone of the layer,
 declared parameters; lines in pixel units.
@@ -7,10 +7,12 @@ declared parameters; lines in pixel units.
 from __future__ import annotations
 
 import numpy as np
+import shapely
 from scipy import ndimage
 from skimage import measure
 
 from .generators import (
+    MM_PER_PX,
     SPECKS,
     THRESHOLD,
     Generator,
@@ -21,6 +23,7 @@ from .generators import (
     ink_mask,
     runs,
 )
+from .lineops import mask_shapes, solid_fill
 from .model import Line
 
 # --- spiral --------------------------------------------------------------------------------
@@ -262,4 +265,113 @@ TONAL = Generator(
         ],
     ),
     _tonal,
+)
+
+
+# --- marker fill ---------------------------------------------------------------------------
+
+
+def _without_specks(region: shapely.Geometry, area: float) -> shapely.Geometry:
+    """The region without its parts and holes smaller than `area`."""
+    kept = []
+    for poly in getattr(region, "geoms", [region]):
+        if isinstance(poly, shapely.Polygon) and poly.area >= area:
+            holes = [h for h in poly.interiors if shapely.Polygon(h).area >= area]
+            kept.append(shapely.Polygon(poly.exterior, holes))
+    return shapely.MultiPolygon(kept) if kept else shapely.GeometryCollection()
+
+
+def _marker(gray: np.ndarray, zone: np.ndarray, v: dict[str, ParamValue]) -> list[Line]:
+    mm = float(v[MM_PER_PX])
+    pen = float(v["pen"]) / mm  # px
+    mask = ink_mask(gray, zone, float(v["threshold"]), 0)
+    if not mask.any():
+        return []
+    # the outline smoothed at the scale of the pen: no staircase of pixels, no sliver
+    region = mask_shapes(mask, 1.0, smooth=max(pen / 4, 1.0))
+    region = _without_specks(region, float(v["specks"]) / mm**2)
+    return solid_fill(
+        region, pen, float(v["overlap"]) / 100, float(v["angle"]), outline=bool(v["outline"])
+    )
+
+
+MARKER = Generator(
+    GeneratorSpec(
+        id="marker",
+        name="Aplats",
+        description="GEN-25 : la zone du calque remplie d'une couleur unie au feutre ou au "
+        "surligneur, en allers-retours de la largeur de la pointe, avec très peu de levers. "
+        "Avec la séparation des couleurs, chaque couleur a son aplat.",
+        params=[
+            ParamSpec(
+                name="pen",
+                label="Largeur de la pointe",
+                type="float",
+                default=4,
+                min=0.5,
+                max=15,
+                step=0.1,
+                unit="mm",
+                help="Largeur du trait du feutre ou du surligneur, sur le papier. L'encre reste "
+                "dans la zone ; les parties plus fines que la pointe restent vides.",
+            ),
+            ParamSpec(
+                name="overlap",
+                label="Chevauchement",
+                type="float",
+                default=15,
+                min=0,
+                max=60,
+                step=1,
+                unit="%",
+                help="Part de la largeur que deux passages voisins partagent. Plus il est "
+                "grand, moins il reste de blanc entre eux, mais l'encre fonce où elle se "
+                "superpose.",
+            ),
+            ParamSpec(
+                name="angle",
+                label="Angle",
+                type="float",
+                default=45,
+                min=-180,
+                max=180,
+                step=5,
+                unit="°",
+                help="Direction des passages : 0 horizontal, 90 vertical.",
+            ),
+            ParamSpec(
+                name="outline",
+                label="Contour",
+                type="bool",
+                default=True,
+                help="Trace d'abord le bord de chaque forme, pour un bord net ; sans lui, les "
+                "allers-retours laissent des festons au bord.",
+            ),
+            ParamSpec(
+                name="threshold",
+                label="Seuil",
+                type="float",
+                default=95,
+                min=0,
+                max=100,
+                step=1,
+                unit="%",
+                help="Seuls les pixels plus sombres que ce gris sont remplis : le papier reste "
+                "blanc. 100 : toute la zone du calque, même une couleur très pâle.",
+            ),
+            ParamSpec(
+                name="specks",
+                label="Taches minimales",
+                type="float",
+                default=4,
+                min=0,
+                max=500,
+                step=1,
+                unit="mm²",
+                help="Les taches et les trous plus petits sont ignorés.",
+            ),
+        ],
+    ),
+    _marker,
+    mm=True,
 )

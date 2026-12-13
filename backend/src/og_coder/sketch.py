@@ -383,7 +383,7 @@ class Sheet:
         gen = GENERATORS[technique]
         gray = np.nan_to_num(np.clip(values, 0.0, 1.0), nan=1.0).astype(np.float32)
         x0, y0 = origin
-        for ln in gen.generate(gray, params):
+        for ln in gen.generate(gray, params, mm_per_px=step):
             self.line(x0 + ln.real * step + 1j * (y0 + ln.imag * step))
 
     def set_region(self, inside: Callable[[np.ndarray], np.ndarray] | None) -> None:

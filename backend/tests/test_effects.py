@@ -7,7 +7,7 @@ import pytest
 from og_coder.compose import Couche, Drawn, compose
 from og_coder.effects import EFFECTS, values
 from og_coder.glyphs import fold, text_line
-from og_coder.lineops import flatten
+from og_coder.lineops import flatten, solid_fill
 from og_coder.modifiers import MODIFIERS, ModContext
 from og_coder.progress import no_tick
 from og_coder.sketch import Sheet
@@ -117,3 +117,16 @@ def test_svg_font_draws_the_accents_a_hershey_font_drops() -> None:
     hershey, _ = text_line(text, "futural", 10)
     assert len(hershey) == len(text_line(fold(text), "futural", 10)[0])
     assert 50 < width < 100
+
+
+def test_marker_fill_keeps_the_ink_inside_with_few_lifts() -> None:
+    import shapely
+
+    for outline in (False, True):
+        for angle in (0.0, 30.0):
+            lines = solid_fill(shapely.box(0, 0, 50, 50), 4.0, 0.15, angle, outline)
+            pts = np.concatenate(lines)
+            # the pen's centre stays half its width inside: the ink never leaves the square
+            assert pts.real.min() >= 2 - 0.05 and pts.real.max() <= 48 + 0.05
+            assert pts.imag.min() >= 2 - 0.05 and pts.imag.max() <= 48 + 0.05
+            assert len(lines) <= 2

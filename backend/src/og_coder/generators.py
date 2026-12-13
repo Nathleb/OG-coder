@@ -44,22 +44,32 @@ class GeneratorSpec(BaseModel):
     params: list[ParamSpec]
 
 
+MM_PER_PX = "mm_per_px"  # the size of a pixel on paper, given to the techniques that ask
+
+
 @dataclass(frozen=True)
 class Generator:
     spec: GeneratorSpec
     run: Callable[[np.ndarray, np.ndarray, dict[str, ParamValue]], list[Line]]
+    # its settings in mm (a pen width) need the size of a pixel on paper: its values then
+    # hold it under MM_PER_PX, placement included, and a placement change recomputes it
+    mm: bool = False
 
     def generate(
         self,
         gray: np.ndarray,
         given: dict[str, ParamValue] | None = None,
         zone: np.ndarray | None = None,
+        mm_per_px: float = 1.0,
     ) -> list[Line]:
         zone = np.ones(gray.shape, dtype=bool) if zone is None else zone
-        return self.run(gray, zone, self.values(given or {}))
+        return self.run(gray, zone, self.values(given or {}, mm_per_px))
 
-    def values(self, given: dict[str, ParamValue]) -> dict[str, ParamValue]:
-        return clamp_values(self.spec.params, given)
+    def values(self, given: dict[str, ParamValue], mm_per_px: float = 1.0) -> dict[str, ParamValue]:
+        out = clamp_values(self.spec.params, given)
+        if self.mm:
+            out[MM_PER_PX] = float(mm_per_px)
+        return out
 
 
 def clamp_values(params: list[ParamSpec], given: dict[str, ParamValue]) -> dict[str, ParamValue]:

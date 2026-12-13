@@ -300,6 +300,7 @@ def create_app(
                 req.sketch,
                 req.composition,
                 lambda name: sketches.path(name).read_bytes(),
+                req.cleanup,
             )
         except KeyError as exc:
             raise HTTPException(422, str(exc)) from exc
