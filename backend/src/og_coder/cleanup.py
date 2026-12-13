@@ -405,6 +405,9 @@ def run_cleanup(
         record("result", "Résultat", kept)
         out_layers.append(replace(layer, lines=kept))
         removed_layers.append(replace(layer, lines=removed))
+    if not drawing.layers:  # nothing drawn (an empty composition): the steps exist, empty
+        for step_id, label in (("input", "Entrée"), ("result", "Résultat")):
+            record.steps[step_id] = Step(step_id, label)
     return CleanupResult(
         Drawing(out_layers), Drawing(removed_layers), transform, list(record.steps.values())
     )
