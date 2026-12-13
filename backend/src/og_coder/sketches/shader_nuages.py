@@ -8,6 +8,8 @@ import numpy as np
 
 from og_coder.sketch import STYLES, Sheet, fbm, param, shader_style
 
+TITLE = "Shader nuages"
+
 PARAMS = [
     param("scale", "Échelle", 90.0, 10, 400, 5, "mm", "Taille des formes."),
     param("octaves", "Détail", 3, 1, 8, help="Couches de bruit, de plus en plus fines."),

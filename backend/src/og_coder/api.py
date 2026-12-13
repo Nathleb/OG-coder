@@ -42,7 +42,6 @@ from .sketch import (
     SketchFile,
     SketchStore,
     code_version,
-    sketch_label,
 )
 from .stats import SMALL_LINE_MM, LayerStats, Stats, compute_stats
 from .svg_export import write_svg
@@ -468,7 +467,7 @@ def create_app(
             own.append(
                 EffectSpec(
                     id=SKETCH_PREFIX + f.name,
-                    name=sketch_label(f.name),
+                    name=f.title,
                     category="Sketches",
                     description="Un sketch du dossier des sketches.",
                     params=loaded.params,

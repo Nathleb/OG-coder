@@ -195,8 +195,8 @@ CENTERLINE = Generator(
     GeneratorSpec(
         id="centerline",
         name="Ligne centrale",
-        description="Axe des traits sombres, pour un dessin au trait ou une gravure "
-        "scannée. Remplace autotrace -centerline.",
+        # replaces autotrace -centerline
+        description="Axe des traits sombres, pour un dessin au trait ou une gravure scannée.",
         params=[THRESHOLD, SPECKS, SPURS],
     ),
     _centerline,

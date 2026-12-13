@@ -17,6 +17,8 @@ from og_coder.glyphs import text_width
 from og_coder.lineops import solid_fill
 from og_coder.sketch import Sheet, param
 
+TITLE = "Aplats au feutre"
+
 PARAMS = [
     param(
         "pen",

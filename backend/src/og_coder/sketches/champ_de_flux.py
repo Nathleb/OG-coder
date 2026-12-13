@@ -6,6 +6,8 @@ import numpy as np
 
 from og_coder.sketch import Sheet, noise, param
 
+TITLE = "Champ de flux"
+
 PARAMS = [
     param("lines", "Lignes", 600, 10, 5000, help="Nombre de lignes, parties de points au hasard."),
     param("steps", "Pas par ligne", 120, 5, 1000, help="Longueur des lignes, en pas de 0,5 mm."),

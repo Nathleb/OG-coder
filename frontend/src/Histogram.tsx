@@ -1,4 +1,5 @@
 // Histogram of line lengths on a log scale, with the minimum length marked (NET-6).
+import { fr } from './text'
 
 const MIN_EDGE = 0.1 // mm
 const BINS_PER_DECADE = 8
@@ -53,7 +54,7 @@ export function Histogram({
         {minLength > 0 && (
           <>
             {' '}
-            · longueur min {minLength} mm : {removed} tracés d'origine en dessous
+            · longueur min {fr(minLength)} mm : {removed} tracés d'origine en dessous
           </>
         )}
       </figcaption>
@@ -75,7 +76,7 @@ export function Histogram({
             height={H - pad.b - y(c)}
           >
             <title>
-              {edge(i).toFixed(2)} à {edge(i + 1).toFixed(2)} mm : {c} avant, {a[i]} après
+              {fr(edge(i))} à {fr(edge(i + 1))} mm : {c} avant, {a[i]} après
             </title>
           </rect>
         ))}
@@ -92,7 +93,7 @@ export function Histogram({
         ))}
         {ticks.map((t) => (
           <text key={t} x={xOf(t)} y={H - 8} className="tick" textAnchor="middle">
-            {t} mm
+            {fr(t)} mm
           </text>
         ))}
         {minLength > 0 && (

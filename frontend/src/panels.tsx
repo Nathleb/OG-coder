@@ -8,6 +8,7 @@ import type {
 } from './api'
 import { pressureTest } from './api'
 import { Check, NumberField } from './fields'
+import { fr } from './text'
 import { useState } from 'react'
 
 type Setter<T> = <K extends keyof T>(key: K) => (v: T[K]) => void
@@ -134,7 +135,7 @@ function Placement(props: {
   return (
     <div className={`small placement${outside ? ' alert' : ''}`}>
       <p>
-        X {x0.toFixed(1)} à {x1.toFixed(1)} mm · Y {y0.toFixed(1)} à {y1.toFixed(1)} mm
+        X {fr(x0, 1)} à {fr(x1, 1)} mm · Y {fr(y0, 1)} à {fr(y1, 1)} mm
         {outside && ' · hors de la feuille'}
       </p>
       {outside && fits && (
@@ -182,47 +183,88 @@ export function PlacementSettings({
   )
 }
 
-/** Cleanup and optimisation (NET-2 to NET-4, NET-7, OPT-1 to OPT-3). */
+/** Cleanup, in groups by what it does to the lines. */
 export function CleanupSettings({ cleanup, set }: { cleanup: CleanupParams; set: Setter<CleanupParams> }) {
   return (
     <>
-      <NumberField
-        label="Regroupement"
-        unit="mm"
-        step={0.05}
-        max={3}
-        value={cleanup.group_tolerance}
-        onChange={set('group_tolerance')}
-        help="Relie deux tracés dont les extrémités sont plus proches que cette distance : le stylo trace un petit pont au lieu de se lever. Réduit les levées sans rien supprimer, mais ajoute du trait. 0 : désactivé."
-      />
-      <NumberField
-        label="Longueur minimale"
-        unit="mm"
-        step={0.1}
-        max={5}
-        value={cleanup.min_length}
-        onChange={set('min_length')}
-        help="Supprime les tracés plus courts que cette longueur (poussières, points isolés). Passe après le regroupement : un petit tracé relié à un voisin est gardé. L'histogramme montre combien de tracés tombent sous ce seuil. 0 : désactivé."
-      />
-      <NumberField label="Lissage" unit="passes" step={1} max={5} value={cleanup.smooth} onChange={set('smooth')} help="Arrondit les angles et les escaliers de pixels. Chaque passe arrondit un peu plus. Une simplification d'au moins 0,02 mm suit, pour ne pas multiplier les points. 0 : désactivé." />
-      <NumberField label="Simplification" unit="mm" step={0.01} max={0.5}
-        value={cleanup.simplify} onChange={set('simplify')} help="Retire les points qui s'écartent du tracé de moins de cette distance. Allège le fichier et la machine ; invisible à l'œil jusqu'à 0,05 mm environ. 0 : désactivé." />
-      <NumberField
-        label="Superpositions"
-        unit="mm"
-        step={0.05}
-        max={1}
-        value={cleanup.overlap_tolerance}
-        onChange={set('overlap_tolerance')}
-        help="Efface les parties d'un tracé qui repassent à moins de cette distance d'un tracé déjà dessiné, pour ne pas charger l'encre deux fois. Peut couper des tracés en morceaux, donc ajouter des levées. Lent sur les gros fichiers. 0 : désactivé."
-      />
-
-      <h3>Optimisation</h3>
-      <NumberField label="Fusion" unit="mm" step={0.01} max={0.5}
-        value={cleanup.merge_tolerance} onChange={set('merge_tolerance')} help="Relie les tracés qui se touchent presque, comme le regroupement mais avec une distance minuscule qui ne change pas le dessin. 0 : désactivé." />
-      <Check label="Ordonner les tracés" checked={cleanup.sort} onChange={set('sort')} help="Après chaque tracé, passe au tracé le plus proche, en le parcourant à l'envers si son autre bout est plus près. Réduit les trajets à vide, pas les levées." />
-      <Check label="Départ des boucles au plus près" checked={cleanup.reloop} onChange={set('reloop')} help="Pour un contour fermé, commence au point le plus proche du stylo plutôt qu'à son point de départ d'origine." />
-
+      <section>
+        <h2>Supprimer</h2>
+        <NumberField
+          label="Longueur minimale"
+          unit="mm"
+          step={0.1}
+          max={5}
+          value={cleanup.min_length}
+          onChange={set('min_length')}
+          help="Supprime les tracés plus courts que cette longueur (poussières, points isolés). Passe après le regroupement : un petit tracé relié à un voisin est gardé. L'histogramme des détails montre combien de tracés tombent sous ce seuil. 0 : désactivé."
+        />
+        <NumberField
+          label="Superpositions"
+          unit="mm"
+          step={0.05}
+          max={1}
+          value={cleanup.overlap_tolerance}
+          onChange={set('overlap_tolerance')}
+          help="Efface les parties d'un tracé qui repassent à moins de cette distance d'un tracé déjà dessiné, pour ne pas charger l'encre deux fois. Peut couper des tracés en morceaux, donc ajouter des levées. Lent sur les gros fichiers. 0 : désactivé."
+        />
+      </section>
+      <section>
+        <h2>Relier</h2>
+        <NumberField
+          label="Regroupement"
+          unit="mm"
+          step={0.05}
+          max={3}
+          value={cleanup.group_tolerance}
+          onChange={set('group_tolerance')}
+          help="Relie deux tracés dont les extrémités sont plus proches que cette distance : le stylo trace un petit pont au lieu de se lever. Réduit les levées sans rien supprimer, mais ajoute du trait. 0 : désactivé."
+        />
+        <NumberField
+          label="Fusion"
+          unit="mm"
+          step={0.01}
+          max={0.5}
+          value={cleanup.merge_tolerance}
+          onChange={set('merge_tolerance')}
+          help="Relie les tracés qui se touchent presque, comme le regroupement mais avec une distance minuscule qui ne change pas le dessin. 0 : désactivé."
+        />
+      </section>
+      <section>
+        <h2>Simplifier</h2>
+        <NumberField
+          label="Lissage"
+          unit="passes"
+          step={1}
+          max={5}
+          value={cleanup.smooth}
+          onChange={set('smooth')}
+          help="Arrondit les angles et les escaliers de pixels. Chaque passe arrondit un peu plus. Une simplification d'au moins 0,02 mm suit, pour ne pas multiplier les points. 0 : désactivé."
+        />
+        <NumberField
+          label="Tolérance"
+          unit="mm"
+          step={0.01}
+          max={0.5}
+          value={cleanup.simplify}
+          onChange={set('simplify')}
+          help="Retire les points qui s'écartent du tracé de moins de cette distance. Allège le fichier et la machine ; invisible à l'œil jusqu'à 0,05 mm environ. 0 : désactivé."
+        />
+      </section>
+      <section>
+        <h2>Ordre</h2>
+        <Check
+          label="Ordonner les tracés"
+          checked={cleanup.sort}
+          onChange={set('sort')}
+          help="Après chaque tracé, passe au tracé le plus proche, en le parcourant à l'envers si son autre bout est plus près. Réduit les trajets à vide, pas les levées."
+        />
+        <Check
+          label="Départ des boucles au plus près"
+          checked={cleanup.reloop}
+          onChange={set('reloop')}
+          help="Pour un contour fermé, commence au point le plus proche du stylo plutôt qu'à son point de départ d'origine."
+        />
+      </section>
     </>
   )
 }
@@ -247,24 +289,33 @@ export function LiftTarget({
 }) {
   return (
     <>
-      <div className="row">
-        <NumberField label="Levées max" step={50} value={target} onChange={setTarget} />
-        <button disabled={!doc || liftBusy} onClick={runLiftTarget}>
+      <div className="lift-row">
+        <NumberField
+          label="Levées visées"
+          step={50}
+          slider={false}
+          value={target}
+          onChange={setTarget}
+          help="Nombre de levées de stylo visé. Pour chaque regroupement, l'app calcule la longueur minimale qui l'atteint, avec le trait supprimé (« Perdu ») et le trait ajouté par les ponts (« Ponts »). La ligne en surbrillance change le moins le dessin ; « appliquer » reprend ses deux valeurs."
+        />
+        <button className="primary" disabled={!doc || liftBusy} onClick={runLiftTarget}>
           {liftBusy ? 'Calcul…' : 'Proposer'}
         </button>
       </div>
-      <p className="help">
-        Nombre de levées de stylo visé. Pour chaque regroupement, l'app calcule la longueur minimale qui l'atteint, avec
-        le trait supprimé (« Perdu ») et le trait ajouté par les ponts (« Ponts »). La ligne en surbrillance change le
-        moins le dessin ; « appliquer » reprend ses deux valeurs.
-      </p>
       {lift && (
         <div className="lift">
           <p className="small">
-            Longueur min <strong>{lift.best.min_length} mm</strong>, regroupement{' '}
-            <strong>{lift.best.group_tolerance} mm</strong> : {lift.best.lifts} levées,{' '}
-            {lift.best.lost_length.toFixed(0)} mm de trait perdu,{' '}
-            {lift.best.added_length.toFixed(0)} mm de ponts ajoutés.
+            Longueur min <strong>{fr(lift.best.min_length)} mm</strong>, regroupement{' '}
+            <strong>{fr(lift.best.group_tolerance)} mm</strong> : {fr(lift.best.lifts, 0)} levées,{' '}
+            {fr(lift.best.lost_length, 0)} mm de trait perdu, {fr(lift.best.added_length, 0)} mm de ponts ajoutés.{' '}
+            <button
+              className="link"
+              onClick={() =>
+                setCleanup((p) => ({ ...p, min_length: lift.best.min_length, group_tolerance: lift.best.group_tolerance }))
+              }
+            >
+              appliquer
+            </button>
           </p>
           <table className="candidates">
             <thead>
@@ -284,11 +335,11 @@ export function LiftTarget({
                       ? 'best'
                       : ''
                   }>
-                  <td>{c.min_length}</td>
-                  <td>{c.group_tolerance}</td>
-                  <td>{c.lifts}</td>
-                  <td>{c.lost_length.toFixed(0)}</td>
-                  <td>{c.added_length.toFixed(0)}</td>
+                  <td>{fr(c.min_length)}</td>
+                  <td>{fr(c.group_tolerance)}</td>
+                  <td>{fr(c.lifts, 0)}</td>
+                  <td>{fr(c.lost_length, 0)}</td>
+                  <td>{fr(c.added_length, 0)}</td>
                   <td>
                     <button
                       className="link"

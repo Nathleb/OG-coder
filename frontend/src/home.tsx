@@ -1,8 +1,9 @@
 // The home screen, shown when no document is open: start from a file or a new sketch, reopen
 // a recent project, or open a sketch of the workshop gallery or a composition example.
 import { useState } from 'react'
-import { api, type CompositionExample, type ProjectInfo, type SketchFile, type SketchKind } from './api'
-import { sketchTitle } from './text'
+import { api, sketches, type CompositionExample, type ProjectInfo, type SketchFile, type SketchKind } from './api'
+import { Thumb } from './picker'
+import { thumbId, thumbSrcSet, thumbUrl, useThumbIndex } from './thumbs'
 import { Icon, Popover } from './ui'
 
 export const CALIBRATION_SKETCH = 'mire_de_calibration.py'
@@ -11,7 +12,7 @@ function when(iso: string): string {
   return new Date(iso).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' })
 }
 
-/** Stand-in picture of a sketch or example until real thumbnails exist. */
+/** Stand-in picture of a project saved before it had a thumbnail. */
 function Placeholder({ seed }: { seed: string }) {
   let h = 0
   for (const c of seed) h = (h * 31 + c.charCodeAt(0)) >>> 0
@@ -52,8 +53,7 @@ export function Home(props: {
   onExample: (example: CompositionExample) => void
 }) {
   const [showAll, setShowAll] = useState(false)
-  // a gallery sketch shows the thumbnail of its project, when it has one
-  const bySketch = new Map(props.projects.filter((p) => p.sketch && p.thumbnail).map((p) => [p.sketch!, p]))
+  const index = useThumbIndex()
   const recent = showAll ? props.projects : props.projects.slice(0, 8)
   const gallery = props.sketchFiles.filter((f) => f.name !== CALIBRATION_SKETCH)
   return (
@@ -151,21 +151,14 @@ export function Home(props: {
               <h2>Galerie de l'atelier</h2>
             </div>
             <div className="card-grid">
-              {gallery.map((f) => {
-                const project = bySketch.get(f.name)
-                return (
-                  <div key={f.name} className="card">
-                    <button className="card-open" onClick={() => props.onOpenSketch(f.name)} title="Ouvrir ce sketch">
-                      {project ? (
-                        <img className="card-thumb" src={api.thumbnailUrl(project)} alt="" />
-                      ) : (
-                        <Placeholder seed={f.name} />
-                      )}
-                      <strong>{sketchTitle(f.name)}</strong>
-                    </button>
-                  </div>
-                )
-              })}
+              {gallery.map((f) => (
+                <div key={f.name} className="card">
+                  <button className="card-open" onClick={() => props.onOpenSketch(f.name)} title="Ouvrir ce sketch">
+                    <Thumb thumb={{ src: sketches.thumbnailUrl(f.name, f.updated) }} className="card-thumb" />
+                    <strong>{f.title}</strong>
+                  </button>
+                </div>
+              ))}
             </div>
           </section>
         )}
@@ -176,15 +169,21 @@ export function Home(props: {
               <h2>Exemples de composition</h2>
             </div>
             <div className="card-grid">
-              {props.examples.map((ex) => (
+              {props.examples.map((ex) => {
+                const id = index ? thumbId(index, 'examples', ex.name) : null
+                return (
                 <div key={ex.name} className="card">
                   <button className="card-open" onClick={() => props.onExample(ex)} title={ex.description}>
-                    <Placeholder seed={ex.name} />
+                    <Thumb
+                      thumb={id === null ? null : { src: thumbUrl('examples', id), srcSet: thumbSrcSet('examples', id) }}
+                      className="card-thumb"
+                    />
                     <strong>{ex.name}</strong>
                     <small className="muted clamp">{ex.description}</small>
                   </button>
                 </div>
-              ))}
+                )
+              })}
             </div>
           </section>
         )}

@@ -9,6 +9,8 @@ import numpy as np
 
 from og_coder.sketch import Sheet, param
 
+TITLE = "Harmonographe"
+
 PARAMS = [
     param("copies", "Tracés", 1, 1, 24, help="Courbes superposées, tournées et désaccordées."),
     param("fx", "Fréquence X", 2.0, 1, 9, 0.01, help="Avec Y : 2 et 3 font 2 et 3 lobes."),

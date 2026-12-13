@@ -12,6 +12,8 @@ from shapely.ops import unary_union
 
 from og_coder.sketch import Sheet, noise, param
 
+TITLE = "Cercles perturbés"
+
 PARAMS = [
     param("groups", "Groupes", 1, 1, 60, help="Nombre de groupes de cercles sur la feuille."),
     param("grid", "En grille", False, help="Groupes rangés en grille plutôt qu'au hasard."),

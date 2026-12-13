@@ -12,3 +12,23 @@ export function mm(v: number): string {
     ? `${(v / 1000).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} m`
     : `${Math.round(v).toLocaleString('fr-FR')} mm`
 }
+
+/** A number as the interface writes it: French decimal comma, at most `digits` decimals. */
+export function fr(v: number, digits = 2, grouping = true): string {
+  return v.toLocaleString('fr-FR', { maximumFractionDigits: digits, useGrouping: grouping })
+}
+
+/** A typed number, with a decimal comma or point; null while it is not one yet. */
+export function parseNumber(text: string): number | null {
+  const clean = text.replace(/\s/g, '').replace(',', '.')
+  if (!/^[-+]?(\d+\.?\d*|\.\d+)$/.test(clean)) return null
+  const v = Number(clean)
+  return Number.isFinite(v) ? v : null
+}
+
+/** First sentence of a description, for the line under a name. */
+export function firstSentence(description: string): string {
+  const end = description.search(/[.:;](\s|$)/)
+  const first = end > 0 ? description.slice(0, end) : description
+  return first.charAt(0).toUpperCase() + first.slice(1)
+}

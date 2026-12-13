@@ -8,6 +8,8 @@ import numpy as np
 
 from og_coder.sketch import STYLES, Sheet, param, shader_style
 
+TITLE = "Shader métaballes"
+
 PARAMS = [
     param("balls", "Boules", 7, 1, 40),
     param("radius", "Rayon", 30.0, 5, 120, 1, "mm"),

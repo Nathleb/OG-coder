@@ -22,6 +22,7 @@ copied there and kept up to date until the user edits a copy, which is then thei
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import traceback
@@ -127,6 +128,25 @@ def sketch_label(file: str) -> str:
     """File name to a readable title: champ_de_flux.py becomes Champ de flux."""
     words = file.removesuffix(".py").replace("_", " ")
     return words[:1].upper() + words[1:]
+
+
+def sketch_title(code: str | bytes, file: str) -> str:
+    """The title of a sketch: its `TITLE = "..."` constant, read from the source without
+    running it (names keep their accents), else the label of its file name."""
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError):
+        return sketch_label(file)
+    for node in tree.body:
+        if (
+            isinstance(node, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "TITLE" for t in node.targets)
+            and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, str)
+            and node.value.value.strip()
+        ):
+            return node.value.value.strip()
+    return sketch_label(file)
 
 
 def param(
@@ -524,6 +544,7 @@ def code_version(code: bytes) -> str:
 class SketchFile(BaseModel):
     name: str  # file name, .py
     updated: float  # mtime, s
+    title: str  # its TITLE, else made from the file name
 
 
 class SketchStore:
@@ -562,7 +583,14 @@ class SketchStore:
 
     def all(self) -> list[SketchFile]:
         self._ensure()
-        files = [SketchFile(name=p.name, updated=p.stat().st_mtime) for p in self.root.glob("*.py")]
+        files = [
+            SketchFile(
+                name=p.name,
+                updated=p.stat().st_mtime,
+                title=sketch_title(p.read_bytes(), p.name),
+            )
+            for p in self.root.glob("*.py")
+        ]
         return sorted(files, key=lambda f: f.name)
 
     def path(self, name: str) -> Path:

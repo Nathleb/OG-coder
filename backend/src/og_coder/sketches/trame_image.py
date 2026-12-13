@@ -9,6 +9,8 @@ import numpy as np
 
 from og_coder.sketch import Sheet, param
 
+TITLE = "Trame image"
+
 PARAMS = [
     param("spacing", "Pas", 2.0, 0.5, 20, 0.1, "mm"),
     param("amplitude", "Amplitude", 0.9, 0, 10, 0.1, "mm"),

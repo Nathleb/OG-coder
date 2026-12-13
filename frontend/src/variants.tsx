@@ -15,6 +15,7 @@ import type {
 import { api } from './api'
 import { NumberField } from './fields'
 import { duration, LAYER_COLORS } from './geometry'
+import { fr } from './text'
 
 /** The settings that make a render, the machine aside. */
 export interface Look {
@@ -109,7 +110,7 @@ function targetsFor(
           })
         }
       })
-      for (const [field, label] of [['darker_than', 'Plus sombre que'], ['lighter_than', 'Plus clair que']] as const) {
+      for (const [field, label] of [['darker_than', 'Tons dessinés : jusqu’à'], ['lighter_than', 'Tons dessinés : à partir de']] as const) {
         out.push({
           key: `zone:${li}:${field}`, group: `${layer.name} · zone`, label, unit: '%', min: 0, max: 100, step: 5, integer: false,
           get: (l) => l.layers[li]?.[field] ?? 0,
@@ -196,7 +197,7 @@ export function VariantsPanel(props: {
     } else if (target) {
       props.onShow(
         sweep(from, to, count, target).map((v) => ({
-          label: `${target.label} ${v}${target.unit ? ` ${target.unit}` : ''}`,
+          label: `${target.label} ${fr(v, 4)}${target.unit ? ` ${target.unit}` : ''}`,
           look: target.set(look, v),
         })),
       )
@@ -363,8 +364,8 @@ export function VariantsGrid(props: {
               <span className="variant-label">{v.label}</span>
               {cell.state === 'ok' && (
                 <span className="muted small">
-                  {cell.result.total.lifts} levées · {duration(cell.result.total.duration)} ·{' '}
-                  {(cell.result.total.draw_length / 1000).toFixed(1)} m
+                  {fr(cell.result.total.lifts, 0)} levées · {duration(cell.result.total.duration)} ·{' '}
+                  {fr(cell.result.total.draw_length / 1000, 1)} m
                 </span>
               )}
             </button>

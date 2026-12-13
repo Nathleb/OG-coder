@@ -10,6 +10,8 @@ import numpy as np
 
 from og_coder.sketch import Sheet, noise, param
 
+TITLE = "Tuiles de Truchet"
+
 PARAMS = [
     param("tile", "Tuile", 10.0, 2, 60, 0.5, "mm"),
     param("lines", "Traits par tuile", 3, 1, 10, help="Arcs parallèles dans chaque coin."),

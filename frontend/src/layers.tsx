@@ -1,13 +1,19 @@
 // Layers of an image document: a zone of grey, optionally a colour, and one or more
-// techniques each (GEN-3, GEN-4, GEN-12); the list order is the drawing order (CAL-1).
+// techniques each; the list order is the drawing order. The outline lists the layers in
+// compact rows, the inspector under it shows the settings of the selected one.
 import { useState } from 'react'
 import type { GeneratorChoice, GeneratorSpec, LayerSettings, ParamSpec, ParamValue } from './api'
-import { Check, ChoiceField, NumberField, TextField } from './fields'
+import { Check, ChoiceField, NumberField, RangeField, TextField } from './fields'
+import { MoreMenu } from './floating'
 import { LAYER_COLORS } from './geometry'
 import { defaults, newLayer } from './layerDefaults'
+import { Thumb } from './picker'
+import { techniqueThumb } from './techniqueCards'
 import { TechniquePicker } from './techniquePicker'
+import { fr } from './text'
+import { Icon } from './ui'
 
-/** Settings built from the parameters a generator or a sketch declares (GEN-1, GNR-3). */
+/** Settings built from the parameters a generator or a sketch declares. */
 export function GeneratorFields(props: {
   spec: GeneratorSpec
   values: Record<string, ParamValue>
@@ -23,7 +29,7 @@ export function GeneratorFields(props: {
           label={p.label}
           checked={Boolean(value)}
           onChange={(v) => props.onChange(p.name, v)}
-          help={p.help}
+          help={p.help || undefined}
         />
       )
     }
@@ -34,7 +40,7 @@ export function GeneratorFields(props: {
           label={p.label}
           value={String(value)}
           onChange={(v) => props.onChange(p.name, v)}
-          help={p.help}
+          help={p.help || undefined}
         />
       )
     }
@@ -47,12 +53,12 @@ export function GeneratorFields(props: {
           min={p.min ?? 1}
           choices={p.choices}
           onChange={(v) => props.onChange(p.name, v)}
-          help={p.help}
+          help={p.help || undefined}
         />
       )
     }
     // a length in image pixels also shows its size on the paper
-    const note = p.unit === 'px' && props.mmPerPx ? `≈ ${(Number(value) * props.mmPerPx).toFixed(2)} mm` : undefined
+    const note = p.unit === 'px' && props.mmPerPx ? `≈ ${fr(Number(value) * props.mmPerPx)} mm` : undefined
     return (
       <NumberField
         key={p.name}
@@ -64,184 +70,302 @@ export function GeneratorFields(props: {
         min={p.min ?? undefined}
         max={p.max ?? undefined}
         onChange={(v) => props.onChange(p.name, v)}
-        help={p.help}
+        help={p.help || undefined}
       />
     )
   }
   return <>{props.spec.params.map(field)}</>
 }
 
+/** The techniques of a layer in a few words: "Hachures tonales + Contours par seuil". */
+function summary(layer: LayerSettings, generators: GeneratorSpec[]): string {
+  if (!layer.generators.length) return 'Aucune technique'
+  return layer.generators.map((c) => generators.find((g) => g.id === c.id)?.name ?? c.id).join(' + ')
+}
+
+function move<T>(list: T[], i: number, delta: number): T[] {
+  const next = [...list]
+  const [item] = next.splice(i, 1)
+  next.splice(i + delta, 0, item)
+  return next
+}
+
+const COLOR_COUNTS = Array.from({ length: 11 }, (_, i) => i + 2)
+
 export function LayersEditor(props: {
   layers: LayerSettings[]
   onChange: (layers: LayerSettings[]) => void
   generators: GeneratorSpec[]
   mmPerPx: number | null
-  onSeparate: (count: number) => Promise<void> // GEN-12
+  onSeparate: (count: number) => Promise<void>
+  selected: number
+  onSelect: (index: number) => void
+  hidden: Record<number, boolean> // preview visibility, by layer id (its position from 1)
+  onToggleVisible: (id: number) => void
+  onCompare: (layer: number, technique: number | null) => void // every technique on the image
 }) {
   const { layers, generators } = props
   const [colorCount, setColorCount] = useState(3)
   const [separating, setSeparating] = useState(false)
-  const update = (i: number, layer: LayerSettings) => props.onChange(layers.map((l, k) => (k === i ? layer : l)))
-  const move = (i: number, delta: number) => {
-    const next = [...layers]
-    const [item] = next.splice(i, 1)
-    next.splice(i + delta, 0, item)
-    props.onChange(next)
-  }
+  const [folded, setFolded] = useState<Record<string, boolean>>({})
+  const [picking, setPicking] = useState<{ anchor: HTMLElement; technique: number | null } | null>(null)
+  const index = Math.min(Math.max(props.selected, 0), layers.length - 1)
+  const layer = layers[index]
+  const update = (i: number, next: LayerSettings) => props.onChange(layers.map((l, k) => (k === i ? next : l)))
+  const colorOf = (l: LayerSettings, i: number) => l.color ?? LAYER_COLORS[i % LAYER_COLORS.length]
+
+  const setChoice = (g: number, next: GeneratorChoice) =>
+    update(index, { ...layer, generators: layer.generators.map((c, k) => (k === g ? next : c)) })
+
   return (
     <>
-      {layers.map((layer, i) => (
-        <div className="layer" key={i}>
-          <div className="layer-head">
-            <span
-              className="layer-dot"
-              style={{ background: layer.color ?? LAYER_COLORS[i % LAYER_COLORS.length] }}
-              aria-hidden="true"
-            />
+      <div className="outline-head">
+        <h2>Calques</h2>
+        <button
+          type="button"
+          className="ghost small-add"
+          onClick={() => {
+            props.onChange([...layers, newLayer(layers.length + 1, generators[0])])
+            props.onSelect(layers.length)
+          }}
+          title="Un calque de plus, tracé après les autres"
+        >
+          <Icon name="plus" size={13} /> Calque
+        </button>
+      </div>
+      <div className="outline" role="listbox" aria-label="Calques">
+        {layers.map((l, i) => {
+          const id = i + 1
+          const off = props.hidden[id] === true
+          return (
+            <div
+              key={i}
+              role="option"
+              aria-selected={i === index}
+              tabIndex={0}
+              className={`outline-row${i === index ? ' selected' : ''}${off ? ' off' : ''}`}
+              onClick={() => props.onSelect(i)}
+              onKeyDown={(e) => {
+                if (e.target !== e.currentTarget) return
+                if (e.key === 'ArrowDown' && i < layers.length - 1) props.onSelect(i + 1)
+                if (e.key === 'ArrowUp' && i > 0) props.onSelect(i - 1)
+              }}
+            >
+              <button
+                type="button"
+                className="icon eye"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  props.onToggleVisible(id)
+                }}
+                title={off ? "Montrer le calque dans l'aperçu" : "Cacher le calque dans l'aperçu"}
+                aria-label={off ? 'Montrer le calque' : 'Cacher le calque'}
+                aria-pressed={!off}
+              >
+                <Icon name={off ? 'eyeOff' : 'eye'} />
+              </button>
+              <span className="layer-dot" style={{ background: colorOf(l, i) }} aria-hidden="true" />
+              <span className="row-text">
+                <span className="row-name">{l.name}</span>
+                <span className="row-sub">{summary(l, generators)}</span>
+              </span>
+              <MoreMenu
+                title={`Actions du calque ${l.name}`}
+                actions={[
+                  {
+                    label: 'Dupliquer',
+                    onClick: () => {
+                      props.onChange([...layers.slice(0, i + 1), { ...l, name: `${l.name} (copie)` }, ...layers.slice(i + 1)])
+                      props.onSelect(i + 1)
+                    },
+                  },
+                  {
+                    label: 'Monter (tracé plus tôt)',
+                    disabled: i === 0,
+                    onClick: () => {
+                      props.onChange(move(layers, i, -1))
+                      props.onSelect(i - 1)
+                    },
+                  },
+                  {
+                    label: 'Descendre (tracé plus tard)',
+                    disabled: i === layers.length - 1,
+                    onClick: () => {
+                      props.onChange(move(layers, i, 1))
+                      props.onSelect(i + 1)
+                    },
+                  },
+                  {
+                    label: 'Supprimer',
+                    danger: true,
+                    disabled: layers.length === 1,
+                    onClick: () => {
+                      props.onChange(layers.filter((_, k) => k !== i))
+                      props.onSelect(Math.max(0, i === index ? i - 1 : index > i ? index - 1 : index))
+                    },
+                  },
+                ]}
+              />
+            </div>
+          )
+        })}
+      </div>
+      <div className="outline-actions">
+        <span className="split-button">
+          <button
+            type="button"
+            disabled={separating}
+            onClick={() => {
+              setSeparating(true)
+              void props.onSeparate(colorCount).finally(() => setSeparating(false))
+            }}
+            title="Remplace les calques par un calque par couleur dominante de l'image, le papier mis à part, avec les techniques du premier calque. Ctrl+Z revient en arrière."
+          >
+            {separating ? 'Séparation…' : 'Séparer les couleurs'}
+          </button>
+          <select
+            value={colorCount}
+            onChange={(e) => setColorCount(Number(e.target.value))}
+            aria-label="Nombre de couleurs"
+            title="Nombre de couleurs"
+          >
+            {COLOR_COUNTS.map((n) => (
+              <option key={n} value={n}>
+                {n}
+              </option>
+            ))}
+          </select>
+        </span>
+      </div>
+      <p className="help">
+        Chaque calque a sa zone de gris et ses techniques, cumulées (contours et hachures par exemple). Les calques
+        sont tracés dans l'ordre de la liste.
+      </p>
+
+      {layer && (
+        <div className="inspector" aria-label={`Réglages du calque ${layer.name}`}>
+          <div className="inspector-name">
+            <span className="layer-dot" style={{ background: colorOf(layer, index) }} aria-hidden="true" />
             <input
               className="layer-name"
               value={layer.name}
-              onChange={(e) => update(i, { ...layer, name: e.target.value })}
+              onChange={(e) => update(index, { ...layer, name: e.target.value })}
               aria-label="Nom du calque"
             />
-            <span className="icon-group">
-              <button className="icon" disabled={i === 0} onClick={() => move(i, -1)} title="Tracer plus tôt">
-                ↑
-              </button>
-              <button
-                className="icon"
-                disabled={i === layers.length - 1}
-                onClick={() => move(i, 1)}
-                title="Tracer plus tard"
-              >
-                ↓
-              </button>
-              <button
-                className="icon danger"
-                disabled={layers.length === 1}
-                onClick={() => props.onChange(layers.filter((_, k) => k !== i))}
-                title="Supprimer le calque"
-              >
-                ✕
-              </button>
-            </span>
           </div>
-          <NumberField
-            label="Plus sombre que"
+          <RangeField
+            label="Tons dessinés"
             unit="%"
-            step={5}
-            max={100}
-            value={layer.darker_than}
-            onChange={(v) => update(i, { ...layer, darker_than: v })}
-            help="Zone du calque : seuls les gris plus sombres que cette valeur comptent. 100 : toute l'image."
+            low={layer.lighter_than}
+            high={layer.darker_than}
+            step={1}
+            track="linear-gradient(to right, #111, #fff)"
+            onChange={(low, high) => update(index, { ...layer, lighter_than: low, darker_than: high })}
+            help="Les gris que ce calque dessine, du noir (0 %) au blanc (100 %). 0 à 100 % : toute l'image ; 30 à 70 % réservent le calque aux tons moyens."
           />
-          <NumberField
-            label="Plus clair que"
-            unit="%"
-            step={5}
-            max={100}
-            value={layer.lighter_than}
-            onChange={(v) => update(i, { ...layer, lighter_than: v })}
-            help="Et plus clairs que celle-ci. Par exemple 70 et 30 réservent le calque aux tons moyens. 0 : sans limite."
-          />
-          <div className="row layer-color">
+          <div className="field layer-color">
             <Check
               label="Couleur"
               checked={Boolean(layer.color)}
-              onChange={(v) => update(i, { ...layer, color: v ? '#000000' : null })}
+              onChange={(v) => update(index, { ...layer, color: v ? '#000000' : null })}
               hint="Le calque ne garde que les pixels plus proches de sa couleur que de celles des autres calques et du papier"
             />
             {layer.color && (
               <input
                 type="color"
                 value={layer.color}
-                onChange={(e) => update(i, { ...layer, color: e.target.value })}
+                onChange={(e) => update(index, { ...layer, color: e.target.value })}
                 aria-label="Couleur du calque"
               />
             )}
           </div>
+
+          <h3 className="inspector-sub">Techniques</h3>
           {layer.generators.map((choice, g) => {
             const spec = generators.find((s) => s.id === choice.id)
-            const setChoice = (next: GeneratorChoice) =>
-              update(i, { ...layer, generators: layer.generators.map((c, k) => (k === g ? next : c)) })
+            const key = `${index}:${g}`
+            const fold = folded[key] ?? g > 0
             return (
-              <div className="technique" key={g}>
+              <div className={`technique${fold ? ' folded' : ''}`} key={g}>
                 <div className="technique-head">
-                  <TechniquePicker
-                    generators={generators}
-                    value={choice.id}
-                    onChange={(id) => {
-                      const next = generators.find((s) => s.id === id)
-                      if (next) setChoice(defaults(next))
-                    }}
-                  />
                   <button
+                    type="button"
+                    className="icon disclosure"
+                    onClick={() => setFolded({ ...folded, [key]: !fold })}
+                    title={fold ? 'Déplier les réglages' : 'Replier les réglages'}
+                    aria-label={fold ? 'Déplier' : 'Replier'}
+                    aria-expanded={!fold}
+                  >
+                    <Icon name={fold ? 'chevronRight' : 'chevronDown'} size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className="technique-change"
+                    onClick={(e) => setPicking({ anchor: e.currentTarget, technique: g })}
+                    title="Changer de technique"
+                  >
+                    <Thumb thumb={techniqueThumb(choice.id)} className="mini" />
+                    <span className="technique-name">{spec?.name ?? choice.id}</span>
+                    <span className="chevron" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
                     className="icon danger"
                     disabled={layer.generators.length === 1}
-                    onClick={() => update(i, { ...layer, generators: layer.generators.filter((_, k) => k !== g) })}
+                    onClick={() => update(index, { ...layer, generators: layer.generators.filter((_, k) => k !== g) })}
                     title="Retirer cette technique"
+                    aria-label="Retirer cette technique"
                   >
-                    ✕
+                    <Icon name="close" size={13} />
                   </button>
                 </div>
-                {spec && (
-                  <>
+                {spec && !fold && (
+                  <div className="technique-body">
                     <p className="technique-desc">{spec.description}</p>
                     <GeneratorFields
                       spec={spec}
                       values={choice.params}
                       mmPerPx={props.mmPerPx}
-                      onChange={(name, v) => setChoice({ ...choice, params: { ...choice.params, [name]: v } })}
+                      onChange={(name, v) => setChoice(g, { ...choice, params: { ...choice.params, [name]: v } })}
                     />
-                  </>
+                  </div>
                 )}
               </div>
             )
           })}
           <button
-            className="ghost add"
+            type="button"
+            className="ghost add wide"
             disabled={!generators.length}
-            onClick={() => update(i, { ...layer, generators: [...layer.generators, defaults(generators[0])] })}
+            onClick={(e) => setPicking({ anchor: e.currentTarget, technique: null })}
             title="Cumuler une autre technique dans ce calque, par exemple des contours et des hachures"
           >
-            + Technique
+            <Icon name="plus" /> Technique
           </button>
         </div>
-      ))}
-      <button
-        className="ghost add wide"
-        onClick={() => props.onChange([...layers, newLayer(layers.length + 1, generators[0])])}
-      >
-        + Calque
-      </button>
-      <p className="help">
-        Chaque calque a sa zone de gris et ses techniques, cumulées (contours et hachures par exemple). Les calques
-        sont tracés dans l'ordre de la liste.
-      </p>
-      <div className="row separate">
-        <NumberField
-          label="Couleurs"
-          step={1}
-          min={1}
-          max={12}
-          slider={false}
-          value={colorCount}
-          onChange={setColorCount}
-        />
-        <button
-          disabled={separating}
-          onClick={() => {
-            setSeparating(true)
-            void props.onSeparate(colorCount).finally(() => setSeparating(false))
+      )}
+
+      {picking && layer && (
+        <TechniquePicker
+          anchor={picking.anchor}
+          generators={generators}
+          title={picking.technique === null ? 'Ajouter une technique' : 'Changer de technique'}
+          value={picking.technique === null ? undefined : layer.generators[picking.technique]?.id}
+          onClose={() => setPicking(null)}
+          onPick={(id) => {
+            const spec = generators.find((s) => s.id === id)
+            if (!spec) return
+            const t = picking.technique
+            if (t === null) {
+              update(index, { ...layer, generators: [...layer.generators, defaults(spec)] })
+              setFolded({ ...folded, [`${index}:${layer.generators.length}`]: false })
+            } else if (layer.generators[t]?.id !== id) {
+              setChoice(t, defaults(spec))
+            }
           }}
-        >
-          {separating ? 'Séparation…' : 'Séparer les couleurs'}
-        </button>
-      </div>
-      <p className="help">
-        Remplace les calques par un calque par couleur dominante de l'image, le papier mis à part, avec les
-        techniques du premier calque. Ctrl+Z revient en arrière.
-      </p>
+          onCompare={() => props.onCompare(index, picking.technique)}
+        />
+      )}
     </>
   )
 }
