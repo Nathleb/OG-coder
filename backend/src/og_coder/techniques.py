@@ -28,7 +28,7 @@ from .generators import (
 )
 from .model import Line
 from .stipple import STIPPLE, TSP
-from .textures import HALFTONE, MESH, RELIEF, SCRIBBLE
+from .textures import HALFTONE, MESH, RELIEF, SCRIBBLE, SHAPES_ON_POINTS
 
 # --- GEN-9: flow lines ---------------------------------------------------------------------
 
@@ -482,6 +482,7 @@ GENERATORS: dict[str, Generator] = {
         TSP,
         SCRIBBLE,
         DARKEST,
+        SHAPES_ON_POINTS,
         MESH,
         CROSS_STITCH,
     )

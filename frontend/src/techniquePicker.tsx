@@ -100,6 +100,14 @@ const ICONS: Record<string, ReactNode> = {
       <path d="M12 20l4-3 3 2 2-4" opacity={0.6} />
     </g>
   ),
+  shapes: (
+    <g {...S}>
+      <circle cx="8" cy="8" r="3.5" />
+      <rect x="19" y="5" width="7" height="7" />
+      <path d="M8 19.5l4 7H4z" />
+      <path d="M23 18v9M18.5 22.5h9" />
+    </g>
+  ),
   mesh: (
     <g {...S}>
       <path d="M4 26 9 6l9 6 10-6-3 12 4 8H4l8-8 6-6M9 6l3 12 13 0M18 12l7 6M12 18l6 8 7-8M18 12l-6 6" />

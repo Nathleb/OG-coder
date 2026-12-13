@@ -1,4 +1,4 @@
-"""Texture techniques: circle halftone, scribble, mesh and relief.
+"""Texture techniques: circle halftone, scribble, shapes on points, mesh and relief.
 
 Same contract as `generators.py`: grey array (0 is black), zone of the layer,
 declared parameters; lines in pixel units.
@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import numpy as np
 from scipy import ndimage
-from scipy.spatial import Delaunay, Voronoi
+from scipy.spatial import Delaunay, Voronoi, cKDTree
 
 from .generators import Generator, GeneratorSpec, ParamSpec, ParamValue, runs
 from .model import Line
@@ -227,6 +227,157 @@ SCRIBBLE = Generator(
         ],
     ),
     _scribble,
+)
+
+
+# --- shapes on points ------------------------------------------------------------------------
+
+SHAPES = ["Cercle", "Carré", "Triangle", "Étoile", "Croix", "Croix en X", "Spirale", "Au hasard"]
+ROTATIONS = ["Alignée", "Au hasard", "Suit le dégradé"]
+SPIRAL = SHAPES.index("Spirale")
+ARM = 0.3  # half-width of the arms of a cross, relative to its size
+STAR_INNER = 0.45  # inner radius of a star, relative to its size
+
+
+def _unit_shape(kind: int) -> np.ndarray:
+    """Closed outline of radius 1 around 0, pointing up; the circle is built per size."""
+    if kind == 1:  # square
+        return np.exp(1j * (np.pi / 4 + np.arange(5) * np.pi / 2))
+    if kind == 2:  # triangle
+        return np.exp(1j * (-np.pi / 2 + np.arange(4) * 2 * np.pi / 3))
+    if kind == 3:  # five-pointed star
+        k = np.arange(11)
+        return np.where(k % 2, STAR_INNER, 1.0) * np.exp(1j * (-np.pi / 2 + k * np.pi / 5))
+    # plus sign, its outline going round the four arms; the X is the same turned by 45°
+    a = ARM
+    pts = [(a, -1), (a, -a), (1, -a), (1, a), (a, a), (a, 1)]
+    pts += [(-a, 1), (-a, a), (-1, a), (-1, -a), (-a, -a), (-a, -1), (a, -1)]
+    plus = np.array([complex(x, y) for x, y in pts])
+    return plus * np.exp(1j * np.pi / 4) if kind == 5 else plus
+
+
+def _shapes(gray: np.ndarray, zone: np.ndarray, v: dict[str, ParamValue]) -> list[Line]:
+    pts = stipple_points(
+        gray,
+        zone,
+        int(v["points"]),
+        int(v["iterations"]),
+        float(v["lightest"]) / 100,
+        float(v["gamma"]),
+        int(v["seed"]),
+    )
+    if not len(pts):
+        return []
+    lo, hi = sorted((float(v["size_min"]), float(v["size_max"])))
+    tone = ndimage.gaussian_filter(gray.astype(np.float64), max(hi / 2, 1.0))
+    dark = np.clip(1 - _sample(tone, pts, 1.0), 0, 1)
+    size = lo + (hi - lo) * dark
+    if len(pts) > 1:  # neighbours touch at most: no shape runs over the next one
+        xy = np.column_stack([pts.real, pts.imag])
+        gap = cKDTree(xy).query(xy, k=2)[0][:, 1]
+        size = np.minimum(size, np.maximum(gap / 2, 0.3))
+    rings = np.maximum(1, np.rint(dark * int(v["rings"]))).astype(int)
+    rng = np.random.default_rng(int(v["seed"]))
+    kinds = np.full(len(pts), int(v["shape"]))
+    if kinds[0] == len(SHAPES) - 1:  # random among the others
+        kinds = rng.integers(0, len(SHAPES) - 1, len(pts))
+    rotation = int(v["rotation"])
+    if rotation == 1:
+        turn = np.exp(1j * rng.uniform(0, 2 * np.pi, len(pts)))
+    elif rotation == 2:
+        gy, gx = ndimage.sobel(tone, 0), ndimage.sobel(tone, 1)
+        angle = np.arctan2(_sample(gy, pts, 0.0), _sample(gx, pts, 0.0))
+        turn = np.exp(1j * (angle + np.pi / 2))  # the shape's top faces the light
+    else:
+        turn = np.ones(len(pts), dtype=complex)
+    units = {k: _unit_shape(k) for k in range(1, SPIRAL)}
+    lines: list[Line] = []
+    for p, r, n, kind, t in zip(pts, size, rings, kinds, turn, strict=True):
+        if kind == SPIRAL:
+            lines.append(p + t * (_spiral_disc(0, r, r / (n + 1)) * 1j))
+            continue
+        # n outlines from the full size inwards: more of them darken the shape
+        for j in range(n, 0, -1):
+            rj = r * j / n
+            outline = _circle(0, rj) if kind == 0 else units[kind] * rj
+            lines.append(p + t * outline)
+    return lines
+
+
+SHAPES_ON_POINTS = Generator(
+    GeneratorSpec(
+        id="shapes",
+        name="Formes sur points",
+        description="GEN-24 : une petite forme (cercle, carré, triangle, étoile, croix, "
+        "spirale) sur chaque point du pointillisme, plus grande et plus remplie dans les "
+        "sombres (Voronoi Shapes de DrawingBotV3).",
+        params=[
+            POINTS.model_copy(update={"default": 6000}),
+            ParamSpec(
+                name="shape",
+                label="Forme",
+                type="int",
+                default=0,
+                min=0,
+                max=len(SHAPES) - 1,
+                step=1,
+                choices=SHAPES,
+                help="La forme tracée sur chaque point. Au hasard : une forme tirée pour "
+                "chaque point.",
+            ),
+            ParamSpec(
+                name="size_min",
+                label="Taille min",
+                type="float",
+                default=1,
+                min=0.3,
+                max=100,
+                step=0.5,
+                unit="px",
+                help="Rayon d'une forme dans le blanc.",
+            ),
+            ParamSpec(
+                name="size_max",
+                label="Taille max",
+                type="float",
+                default=10,
+                min=0.3,
+                max=200,
+                step=0.5,
+                unit="px",
+                help="Rayon d'une forme dans le noir. Une forme ne dépasse jamais la moitié de "
+                "l'écart à son voisin : les formes se touchent sans se chevaucher.",
+            ),
+            ParamSpec(
+                name="rings",
+                label="Remplissage",
+                type="int",
+                default=1,
+                min=1,
+                max=12,
+                step=1,
+                help="Contours d'une forme dans le noir, l'un dans l'autre : ils foncent "
+                "les formes sombres. 1 : un seul contour partout.",
+            ),
+            ParamSpec(
+                name="rotation",
+                label="Rotation",
+                type="int",
+                default=0,
+                min=0,
+                max=len(ROTATIONS) - 1,
+                step=1,
+                choices=ROTATIONS,
+                help="Alignée : toutes les formes droites. Au hasard : chacune tournée "
+                "au hasard. Suit le dégradé : chacune tournée selon le sens du gris.",
+            ),
+            RELAX,
+            GAMMA,
+            LIGHTEST,
+            SEED,
+        ],
+    ),
+    _shapes,
 )
 
 
