@@ -8,6 +8,8 @@ import numpy as np
 
 from og_coder.sketch import STYLES, Sheet, param, shader_style
 
+TITLE = "Shader interférences"
+
 PARAMS = [
     param("sources", "Sources", 3, 1, 12, help="Points d'où partent les ondes."),
     param("wavelength", "Longueur d'onde", 18.0, 2, 120, 0.5, "mm"),

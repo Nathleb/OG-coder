@@ -6,6 +6,8 @@ import numpy as np
 
 from og_coder.sketch import Sheet, noise, param
 
+TITLE = "Grille déformée"
+
 PARAMS = [
     param("cell", "Pas de la grille", 5.0, 1, 50, 0.5, "mm"),
     param("amount", "Déformation", 6.0, 0, 50, 0.5, "mm", "Déplacement maximal d'un point."),

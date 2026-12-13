@@ -15,6 +15,8 @@ import numpy as np
 from og_coder.glyphs import text_width
 from og_coder.sketch import Sheet, param
 
+TITLE = "Mire de calibration"
+
 PARAMS = [
     param("s_min", "S min", 100, 0, 1000, 10, help="Plus petite valeur de S (M3 S...)."),
     param("s_max", "S max", 1000, 0, 1000, 10, help="Plus grande valeur de S."),
