@@ -6,7 +6,9 @@ import type {
   LiftTargetResult,
   MachineProfile,
 } from './api'
+import { pressureTest } from './api'
 import { Check, NumberField } from './fields'
+import { useState } from 'react'
 
 type Setter<T> = <K extends keyof T>(key: K) => (v: T[K]) => void
 
@@ -397,6 +399,7 @@ export function MachineSettings({
         </select>
         <button onClick={() => profile && setEditProfile({ ...profile })}>Modifier</button>
       </div>
+      {profile && <PressureTest key={profile.id} profile={profile} />}
       {editProfile && (
         <div className="profile-editor">
           <label className="field">
@@ -441,5 +444,32 @@ export function MachineSettings({
       )}
 
     </>
+  )
+}
+
+/** A test file for the machine: can the servo change the pressure within one stroke? */
+function PressureTest({ profile }: { profile: MachineProfile }) {
+  const [sMin, setSMin] = useState(100)
+  const [sMax, setSMax] = useState(Math.min(1000, profile.servo_max))
+  const [feed, setFeed] = useState(profile.feed)
+  const [message, setMessage] = useState<string | null>(null)
+  const run = async () => {
+    setMessage(null)
+    const out = await pressureTest({ profile_id: profile.id, s_min: sMin, s_max: sMax, feed })
+    if (!out.ok) setMessage(out.refused ? out.refused.issues.map((i) => i.message).join(' ; ') : (out.error ?? 'Erreur'))
+  }
+  return (
+    <details className="more">
+      <summary>Essai de pression dans un trait</summary>
+      <p className="muted small">
+        Trois traits : A gonfle en continu (mode laser $32=1), B monte par paliers, C sert de référence. Regardez si A
+        s'élargit en douceur et si B fait une tache à chaque palier.
+      </p>
+      <NumberField label="S min" step={10} min={0} max={profile.servo_max} slider={false} value={sMin} onChange={setSMin} />
+      <NumberField label="S max" step={10} min={0} max={profile.servo_max} slider={false} value={sMax} onChange={setSMax} />
+      <NumberField label="Vitesse" unit="mm/min" step={100} min={1} slider={false} value={feed} onChange={setFeed} />
+      <button onClick={run}>Télécharger le G-code d'essai</button>
+      {message && <p className="error small">{message}</p>}
+    </details>
   )
 }

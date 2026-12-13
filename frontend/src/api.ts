@@ -438,11 +438,22 @@ export const notebook = {
 export type ExportOutcome = { ok: true } | { ok: false; refused?: ExportRefused; error?: string }
 
 /** Downloads the export, or returns why the validator refused it (EXP-5). */
-export async function exportFile(
-  kind: 'gcode' | 'svg',
-  body: Record<string, unknown>,
-): Promise<ExportOutcome> {
-  const res = await fetch(`/api/export/${kind}`, {
+export function exportFile(kind: 'gcode' | 'svg', body: Record<string, unknown>): Promise<ExportOutcome> {
+  return download(`/api/export/${kind}`, body, `export.${kind}`)
+}
+
+/** The pressure test file of the machine profile: does the pressure change within a stroke? */
+export function pressureTest(body: {
+  profile_id: string
+  s_min: number
+  s_max: number
+  feed: number
+}): Promise<ExportOutcome> {
+  return download('/api/calibration/pressure', body, 'essai_pression.gcode')
+}
+
+async function download(path: string, body: unknown, fallback: string): Promise<ExportOutcome> {
+  const res = await fetch(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -454,7 +465,7 @@ export async function exportFile(
   }
   if (!res.ok) return { ok: false, error: await errorMessage(res) }
   const disposition = res.headers.get('Content-Disposition') ?? ''
-  const name = /filename="([^"]+)"/.exec(disposition)?.[1] ?? `export.${kind}`
+  const name = /filename="([^"]+)"/.exec(disposition)?.[1] ?? fallback
   const url = URL.createObjectURL(await res.blob())
   const a = document.createElement('a')
   a.href = url

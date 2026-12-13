@@ -55,6 +55,15 @@ def test_tst1_refuses_servo_beyond_its_range_and_null_feed():
     assert validate_gcode("G21\nG90\nM3 S300\nM5\n", narrow) != []
 
 
+def test_pressure_test_file_passes_and_its_s_words_stay_in_range():
+    from og_coder.calibration import PressureTest, pressure_test_gcode
+
+    text = pressure_test_gcode(PressureTest(), PROFILE)
+    assert " S550 F" in text  # an S on a G1, pen down (stroke A)
+    assert validate_gcode(text, PROFILE) == []
+    assert rules(text.replace(" S550 F", " S1200 F")) == {"TST-1"}
+
+
 def test_gcode_round_trip_keeps_the_lines():
     text = write_gcode([Layer(1, "a", [SQUARE])], PROFILE)
     drawing = import_gcode(text, sheet_height=PROFILE.height)
