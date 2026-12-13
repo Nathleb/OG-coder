@@ -168,9 +168,14 @@ class SketchInfo(BaseModel):
 
 class SaveProjectRequest(BaseModel):
     doc_id: str
-    name: str = Field(min_length=1)
+    name: str = ""  # a new project's name; it gets a number when already used
+    slug: str | None = None  # the project to update; None creates one
     settings: Settings
     thumbnail: str | None = None  # data URL of the preview, PNG
+
+
+class RenameProjectRequest(BaseModel):
+    name: str = Field(min_length=1)
 
 
 class OpenedProject(BaseModel):
@@ -465,7 +470,7 @@ def create_app(
                     id=SKETCH_PREFIX + f.name,
                     name=sketch_label(f.name),
                     category="Sketches",
-                    description=f"Le sketch {f.name} du dossier.",
+                    description="Un sketch du dossier des sketches.",
                     params=loaded.params,
                 )
             )
@@ -552,8 +557,43 @@ def create_app(
 
     @app.post("/api/projects")
     def save_project(req: SaveProjectRequest) -> ProjectInfo:
+        """Creates a project (no slug) or saves an existing one; the interface saves the open
+        document this way after each pause in the settings."""
         doc = session(req.doc_id)
-        return projects.save(req.name, doc.name, doc.data, req.settings, _png(req.thumbnail))
+        data = doc.code() if doc.kind == "sketch" else doc.data
+        followed = None  # the sketch of the sketches folder the document follows
+        in_folder = doc.path is not None and doc.path.parent.resolve() == sketches.root.resolve()
+        if doc.kind == "sketch" and doc.path is not None and in_folder:
+            followed = doc.path.name
+        thumbnail = _png(req.thumbnail)
+        try:
+            if req.slug:
+                return projects.update(req.slug, doc.name, data, req.settings, thumbnail, followed)
+            return projects.create(req.name, doc.name, data, req.settings, thumbnail, followed)
+        except (KeyError, OSError, ValueError) as exc:
+            raise HTTPException(404, f"Enregistrement impossible : {exc}") from exc
+
+    @app.post("/api/projects/{slug}/rename")
+    def rename_project(slug: str, req: RenameProjectRequest) -> ProjectInfo:
+        try:
+            _, old = projects.load_file(slug)
+            info = projects.rename(slug, req.name)
+        except (KeyError, OSError, ValueError) as exc:
+            raise HTTPException(404, f"Projet introuvable : {exc}") from exc
+        if info.slug != slug:  # documents reading a file of the moved folder follow it
+            _, new = projects.load_file(info.slug)
+            for doc in sessions.values():
+                if doc.path is not None and doc.path.is_relative_to(old):
+                    doc.path = new / doc.path.relative_to(old)
+        return info
+
+    @app.delete("/api/projects/{slug}")
+    def delete_project(slug: str) -> list[ProjectInfo]:
+        try:
+            projects.delete(slug)
+        except (KeyError, OSError) as exc:
+            raise HTTPException(404, f"Suppression impossible : {exc}") from exc
+        return projects.all()
 
     @app.get("/api/projects/{slug}/apercu.png", include_in_schema=False)
     def project_thumbnail(slug: str) -> Response:
@@ -573,8 +613,15 @@ def create_app(
             raise HTTPException(404, f"Projet illisible : {exc}") from exc
         height = profiles.get(project.settings.profile_id).height
         doc = make_document(project.input, data, height)
-        if doc.kind == "sketch":  # GNR-2: the project's copy is the file followed
-            doc.path = projects.input_path(slug)
+        if doc.kind == "sketch":  # GNR-2: the file followed is the sketch of the folder,
+            doc.path = projects.input_path(slug)  # or else the project's copy
+            if project.sketch:
+                try:
+                    doc.path = sketches.path(project.sketch)
+                    doc.name = doc.path.name
+                    doc.data = doc.path.read_bytes()
+                except (KeyError, OSError):
+                    pass
         return OpenedProject(document=register(doc), settings=project.settings, name=project.name)
 
     @app.get("/api/presets")

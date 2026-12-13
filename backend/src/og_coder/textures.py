@@ -77,7 +77,7 @@ HALFTONE = Generator(
     GeneratorSpec(
         id="halftone",
         name="Trame de cercles",
-        description="GEN-19 : une grille de disques, plus grands dans les sombres, comme une "
+        description="Une grille de disques, plus grands dans les sombres, comme une "
         "trame d'imprimerie. Chaque disque est rempli de cercles, ou d'une spirale qui le "
         "trace d'un seul trait.",
         params=[
@@ -182,7 +182,7 @@ SCRIBBLE = Generator(
     GeneratorSpec(
         id="scribble",
         name="Gribouillis",
-        description="GEN-20 : un trait continu qui tourne en petites boucles, plus larges "
+        description="Un trait continu qui tourne en petites boucles, plus larges "
         "dans les sombres, comme un ombrage au stylo bille. Très peu de levées.",
         params=[
             POINTS.model_copy(update={"default": 3000}),
@@ -308,9 +308,9 @@ SHAPES_ON_POINTS = Generator(
     GeneratorSpec(
         id="shapes",
         name="Formes sur points",
-        description="GEN-24 : une petite forme (cercle, carré, triangle, étoile, croix, "
+        description="Une petite forme (cercle, carré, triangle, étoile, croix, "
         "spirale) sur chaque point du pointillisme, plus grande et plus remplie dans les "
-        "sombres (Voronoi Shapes de DrawingBotV3).",
+        "sombres.",
         params=[
             POINTS.model_copy(update={"default": 6000}),
             ParamSpec(
@@ -425,7 +425,7 @@ MESH = Generator(
     GeneratorSpec(
         id="mesh",
         name="Maillage",
-        description="GEN-21 : des points placés comme le pointillisme, reliés en triangles "
+        description="Des points placés comme le pointillisme, reliés en triangles "
         "(ou en cellules) : un maillage serré dans les sombres, large dans les clairs.",
         params=[
             POINTS.model_copy(update={"default": 2500}),
@@ -486,7 +486,7 @@ RELIEF = Generator(
     GeneratorSpec(
         id="relief",
         name="Relief",
-        description="GEN-22 : lignes horizontales soulevées par les sombres, comme un paysage "
+        description="Lignes horizontales soulevées par les sombres, comme un paysage "
         "vu de face ; chaque ligne cache ce qui passe derrière les précédentes.",
         params=[
             ParamSpec(

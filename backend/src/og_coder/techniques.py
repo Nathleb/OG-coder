@@ -221,14 +221,14 @@ SEED = ParamSpec(
     min=0,
     max=9999,
     step=1,
-    help="GEN-2 : même graine, même dessin. Changer la graine redistribue les lignes.",
+    help="Même graine, même dessin. Changer la graine redistribue les lignes.",
 )
 
 FLOW = Generator(
     GeneratorSpec(
         id="flow",
         name="Lignes de flux",
-        description="GEN-9 : lignes qui suivent les formes de l'image, plus serrées dans les "
+        description="Lignes qui suivent les formes de l'image, plus serrées dans les "
         "sombres. Calcul plus long que les autres techniques.",
         params=[
             ParamSpec(
@@ -345,7 +345,7 @@ WAVES = Generator(
     GeneratorSpec(
         id="waves",
         name="Ondulations",
-        description="GEN-11 : lignes parallèles qui ondulent davantage dans les sombres.",
+        description="Lignes parallèles qui ondulent davantage dans les sombres.",
         params=[
             ParamSpec(
                 name="spacing",
@@ -434,7 +434,7 @@ CROSS_STITCH = Generator(
     GeneratorSpec(
         id="cross_stitch",
         name="Point de croix",
-        description="GEN-13 : petites croix sur une grille dans les zones sombres. Chaque suite "
+        description="Petites croix sur une grille dans les zones sombres. Chaque suite "
         "de croix d'une rangée se trace en deux lignes continues.",
         params=[
             ParamSpec(

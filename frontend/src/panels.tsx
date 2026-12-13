@@ -47,8 +47,8 @@ export function ImageSettings({
         <NumberField label="en bas" unit="%" step={1} max={95} value={image.crop_bottom} onChange={setImg('crop_bottom')} />
       </div>
       <p className="help">
-        ENT-5 : tourne par quart de tour, retourne en miroir et rogne chaque bord de l'image d'un pourcentage,
-        avant tout autre réglage.
+        Tourne par quart de tour, retourne en miroir et rogne chaque bord de l'image d'un pourcentage, avant tout
+        autre réglage.
       </p>
       <NumberField
         label="Résolution"
@@ -58,7 +58,7 @@ export function ImageSettings({
         max={2000}
         value={image.resolution}
         onChange={setImg('resolution')}
-        help="Taille du grand côté pour le calcul. Plus elle est haute, plus il y a de détails, mais aussi de bruit et de petits tracés. L'ancienne chaîne agrandissait 04 à 1 500 px."
+        help="Taille du grand côté pour le calcul. Plus elle est haute, plus il y a de détails, mais aussi de bruit et de petits tracés."
       />
       <NumberField
         label="Flou"
@@ -104,7 +104,7 @@ export function ImageSettings({
         max={100}
         value={image.clahe}
         onChange={setImg('clahe')}
-        help="PRE-2 (CLAHE) : relève le contraste zone par zone, pour une image terne ou mal éclairée. Plus la valeur est haute, plus l'effet est fort. 0 : désactivé."
+        help="Relève le contraste zone par zone, pour une image terne ou mal éclairée. Plus la valeur est haute, plus l'effet est fort. 0 : désactivé."
       />
       <Check
         label="Inverser"
@@ -174,7 +174,9 @@ export function PlacementSettings({
       {bounds && profile && (
         <Placement bounds={bounds} width={profile.width} height={profile.height} onShift={shiftBy} />
       )}
-      <p className="muted small">Dans l'aperçu : « Déplacer le dessin », ou Maj + glisser.</p>
+      <p className="muted small">
+        Dans l'aperçu : le bouton « Déplacer le dessin » de la barre d'outils, ou Maj + glisser.
+      </p>
 
     </>
   )
@@ -216,10 +218,10 @@ export function CleanupSettings({ cleanup, set }: { cleanup: CleanupParams; set:
       />
 
       <h3>Optimisation</h3>
-      <NumberField label="Fusion (linemerge)" unit="mm" step={0.01} max={0.5}
+      <NumberField label="Fusion" unit="mm" step={0.01} max={0.5}
         value={cleanup.merge_tolerance} onChange={set('merge_tolerance')} help="Relie les tracés qui se touchent presque, comme le regroupement mais avec une distance minuscule qui ne change pas le dessin. 0 : désactivé." />
-      <Check label="Ordonner les tracés (linesort)" checked={cleanup.sort} onChange={set('sort')} help="Après chaque tracé, passe au tracé le plus proche, en le parcourant à l'envers si son autre bout est plus près. Réduit les trajets à vide, pas les levées." />
-      <Check label="Départ des boucles au plus près (reloop)" checked={cleanup.reloop} onChange={set('reloop')} help="Pour un contour fermé, commence au point le plus proche du stylo plutôt qu'à son point de départ d'origine." />
+      <Check label="Ordonner les tracés" checked={cleanup.sort} onChange={set('sort')} help="Après chaque tracé, passe au tracé le plus proche, en le parcourant à l'envers si son autre bout est plus près. Réduit les trajets à vide, pas les levées." />
+      <Check label="Départ des boucles au plus près" checked={cleanup.reloop} onChange={set('reloop')} help="Pour un contour fermé, commence au point le plus proche du stylo plutôt qu'à son point de départ d'origine." />
 
     </>
   )
@@ -337,7 +339,7 @@ export function ExportSettings({
       />
       <p className="help">
         Le G-code passe par le validateur : s'il sort de la feuille ou s'écarte du profil machine, l'export est refusé et
-        rien n'est écrit. Le SVG garde un groupe par calque, relisible par vpype et Inkscape.
+        rien n'est écrit. Le SVG garde un groupe par calque, lisible par les logiciels de dessin vectoriel.
       </p>
       <div className="row">
         <button className="primary" disabled={!doc} onClick={() => doExport('gcode')}>
@@ -356,7 +358,7 @@ export function ExportSettings({
           <ul>
             {refused.issues.slice(0, 8).map((i, k) => (
               <li key={k}>
-                ligne {i.line} · {i.rule} · {i.message}
+                ligne {i.line} · {i.message}
               </li>
             ))}
           </ul>
@@ -399,6 +401,12 @@ export function MachineSettings({
         </select>
         <button onClick={() => profile && setEditProfile({ ...profile })}>Modifier</button>
       </div>
+      {profile && (
+        <p className="muted small">
+          Zone utile {profile.width} × {profile.height} mm · servo jusqu'à S{profile.servo_max} · tracé à{' '}
+          {profile.feed} mm/min, à vide à {profile.travel_speed} mm/min
+        </p>
+      )}
       {profile && <PressureTest key={profile.id} profile={profile} />}
       {editProfile && (
         <div className="profile-editor">

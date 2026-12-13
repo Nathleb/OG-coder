@@ -9,6 +9,7 @@ export interface ShortcutActions {
   save: () => void
   fullscreen: () => void
   code: () => void
+  details: () => void
   escape: () => void
 }
 
@@ -46,6 +47,7 @@ export function useShortcuts(actions: ShortcutActions) {
       if (e.key === 'h' || e.key === 'H') return a.help()
       if (e.key === 'f' || e.key === 'F') return a.fullscreen()
       if (e.key === 'e' || e.key === 'E') return a.code()
+      if (e.key === 'd' || e.key === 'D') return a.details()
       if (e.key === '?') return a.sheet()
     }
     window.addEventListener('keydown', onKey)

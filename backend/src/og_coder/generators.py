@@ -112,7 +112,7 @@ SPECKS = ParamSpec(
     max=10000,
     step=5,
     unit="px²",
-    help="NET-1 : efface les taches isolées et bouche les trous de moins de cette surface, "
+    help="Efface les taches isolées et bouche les trous de moins de cette surface, "
     "avant la vectorisation. 0 : désactivé.",
 )
 
@@ -146,7 +146,7 @@ CONTOURS = Generator(
     GeneratorSpec(
         id="contours",
         name="Contours par seuil",
-        description="GEN-6 : contours fermés des zones plus sombres que le seuil.",
+        description="Contours fermés des zones plus sombres que le seuil.",
         params=[THRESHOLD, SPECKS],
     ),
     _contours,
@@ -195,7 +195,7 @@ CENTERLINE = Generator(
     GeneratorSpec(
         id="centerline",
         name="Ligne centrale",
-        description="GEN-10 : axe des traits sombres, pour un dessin au trait ou une gravure "
+        description="Axe des traits sombres, pour un dessin au trait ou une gravure "
         "scannée. Remplace autotrace -centerline.",
         params=[THRESHOLD, SPECKS, SPURS],
     ),
@@ -255,7 +255,7 @@ HATCHING = Generator(
     GeneratorSpec(
         id="hatching",
         name="Hachures",
-        description="GEN-7 : lignes parallèles dans la zone du calque, plus serrées dans les "
+        description="Lignes parallèles dans la zone du calque, plus serrées dans les "
         "sombres quand la densité suit le gris.",
         params=[
             ParamSpec(
@@ -331,7 +331,7 @@ LEVELS = Generator(
     GeneratorSpec(
         id="levels",
         name="Courbes de niveau",
-        description="GEN-8 : N contours réguliers du gris, comme une carte topographique. "
+        description="N contours réguliers du gris, comme une carte topographique. "
         "Un léger flou de l'image les adoucit.",
         params=[
             ParamSpec(

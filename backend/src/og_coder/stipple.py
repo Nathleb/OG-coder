@@ -120,7 +120,7 @@ SEED = ParamSpec(
     min=0,
     max=9999,
     step=1,
-    help="GEN-2 : même graine, même dessin.",
+    help="Même graine, même dessin.",
 )
 
 
@@ -145,7 +145,7 @@ STIPPLE = Generator(
     GeneratorSpec(
         id="stipple",
         name="Pointillisme",
-        description="GEN-14 : points plus serrés dans les sombres, espacés régulièrement. "
+        description="Points plus serrés dans les sombres, espacés régulièrement. "
         "Chaque point est un petit cercle, donc une levée : préférez la ligne unique pour un "
         "tracé rapide.",
         params=[
@@ -298,7 +298,7 @@ TSP = Generator(
     GeneratorSpec(
         id="tsp",
         name="Ligne unique",
-        description="GEN-15 : un seul trait continu qui passe par tous les points du pointillisme, "
+        description="Un seul trait continu qui passe par tous les points du pointillisme, "
         "comme un dessin sans lever le crayon (TSP art) : très peu de levées.",
         params=[
             POINTS.model_copy(update={"default": 8000}),

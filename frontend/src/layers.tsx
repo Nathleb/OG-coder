@@ -133,7 +133,7 @@ export function LayersEditor(props: {
             max={100}
             value={layer.darker_than}
             onChange={(v) => update(i, { ...layer, darker_than: v })}
-            help="Zone du calque (GEN-4) : seuls les gris plus sombres que cette valeur comptent. 100 : toute l'image."
+            help="Zone du calque : seuls les gris plus sombres que cette valeur comptent. 100 : toute l'image."
           />
           <NumberField
             label="Plus clair que"
@@ -149,7 +149,7 @@ export function LayersEditor(props: {
               label="Couleur"
               checked={Boolean(layer.color)}
               onChange={(v) => update(i, { ...layer, color: v ? '#000000' : null })}
-              hint="GEN-12 : le calque ne garde que les pixels plus proches de sa couleur que de celles des autres calques et du papier"
+              hint="Le calque ne garde que les pixels plus proches de sa couleur que de celles des autres calques et du papier"
             />
             {layer.color && (
               <input
@@ -202,7 +202,7 @@ export function LayersEditor(props: {
             className="ghost add"
             disabled={!generators.length}
             onClick={() => update(i, { ...layer, generators: [...layer.generators, defaults(generators[0])] })}
-            title="GEN-3 : cumuler une autre technique dans ce calque, par exemple des contours et des hachures"
+            title="Cumuler une autre technique dans ce calque, par exemple des contours et des hachures"
           >
             + Technique
           </button>
@@ -239,7 +239,7 @@ export function LayersEditor(props: {
         </button>
       </div>
       <p className="help">
-        GEN-12 : remplace les calques par un calque par couleur dominante de l'image, le papier mis à part, avec les
+        Remplace les calques par un calque par couleur dominante de l'image, le papier mis à part, avec les
         techniques du premier calque. Ctrl+Z revient en arrière.
       </p>
     </>

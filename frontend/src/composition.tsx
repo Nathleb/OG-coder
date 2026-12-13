@@ -292,7 +292,7 @@ export function CompositionEditor(props: {
         </button>
       )}
       <p className="help">
-        CMP-1 : les couches s’empilent, la première de la liste par-dessus. Chacune trace un effet (ce sketch, un autre
+        Les couches s’empilent, la première de la liste par-dessus. Chacune trace un effet (ce sketch, un autre
         sketch du dossier, un effet intégré), le transforme par ses modificateurs dans l’ordre, puis trace, cache ou
         masque les couches du dessous. Ctrl+Z revient en arrière.
       </p>

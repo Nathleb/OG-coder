@@ -8,6 +8,7 @@ some shipped with the app, the others saved by the user next to the profiles.
 from __future__ import annotations
 
 import json
+import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -61,6 +62,9 @@ class ProjectFile(BaseModel):
     settings: Settings
     created: str
     updated: str
+    # a sketch project follows this file of the sketches folder when it still exists; the
+    # input copy is then a backup (older sketch projects follow their own copy)
+    sketch: str | None = None
 
 
 class ProjectInfo(BaseModel):
@@ -69,6 +73,7 @@ class ProjectInfo(BaseModel):
     input: str
     updated: str
     thumbnail: bool
+    sketch: str | None = None
 
 
 def _now() -> str:
@@ -85,30 +90,97 @@ class ProjectStore:
             raise KeyError(slug)
         return folder
 
-    def save(
+    def _taken(self) -> set[str]:
+        """Folder names in use, compared without case (the Windows folder ignores it)."""
+        if not self.root.is_dir():
+            return set()
+        return {p.name.lower() for p in self.root.iterdir()}
+
+    def create(
         self,
         name: str,
         input_name: str,
         data: bytes,
         settings: Settings,
         thumbnail: bytes | None,
+        sketch: str | None = None,
     ) -> ProjectInfo:
+        """A new project; its name and folder get a number when already used."""
+        taken = self._taken()
+        names = {p.name.lower() for p in self.all()}
+        base = name.strip() or "Projet"
+        name, n = base, 1
+        while name.lower() in names or slugify(name).lower() in taken:
+            n += 1
+            name = f"{base} {n}"
         slug = slugify(name)
+        self._folder(slug).mkdir(parents=True)
+        return self._write(slug, name, input_name, data, settings, thumbnail, sketch, _now())
+
+    def update(
+        self,
+        slug: str,
+        input_name: str,
+        data: bytes,
+        settings: Settings,
+        thumbnail: bytes | None,
+        sketch: str | None = None,
+    ) -> ProjectInfo:
+        """Saves the settings and the input of an existing project, keeping its name."""
+        old, _ = self.load_file(slug)
         folder = self._folder(slug)
-        folder.mkdir(parents=True, exist_ok=True)
-        path = folder / PROJECT_FILE
-        created = _now()
-        if path.exists():
-            old = ProjectFile.model_validate_json(path.read_text(encoding="utf-8"))
-            created = old.created
-            if old.input != Path(input_name).name:
-                (folder / old.input).unlink(missing_ok=True)
+        if old.input != Path(input_name).name:
+            (folder / old.input).unlink(missing_ok=True)
+        return self._write(
+            slug, old.name, input_name, data, settings, thumbnail, sketch, old.created
+        )
+
+    def rename(self, slug: str, name: str) -> ProjectInfo:
+        """A new name; the folder follows it when the new folder name is free."""
+        project, _ = self.load_file(slug)
+        project.name = name.strip() or project.name
+        new_slug = slugify(project.name)
+        if new_slug.lower() != slug.lower() and new_slug.lower() not in self._taken():
+            try:
+                self._folder(slug).rename(self._folder(new_slug))
+                slug = new_slug
+            except OSError:
+                pass  # a file in use: the name changes, the folder stays
+        project.updated = _now()
+        (self._folder(slug) / PROJECT_FILE).write_text(
+            project.model_dump_json(indent=2), encoding="utf-8"
+        )
+        return self._info(slug, project)
+
+    def delete(self, slug: str) -> None:
+        folder = self._folder(slug)
+        if not (folder / PROJECT_FILE).is_file():
+            raise KeyError(slug)  # only a folder of ours is removed
+        shutil.rmtree(folder)
+
+    def _write(
+        self,
+        slug: str,
+        name: str,
+        input_name: str,
+        data: bytes,
+        settings: Settings,
+        thumbnail: bytes | None,
+        sketch: str | None,
+        created: str,
+    ) -> ProjectInfo:
+        folder = self._folder(slug)
         input_file = Path(input_name).name
         (folder / input_file).write_bytes(data)
         project = ProjectFile(
-            name=name, input=input_file, settings=settings, created=created, updated=_now()
+            name=name,
+            input=input_file,
+            settings=settings,
+            created=created,
+            updated=_now(),
+            sketch=sketch,
         )
-        path.write_text(project.model_dump_json(indent=2), encoding="utf-8")
+        (folder / PROJECT_FILE).write_text(project.model_dump_json(indent=2), encoding="utf-8")
         if thumbnail:
             (folder / THUMBNAIL).write_bytes(thumbnail)
         return self._info(slug, project)
@@ -125,11 +197,15 @@ class ProjectStore:
             infos.append(self._info(path.parent.name, project))
         return sorted(infos, key=lambda p: p.updated, reverse=True)
 
-    def load(self, slug: str) -> tuple[ProjectFile, bytes]:
+    def load_file(self, slug: str) -> tuple[ProjectFile, Path]:
         folder = self._folder(slug)
         project = ProjectFile.model_validate_json(
             (folder / PROJECT_FILE).read_text(encoding="utf-8")
         )
+        return project, folder
+
+    def load(self, slug: str) -> tuple[ProjectFile, bytes]:
+        project, folder = self.load_file(slug)
         return project, (folder / project.input).read_bytes()
 
     def input_path(self, slug: str) -> Path:
@@ -148,6 +224,7 @@ class ProjectStore:
             input=project.input,
             updated=project.updated,
             thumbnail=(self.root / slug / THUMBNAIL).is_file(),
+            sketch=project.sketch,
         )
 
 
@@ -184,8 +261,9 @@ def _gen(generator_id: str, **params: ParamValue) -> GeneratorChoice:
 _PLACED = CleanupParams(fit=True, margin=15, min_length=0.5, merge_tolerance=0.2)
 
 BUILTIN_PRESETS = [
+    # the settings of the former chain (magick, autotrace, vpype)
     _builtin(
-        "Ancienne chaîne (magick, autotrace, vpype)",
+        "Ligne centrale brute",
         [_layer("Calque 1", _gen("centerline", threshold=55, specks=0, spurs=0))],
         ImageParams(resolution=1500),
         _PLACED,
