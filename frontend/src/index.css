@@ -1624,12 +1624,11 @@ button.icon.on,
   align-items: center;
   gap: 6px;
   color: var(--muted);
-  flex: 0 1 auto;
-  min-width: 0;
+  flex: none;
 }
 
 .view-select select {
-  min-width: 0;
+  min-width: 118px;
   max-width: 170px;
   min-height: 30px;
 }
@@ -1656,17 +1655,27 @@ button.icon.on,
   min-width: 4px;
 }
 
-@container (max-width: 860px) {
+/* narrower work areas: the image opacity moves to the ⋯ menu, labels and dots go */
+@container (max-width: 1040px) {
   .view-toolbar .opacity span,
   .view-select > span {
     display: none;
   }
-  .view-toolbar .opacity input {
-    width: 56px;
+}
+
+@container (max-width: 980px) {
+  .view-toolbar > .opacity {
+    display: none;
   }
 }
 
-@container (max-width: 760px) {
+@container (min-width: 981px) {
+  .view-more .opacity-in-menu {
+    display: none;
+  }
+}
+
+@container (max-width: 1040px) {
   .view-toolbar .chip {
     padding: 2px 8px;
   }
@@ -2734,4 +2743,15 @@ select.choice.spec-select {
 
 .icon-svg {
   flex: none;
+}
+
+.opacity-in-menu {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.opacity-in-menu input {
+  width: 120px;
 }

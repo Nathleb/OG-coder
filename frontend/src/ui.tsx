@@ -23,6 +23,7 @@ const PATHS = {
   plus: 'M8 3v10M3 8h10',
   target: 'M8 1.5v3M8 11.5v3M1.5 8h3M11.5 8h3M8 4.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z',
   code: 'M5.5 4 1.5 8l4 4M10.5 4l4 4-4 4',
+  restore: 'M2.5 3v3.5H6M2.8 6.3A5.5 5.5 0 1 1 3 10.5',
 }
 
 export type IconName = keyof typeof PATHS

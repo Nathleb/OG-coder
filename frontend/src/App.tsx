@@ -738,6 +738,21 @@ export default function App() {
         <Popover button={<Icon name="more" />} title="Autres options d'affichage" buttonClassName="icon" className="view-more">
           {() => (
             <>
+              {result.image && viewStep !== 'image' && (
+                <label className="opacity-in-menu">
+                  <span>Opacité de l'image</span>
+                  <input
+                    type="range"
+                    className="slider"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={preview.imageOpacity}
+                    style={{ '--fill': `${preview.imageOpacity * 100}%` } as React.CSSProperties}
+                    onChange={(e) => setPreview((p) => ({ ...p, imageOpacity: e.target.valueAsNumber }))}
+                  />
+                </label>
+              )}
               <NumberField
                 label="Largeur du trait"
                 unit="mm"
@@ -831,8 +846,13 @@ export default function App() {
             >
               <Icon name="compare" />
             </button>
-            <button className="text-button" onClick={() => applySettings(shot)} title="Revenir aux réglages de l'instantané (Ctrl+Z pour annuler)">
-              Reprendre
+            <button
+              className="icon"
+              onClick={() => applySettings(shot)}
+              title="Reprendre les réglages de l'instantané (Ctrl+Z pour annuler)"
+              aria-label="Reprendre les réglages de l'instantané"
+            >
+              <Icon name="restore" />
             </button>
             <button className="icon" onClick={() => setInstant(null)} title="Oublier l'instantané" aria-label="Oublier l'instantané">
               <Icon name="close" size={13} />
