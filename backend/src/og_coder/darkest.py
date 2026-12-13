@@ -269,9 +269,9 @@ DARKEST = Generator(
     GeneratorSpec(
         id="darkest",
         name="Traits au plus sombre",
-        description="GEN-23 : des traits qui partent du plus sombre et vont toujours vers les "
-        "pixels les plus foncés, en les éclaircissant au passage, comme un croquis au crayon "
-        "(Sketch Lines de DrawingBotV3). Peu de levées.",
+        description="Des traits qui partent du plus sombre et vont toujours vers les "
+        "pixels les plus foncés, en les éclaircissant au passage, comme un croquis au crayon. "
+        "Peu de levées.",
         params=[
             ParamSpec(
                 name="density",

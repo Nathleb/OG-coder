@@ -58,7 +58,7 @@ SPIRAL = Generator(
     GeneratorSpec(
         id="spiral",
         name="Spirale",
-        description="GEN-16 : une seule spirale depuis le centre, qui ondule plus fort dans les "
+        description="Une seule spirale depuis le centre, qui ondule plus fort dans les "
         "sombres : l'image entière en un trait, coupé seulement par les blancs laissés vides.",
         params=[
             ParamSpec(
@@ -159,7 +159,7 @@ CONCENTRIC = Generator(
     GeneratorSpec(
         id="concentric",
         name="Remplissage concentrique",
-        description="GEN-17 : les zones plus sombres que le seuil, remplies de contours qui se "
+        description="Les zones plus sombres que le seuil, remplies de contours qui se "
         "resserrent vers l'intérieur, comme des courbes de niveau de la forme.",
         params=[
             THRESHOLD,
@@ -213,7 +213,7 @@ TONAL = Generator(
     GeneratorSpec(
         id="tonal",
         name="Hachures tonales",
-        description="GEN-18 : hachures de gravure, une direction dans les gris clairs, puis une "
+        description="Hachures de gravure, une direction dans les gris clairs, puis une "
         "deuxième, une troisième et une quatrième à mesure que le gris fonce.",
         params=[
             ParamSpec(
