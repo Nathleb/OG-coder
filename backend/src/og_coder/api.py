@@ -773,7 +773,7 @@ def create_app(
         tick("Statistiques", None)
         # "before" is the placed input, on the same scale as "after", so lengths compare
         placed, _ = place(src.drawing, req.cleanup, sheet, src.frame)
-        bounds = result.drawing.bounds()
+        bounds = placed.bounds()  # the whole drawing, before the cut at the sheet's edge
         view = None
         image_rect = src.image_rect or src.frame
         if src.image_key and image_rect:

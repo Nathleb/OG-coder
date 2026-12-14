@@ -29,6 +29,7 @@ from .ordering import greedy_order
 from .progress import Tick, no_tick
 
 SMOOTH_SIMPLIFY_MM = 0.02  # below what the pen can show
+SHEET_EPS = 1e-3  # mm: a point this close to the edge of the sheet is on it (as in stats)
 
 Align = Literal["tl", "t", "tr", "l", "c", "r", "bl", "b", "br"]
 # where an alignment puts the drawing in the margins: fraction of the free space, x then y
@@ -456,15 +457,64 @@ def _joins(
     return out, [ln for ln, j in zip(out, joined, strict=True) if j]
 
 
+def _outside(lines: list[Line], sheet: tuple[float, float]) -> np.ndarray:
+    """For each line, whether a point of it lies off the sheet."""
+    if not lines:
+        return np.zeros(0, dtype=bool)
+    counts = np.array([len(ln) for ln in lines])
+    pts = np.concatenate(lines)
+    off = (
+        (pts.real < -SHEET_EPS)
+        | (pts.imag < -SHEET_EPS)
+        | (pts.real > sheet[0] + SHEET_EPS)
+        | (pts.imag > sheet[1] + SHEET_EPS)
+    )
+    starts = np.concatenate([[0], np.cumsum(counts)[:-1]])
+    return np.add.reduceat(off, starts) > 0
+
+
+def clip_to_sheet(lines: list[Line], sheet: tuple[float, float]) -> tuple[list[Line], list[Line]]:
+    """PLA-3: the lines cut at the edge of the sheet: what lies on it, and what was cut off.
+    A line inside the sheet is left as it is."""
+    off = _outside(lines, sheet)
+    if not off.any():
+        return lines, []
+    kept = [ln for ln, o in zip(lines, off, strict=True) if not o]
+    cut = [ln for ln, o in zip(lines, off, strict=True) if o]
+    dots = [ln for ln in cut if len(ln) < 2]  # a dot off the sheet is cut whole
+    real = [ln for ln in cut if len(ln) >= 2]
+    removed: list[Line] = list(dots)
+    if real:
+        pts = np.concatenate(real)
+        index = np.repeat(np.arange(len(real)), [len(ln) for ln in real])
+        geoms = shapely.linestrings(pts.real, pts.imag, indices=index)
+        box = shapely.box(0.0, 0.0, sheet[0], sheet[1])
+        for inside in shapely.clip_by_rect(geoms, 0.0, 0.0, sheet[0], sheet[1]):
+            kept += [_to_line(g) for g in shapely.get_parts(inside) if _drawn(g)]
+        for outside in shapely.difference(geoms, box):
+            removed += [_to_line(g) for g in shapely.get_parts(outside) if _drawn(g)]
+    return kept, removed
+
+
+def _drawn(g: BaseGeometry) -> bool:
+    return isinstance(g, LineString) and not g.is_empty and g.length > 0
+
+
 def clean_lines(
     lines: list[Line],
     params: CleanupParams,
     record: _Recorder | None = None,
     tick: Tick = no_tick,
+    sheet: tuple[float, float] | None = None,
 ) -> tuple[list[Line], list[Line]]:
-    """Steps NET-7 to OPT-1 on one layer. Returns kept and removed lines."""
+    """Steps PLA-3, NET-7 to OPT-1 on one layer. Returns kept and removed lines. With a
+    `sheet`, the lines are first cut at its edge."""
     rec = record or _Recorder()
     rec("input", "Entrée", lines)
+    cut_off: list[Line] = []
+    if sheet is not None:
+        lines, cut_off = clip_to_sheet(lines, sheet)
+        rec("sheet", "Hors feuille", lines, removed=cut_off)
     if params.group_tolerance > 0:
         tick("Regroupement", None)
         lines, joined = _joins(lines, params.group_tolerance)
@@ -485,6 +535,7 @@ def clean_lines(
         tick("Fusion", None)
         lines, joined = _joins(lines, params.merge_tolerance, network=True)
         rec("merge", "Fusion", lines, joined=joined)
+    # what lies off the sheet is shown by its own step only, never over the drawing
     return lines, overlapped + short
 
 
@@ -500,8 +551,10 @@ def run_cleanup(
     pen = complex(0, height)  # machine origin, bottom-left of the sheet
     out_layers, removed_layers = [], []
     record = _Recorder()
+    # the step exists for every layer or none, so that the steps line up across layers
+    off_sheet = any(_outside(layer.lines, sheet).any() for layer in drawing.layers)
     for layer in drawing.layers:
-        kept, removed = clean_lines(layer.lines, params, record, tick)
+        kept, removed = clean_lines(layer.lines, params, record, tick, sheet if off_sheet else None)
         if params.sort:
             tick("Ordre des tracés", None)
             kept, pen = sort_lines(kept, pen, params.reloop)

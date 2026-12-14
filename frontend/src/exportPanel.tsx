@@ -88,7 +88,8 @@ export function ExportPanel(props: {
 }) {
   const { result, profile, check } = props
   const total = result?.after.total
-  const out = total?.out_of_sheet ?? 0
+  const out = total?.out_of_sheet ?? 0 // never more than 0: the cleanup cuts at the edge
+  const cut = result?.before.total.out_of_sheet ?? 0 // PLA-3: lines cut at the edge
   const small = total?.small ?? 0
   const shift = result?.bounds ? shiftInside(result.bounds, result.sheet, props.margin) : null
   const pending = props.busy || !result || check === null
@@ -112,11 +113,12 @@ export function ExportPanel(props: {
       <section>
         <h2>Avant d'exporter</h2>
         <ul className="ready-list">
-          <Item state={!result ? 'wait' : out > 0 ? 'bad' : 'ok'} title="Dans la feuille">
-            {result && out > 0 ? (
+          <Item state={!result ? 'wait' : out > 0 ? 'bad' : cut > 0 ? 'warn' : 'ok'} title="Dans la feuille">
+            {result && (out > 0 || cut > 0) ? (
               <>
                 <p className="small">
-                  {fr(out, 0)} tracé{out > 1 ? 's sortent' : ' sort'} de la feuille.
+                  {fr(cut, 0)} tracé{cut > 1 ? 's dépassent' : ' dépasse'} de la feuille : coupé{cut > 1 ? 's' : ''} à son
+                  bord, ce qui dépasse ne sera pas tracé.
                 </p>
                 {shift ? (
                   <button onClick={() => props.onShift(shift[0], shift[1])}>Ramener dans la feuille</button>

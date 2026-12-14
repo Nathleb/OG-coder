@@ -50,6 +50,11 @@ export function StatusBar(props: {
           >
             <strong>{after.small.toLocaleString('fr-FR')}</strong> courts
           </span>
+          {before.out_of_sheet > 0 && after.out_of_sheet === 0 && (
+            <span title="Ces tracés dépassaient de la feuille : ils sont coupés à son bord (vue « Hors feuille »)">
+              <strong>{before.out_of_sheet.toLocaleString('fr-FR')}</strong> coupés au bord
+            </span>
+          )}
           {after.out_of_sheet > 0 && (
             <span className="alert" title="L'export sera refusé tant qu'un tracé sort de la feuille">
               <strong>{after.out_of_sheet}</strong> hors feuille

@@ -180,7 +180,7 @@ Les petits points sont traités à trois niveaux (taches de l'image, tracés tro
 
 - **PLA-1** Taille du dessin en pourcentage de sa propre taille ou par sa largeur en mm, décalage horizontal et vertical, rotation libre, alignement (centré, bords, coins).
 - **PLA-2** Déplacement et redimensionnement à la main dans l'aperçu, avec mise à jour des valeurs numériques.
-- **PLA-3** Alerte visible dès qu'un tracé sort de la feuille ou des marges, et export refusé (MAC-1).
+- **PLA-3** Un tracé qui sort de la feuille est coupé à son bord : ce qui dépasse n'est ni affiché sur le dessin ni exporté, et seule la vue « Hors feuille » du nettoyage le montre. Une note dit combien de tracés ont été coupés et propose de ramener le dessin dans la feuille. Le validateur refuse toujours une coordonnée hors feuille (MAC-1).
 - **PLA-4** Deux modes de taille : ajuster à la feuille (marges et alignement) ou taille libre ; déplacer le dessin ou saisir une taille ou un décalage passe en taille libre sans le faire bouger.
 
 ### Optimisation avec vpype
