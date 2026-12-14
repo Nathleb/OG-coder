@@ -287,6 +287,26 @@ def simplify(line: Line, tolerance: float) -> Line:
     return xy[:, 0] + 1j * xy[:, 1] if len(xy) >= 2 else line
 
 
+def simplify_many(lines: list[Line], tolerance: float) -> list[Line]:
+    """`simplify` on every line, in one vectorised GEOS call: the same lines, many times
+    faster on tens of thousands of them."""
+    todo = [i for i, ln in enumerate(lines) if len(ln) >= 3]
+    if tolerance <= 0 or not todo:
+        return lines
+    pts = np.concatenate([lines[i] for i in todo])
+    index = np.repeat(np.arange(len(todo)), [len(lines[i]) for i in todo])
+    geoms = shapely.simplify(
+        shapely.linestrings(pts.real, pts.imag, indices=index), tolerance, preserve_topology=False
+    )
+    xy, owner = shapely.get_coordinates(geoms, return_index=True)
+    cuts = np.searchsorted(owner, np.arange(1, len(todo)))
+    out = list(lines)
+    for i, part in zip(todo, np.split(xy[:, 0] + 1j * xy[:, 1], cuts), strict=True):
+        if len(part) >= 2:
+            out[i] = part
+    return out
+
+
 def _parts(geom: BaseGeometry) -> list[LineString]:
     if geom.is_empty:
         return []
@@ -440,7 +460,7 @@ def clean_lines(
         # each smoothing pass doubles the points: always simplify a little after it
         tolerance = max(params.simplify, SMOOTH_SIMPLIFY_MM) if params.smooth else params.simplify
         tick("Lissage et simplification", None)
-        lines = [simplify(chaikin(ln, params.smooth), tolerance) for ln in lines]
+        lines = simplify_many([chaikin(ln, params.smooth) for ln in lines], tolerance)
         rec("smooth", "Lissage et simplification", lines)
     lines, overlapped = remove_overlaps(lines, params.overlap_tolerance, tick)
     if params.overlap_tolerance > 0:
