@@ -162,6 +162,7 @@ Précisions sur GEN-14 à GEN-18 :
 - **CMP-5** Une composition au hasard : une à trois couches d'effets intégrés, celle du bas tracée, les autres tracées, couvrantes ou en masque, chacune avec zéro à deux modificateurs, leurs réglages tirés autour de leur valeur par défaut sans alourdir le calcul (les réglages qui le rallongent ne montent pas, une case ou un pas ne descend pas). Elle s'ouvre depuis l'accueil comme un exemple. Dans un sketch, « Relancer » (barre d'outils, touche R) tire à nouveau les couches non verrouillées, chacune à sa place ; sans couche verrouillée, toute la composition est retirée. Relancer les réglages seulement (Maj+R) garde les effets, les modes et les modificateurs, et en tire les réglages et la graine. Une planche montre neuf tirages côte à côte, un clic adopte le tirage. Un sketch sans couches tire une nouvelle graine. Ctrl+Z revient en arrière ; une même graine donne la même composition.
 - **CMP-6** Couche Gris tracé : un gris — l'image du document, celle jointe au sketch ou un motif calculé — tracé dans une zone par une ou plusieurs techniques des tracés (GEN-6 à GEN-25), chacune avec tous ses réglages. La zone est une bande de gris (GEN-4) ou une couleur de l'image (GEN-12) ; c'est aussi sa surface pour les modes. Elle prend modificateurs et modes comme toute couche.
 - **CMP-7** Les tracés d'une image sont ses couches : l'étape Tracés montre leur pile. Une image ouverte reçoit une couche Gris tracé de son image ; un projet existant est converti à la lecture, chaque calque devenant une couche Gris tracé en mode Tracer, dans le même ordre et avec son stylo.
+- **CMP-8** Chaque couche se place sur la feuille : sa position (décalage horizontal et vertical en mm, appliqué après ses modificateurs) se règle dans son inspecteur, avec un retour à sa place, ou en glissant la couche choisie dans l'aperçu (bouton de la barre d'outils ou Alt + glisser) ; pendant le geste ses traits suivent le pointeur et le reste du dessin s'estompe. Le reste de la composition ne bouge pas ; la surface de la couche la suit, ses caches et masques avec. Déplacer une couche ne recalcule pas son effet. Une couche Gris tracé de l'image déplace ses traits, l'image reste en place.
 
 ## Nettoyage, placement et optimisation
 
@@ -316,6 +317,7 @@ Le lot 1 rend visible et nettoyable ce que produit la chaîne actuelle, le lot 2
 - [x] Composition de l'atelier : couches, masques, effets intégrés, texte, modificateurs, exemples (CMP-1 à CMP-4)
 - [x] Refonte de l'interface, techniques de texture, aplats et calibration (GEN-19 à GEN-25, MAC-4, CAL-5, GNR-6 à GNR-8, PLA-4, EXP-6, PRJ-6)
 - [x] Grilles, tranches, pavage en miroir, encre négative, coordonnées et compositions au hasard (CMP-2, CMP-3, CMP-5)
+- [x] Déplacer chaque couche sur la feuille (CMP-8)
 
 ## Questions ouvertes
 
