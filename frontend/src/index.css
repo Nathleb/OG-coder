@@ -1672,6 +1672,16 @@ main.home-main > .error {
   border: none;
   background: none;
 }
+.layer-pens {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.layer-pen-row .pen-width-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
 .layer-pen-row .pen-width {
   width: 58px;
 }
