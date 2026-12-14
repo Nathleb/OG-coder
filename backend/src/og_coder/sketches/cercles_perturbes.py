@@ -17,8 +17,8 @@ TITLE = "Cercles perturbés"
 PARAMS = [
     param("groups", "Groupes", 1, 1, 60, help="Nombre de groupes de cercles sur la feuille."),
     param("grid", "En grille", False, help="Groupes rangés en grille plutôt qu'au hasard."),
-    param("rings", "Cercles", 60, 1, 400, help="Cercles du plus grand groupe."),
-    param("spacing", "Écart", 1.5, 0.3, 10, 0.1, "mm"),
+    param("radius", "Taille", 90.0, 2, 400, 1, "mm", "Rayon du plus grand groupe de cercles."),
+    param("spacing", "Écart", 1.5, 0.3, 10, 0.1, "mm", "Écart entre deux cercles voisins."),
     param("sizes", "Tailles variées", 0.5, 0, 1, 0.05, help="0 : tous les groupes pareils."),
     param("wobble", "Perturbation", 4.0, 0, 30, 0.5, "mm"),
     param("growth", "Croissance", 1.0, 0, 3, 0.1, help="La perturbation grandit vers l'extérieur."),
@@ -63,8 +63,8 @@ def _centres(sheet: Sheet, p: dict[str, Any], rng: np.random.Generator) -> list[
 
 
 def _max_radius(sheet: Sheet, p: dict[str, Any]) -> float:
-    """Radius of the biggest group: the rings asked for, shrunk to fit a grid cell."""
-    r = p["rings"] * p["spacing"]
+    """Radius of the biggest group: the size asked for, shrunk to fit a grid cell."""
+    r = p["radius"]
     if p["grid"] and p["groups"] > 1:
         _, _, cw, ch = _grid(sheet, p)
         r = min(r, min(cw, ch) / 2 - p["wobble"])
