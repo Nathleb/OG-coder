@@ -2,7 +2,7 @@
 // animated simulation (APE-4) and PNG of the sheet (EXP-4). Its buttons live in the toolbar of
 // the work area, which drives it through `handle` and the move and simulate props.
 import { useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
-import type { ProcessResult } from './api'
+import type { Pen, ProcessResult } from './api'
 
 import { clock, LAYER_COLORS, lineLength, SHORT_OVERLAY, SMALL_LINE_MM } from './geometry'
 import { buildTimeline, drawAt, type Timeline, type Timing } from './simulation'
@@ -15,7 +15,8 @@ const SPEEDS = [1, 10, 60, 300]
 
 export interface PreviewOptions {
   visible: Record<number, boolean>
-  penWidth: number
+  penWidth: number // the width of a layer whose pen sets none
+  pens?: Record<number, Pen> // STY-2: colour and tip width, by layer id
   showTravel: boolean
   showSmall: boolean
   showRemoved: boolean
@@ -126,8 +127,14 @@ interface Scene {
   sim: { timeline: Timeline; t: number } | null
 }
 
-function layerColor(result: ProcessResult, i: number): string {
-  return result.layers[i]?.color ?? LAYER_COLORS[i % LAYER_COLORS.length]
+function layerColor(result: ProcessResult, i: number, options: PreviewOptions): string {
+  const layer = result.layers[i]
+  return (layer && options.pens?.[layer.id]?.color) || (layer?.color ?? LAYER_COLORS[i % LAYER_COLORS.length])
+}
+
+/** STY-2: the tip width of a layer's pen, in mm. */
+function layerWidth(id: number, options: PreviewOptions): number {
+  return options.pens?.[id]?.width || options.penWidth
 }
 
 /** Draws the sheet and its lines, in mm (the transform is set by the caller). */
@@ -162,7 +169,7 @@ function drawScene(ctx: CanvasRenderingContext2D, scene: Scene) {
     ctx.lineWidth = options.penWidth
     ctx.strokeStyle = 'rgba(0, 0, 0, 0.12)'
     for (const layer of result.layers) ctx.stroke(paths.layers.get(layer.id)!)
-    drawAt(ctx, sim.timeline, sim.t, (i) => layerColor(result, i), px)
+    drawAt(ctx, sim.timeline, sim.t, (i) => layerColor(result, i, options), px)
     if (shift) ctx.translate(-shift.dx, -shift.dy)
     return
   }
@@ -173,8 +180,8 @@ function drawScene(ctx: CanvasRenderingContext2D, scene: Scene) {
   }
   result.layers.forEach((layer, i) => {
     if (options.visible[layer.id] === false) return
-    ctx.strokeStyle = layerColor(result, i)
-    ctx.lineWidth = options.penWidth
+    ctx.strokeStyle = layerColor(result, i, options)
+    ctx.lineWidth = layerWidth(layer.id, options)
     ctx.stroke(paths.layers.get(layer.id)!)
   })
   if (options.showRemoved) {
@@ -194,7 +201,7 @@ function drawScene(ctx: CanvasRenderingContext2D, scene: Scene) {
     ctx.lineWidth = Math.max(options.penWidth, 1.5 * px)
     result.layers.forEach((layer, i) => {
       if (options.visible[layer.id] === false) return
-      ctx.strokeStyle = layerColor(result, i)
+      ctx.strokeStyle = layerColor(result, i, options)
       ctx.stroke(paths.small.get(layer.id)!)
     })
   }

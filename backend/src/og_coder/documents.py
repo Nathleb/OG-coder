@@ -51,6 +51,14 @@ class GeneratorChoice(BaseModel):
     params: dict[str, ParamValue] = Field(default_factory=dict)
 
 
+class Pen(BaseModel):
+    """STY-2: the pen of a layer, as the preview draws it: ink colour and tip width. Not
+    used by the computation; unset, the preview picks a colour and the width of its view."""
+
+    color: str | None = Field(None, pattern=r"^#[0-9a-fA-F]{6}$")
+    width: float | None = Field(None, gt=0, le=20, description="tip width, mm")
+
+
 class LayerSettings(BaseModel):
     """A layer of an image document: a zone of grey and its techniques (GEN-3, GEN-4)."""
 
@@ -64,6 +72,8 @@ class LayerSettings(BaseModel):
         "layers' colours and the paper",
     )
     generators: list[GeneratorChoice] = Field(default_factory=lambda: [GeneratorChoice()])
+    pen: Pen | None = None  # STY-2, follows the layer when it moves
+    hidden: bool = Field(False, description="APE-3: left out of the preview, not the export")
 
 
 @dataclass

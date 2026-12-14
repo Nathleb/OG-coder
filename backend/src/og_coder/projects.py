@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from .cleanup import CleanupParams
 from .compose import Couche
-from .documents import GeneratorChoice, LayerSettings
+from .documents import GeneratorChoice, LayerSettings, Pen
 from .folders import projects_dir, slugify
 from .generators import ParamValue
 from .image import ImageParams
@@ -48,6 +48,11 @@ class Settings(BaseModel):
     )
     composition: list[Couche] | None = Field(
         None, description="CMP-1: the couches of a sketch; None draws the sketch alone"
+    )
+    pens: dict[int, Pen] = Field(
+        default_factory=dict,
+        description="STY-2: the pen of each layer of a sketch, SVG or G-code, by layer id; "
+        "an image document keeps its pens in its layers",
     )
 
     @model_validator(mode="before")
