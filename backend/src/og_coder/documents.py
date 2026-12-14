@@ -17,7 +17,7 @@ from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NamedTuple
 
 import numpy as np
 from PIL import Image
@@ -89,8 +89,18 @@ def _colors(couches: list[Couche]) -> list[str]:
     )
 
 
-def _margin(couche: Couche) -> float:
-    return float(clamp_values(EFFECTS[FIELD].params, couche.effect.params)["margin"])
+class Shading(NamedTuple):
+    """How a Gris tracé couche of the image reads it: inside a margin, mm, its grey's
+    contrast and inversion (CMP-6)."""
+
+    margin: float
+    contrast: float
+    invert: bool
+
+
+def _shading(couche: Couche) -> Shading:
+    p = clamp_values(EFFECTS[FIELD].params, couche.effect.params)
+    return Shading(float(p["margin"]), float(p["field_contrast"]), bool(p["field_invert"]))
 
 
 @dataclass
@@ -651,28 +661,44 @@ class Document:
         """CMP-7: a Gris tracé couche of the image of an image document, drawn on its pixels;
         each technique's lines are cached on their own, so placement and cleanup rerun none."""
         trace = couche.trace or Trace()
-        margin = _margin(couche)
+        shading = _shading(couche)
+        gray = self._shaded(ctx, shading)
         on_paper = ctx.mm_per_px * ctx.paper
         label = couche.name or f"Couche {index + 1}"
         lines: list[Line] = []
         for choice in trace.generators:
-            lines += self._generate(ctx, trace, choice, margin, on_paper, label, tick)
+            lines += self._generate(ctx, gray, trace, choice, shading, on_paper, label, tick)
         k = ctx.mm_per_px
         mask: list[np.ndarray] = []
 
         def region(z: np.ndarray) -> np.ndarray:  # the zone, worked out when a mode asks
             if not mask:
-                mask.append(self._mask(ctx, trace, margin))
+                mask.append(self._mask(ctx, gray, trace, shading.margin))
             return grid_region(mask[0], k)(z)
 
         names = {1: couche.name} if couche.name else {}
         return Drawn({1: [ln * k for ln in lines]}, names, region, color=trace.color)
 
-    def _mask(self, ctx: _Ctx, trace: Trace, margin: float) -> np.ndarray:
+    def _shaded(self, ctx: _Ctx, shading: Shading) -> np.ndarray:
+        """The grey image with a couche's contrast and inversion; as it is without them."""
+        assert ctx.gray is not None
+        gray = ctx.gray
+        if shading.contrast == 1.0 and not shading.invert:
+            return gray
+
+        def make() -> np.ndarray:
+            g = np.clip(0.5 + (gray - 0.5) * shading.contrast, 0.0, 1.0)
+            return np.asarray(1.0 - g if shading.invert else g, dtype=np.float32)
+
+        key = f"shaded-{ctx.image_key}-{shading.contrast}-{shading.invert}"
+        value = self._gray.fetch(key, make)
+        assert isinstance(value, np.ndarray)
+        return value
+
+    def _mask(self, ctx: _Ctx, gray: np.ndarray, trace: Trace, margin: float) -> np.ndarray:
         """The pixels of the image a couche draws: its zone of grey (GEN-4), its colour
         (GEN-12), opaque (ENT-1), inside its margin."""
-        assert ctx.gray is not None
-        mask = trace.zone(ctx.gray)
+        mask = trace.zone(gray)
         if trace.color:
             labels = self._color_labels(ctx.image, ctx.colors)
             mask &= labels == ctx.colors.index(trace.color.lower())
@@ -695,7 +721,7 @@ class Document:
         colors: list[str],
         choice: GeneratorChoice,
         mm_per_px: float,
-        margin: float,
+        shading: Shading,
     ) -> tuple[str, dict[str, ParamValue]]:
         """The cache key of a technique's lines, and its values."""
         gen = GENERATORS[choice.id]
@@ -707,7 +733,8 @@ class Document:
             "zone": zone,
             "color": color,
             "colors": colors,
-            "margin": margin,
+            "margin": shading.margin,
+            "shade": [shading.contrast, shading.invert],
         }
         return _key(image, values, extra), values
 
@@ -736,7 +763,7 @@ class Document:
             for choice in trace.generators:
                 if choice.id not in GENERATORS:
                     return False
-                key, _ = self._lines_key(image, trace, colors, choice, on_paper, _margin(couche))
+                key, _ = self._lines_key(image, trace, colors, choice, on_paper, _shading(couche))
                 if self._lines.peek(key) is None:
                     return False
         return True
@@ -744,9 +771,10 @@ class Document:
     def _generate(
         self,
         ctx: _Ctx,
+        gray: np.ndarray,
         trace: Trace,
         choice: GeneratorChoice,
-        margin: float,
+        shading: Shading,
         on_paper: float,
         label: str,
         tick: Tick,
@@ -754,12 +782,11 @@ class Document:
         gen = GENERATORS.get(choice.id)
         if gen is None:
             raise KeyError(f"Générateur inconnu : {choice.id}")
-        key, values = self._lines_key(ctx.image, trace, ctx.colors, choice, on_paper, margin)
+        key, values = self._lines_key(ctx.image, trace, ctx.colors, choice, on_paper, shading)
         cached = self._lines.peek(key)
         if cached is None:
-            assert ctx.gray is not None
             tick(f"{label} : {gen.spec.name}", None)
-            cached = gen.run(ctx.gray, self._mask(ctx, trace, margin), values)
+            cached = gen.run(gray, self._mask(ctx, gray, trace, shading.margin), values)
             self._lines.put(key, cached)
         assert isinstance(cached, list)
         return cached
