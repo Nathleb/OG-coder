@@ -7,19 +7,20 @@ import { MoreMenu } from './floating'
 import { CardPicker, type PickItem } from './picker'
 import { techniqueThumb } from './techniqueCards'
 
-/** A card per preset: what its layers draw, the thumbnail of its first technique. */
+/** A card per preset: what its couches draw, the thumbnail of its first technique. */
 function presetItems(presets: Preset[], generators: GeneratorSpec[]): PickItem[] {
   const nameOf = (id: string) => generators.find((g) => g.id === id)?.name ?? id
   return presets.map((p) => {
-    const techniques = [...new Set(p.layers.flatMap((l) => l.generators.map((g) => nameOf(g.id))))]
-    const layers = p.layers.length > 1 ? `${p.layers.length} calques : ` : ''
-    const first = p.layers[0]?.generators[0]?.id
+    const traces = p.composition.flatMap((c) => (c.trace ? [c.trace] : []))
+    const techniques = [...new Set(traces.flatMap((t) => t.generators.map((g) => nameOf(g.id))))]
+    const layers = p.composition.length > 1 ? `${p.composition.length} couches : ` : ''
+    const first = traces[0]?.generators[0]?.id
     return {
       id: p.name,
       name: p.name,
       line: layers + techniques.join(', '),
       title:
-        'Remplace les réglages d\'image et de calques. Le nettoyage déjà réglé et la mise en page ' +
+        'Remplace les réglages d\'image et les couches. Le nettoyage déjà réglé et la mise en page ' +
         'restent ; un nettoyage jamais touché prend celui du préréglage. Ctrl+Z revient en arrière.',
       group: 'Mes préréglages',
       thumb: first ? techniqueThumb(first) : null,

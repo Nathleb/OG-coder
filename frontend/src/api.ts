@@ -101,22 +101,20 @@ export interface GeneratorChoice {
   params: Record<string, ParamValue>
 }
 
-/** A layer of an image document: a zone of grey and its techniques (GEN-3, GEN-4). */
-/** STY-2: the pen of a layer as the preview draws it; unset, a colour of the palette and the
- * line width of the view. The computation does not use it. */
+/** STY-2: the pen of an output layer as the preview draws it; unset, a colour of the palette
+ * and the line width of the view. The computation does not use it. */
 export interface Pen {
   color?: string | null // #rrggbb
   width?: number | null // tip width, mm
+  hidden?: boolean // APE-3: left out of the preview, not of the export
 }
 
-export interface LayerSettings {
-  name: string
-  darker_than: number // %
+/** CMP-6: what a Gris tracé couche draws: its grey in a zone, by one or more techniques. */
+export interface Trace {
+  darker_than: number // GEN-4, %
   lighter_than: number // %
   color?: string | null // GEN-12: keeps the pixels nearest this colour, #rrggbb
   generators: GeneratorChoice[]
-  pen?: Pen | null // STY-2: follows the layer when it moves
-  hidden?: boolean // APE-3: left out of the preview, not of the export
 }
 
 /** Everything the backend needs to recompute a document. */
@@ -124,10 +122,10 @@ export interface Settings {
   profile_id: string
   cleanup: CleanupParams
   image: ImageParams
-  layers: LayerSettings[]
   sketch: Record<string, ParamValue> // GNR-3: sketch parameters and the seed
-  composition?: Couche[] | null // CMP-1: the couches of a sketch; null draws the sketch alone
-  pens?: Record<string, Pen> // STY-2: pens of a sketch, SVG or G-code, by layer id
+  // CMP-1, CMP-7: the couches of a sketch or an image; null draws the sketch alone
+  composition?: Couche[] | null
+  pens?: Record<string, Pen> // STY-2, APE-3: the pen of each output layer, by layer id
 }
 
 /** CMP-1: an effect or a modifier and its settings. */
@@ -141,6 +139,7 @@ export type CoucheMode = 'draw' | 'cover' | 'clip' | 'cut'
 /** CMP-1: a couche of the composition, the first of the list on top. */
 export interface Couche {
   uid: string
+  name?: string // the name of its output layer, when set
   effect: Step
   mode: CoucheMode
   gap: number // mm, silhouette widened by this
@@ -149,6 +148,7 @@ export interface Couche {
   visible: boolean
   locked?: boolean // CMP-5: a new draw at random keeps it
   modifiers: Step[]
+  trace?: Trace | null // CMP-6: a Gris tracé couche's zone and techniques
 }
 
 /** CMP-2, CMP-3: a built-in effect, a sketch of the folder, or a modifier. */
@@ -271,11 +271,13 @@ export interface OpenedProject {
   name: string
 }
 
+/** PRJ-2: named settings of an image: its couches and their pens. */
 export interface Preset {
   name: string
   cleanup: CleanupParams
   image: ImageParams
-  layers: LayerSettings[]
+  composition: Couche[]
+  pens?: Record<string, Pen>
 }
 
 export interface Progress {

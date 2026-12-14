@@ -1,7 +1,7 @@
 // The Sketch step: the open sketch (name, code, seed), its couches, and the image attached
 // to it. The settings of the sketch are built from its declared parameters.
 import type { ReactNode } from 'react'
-import type { Couche, EffectCatalogue, ParamValue, SketchFile, SketchInfo } from './api'
+import type { Couche, EffectCatalogue, GeneratorSpec, ParamValue, Pen, SketchFile, SketchInfo } from './api'
 import { CompositionEditor } from './composition'
 import { SeedField } from './fields'
 import { Icon } from './ui'
@@ -25,6 +25,9 @@ export function SketchPanel(props: {
   onSelect: (uid: string) => void
   imageUrl: string | null // the attached image, as the preview has it
   imageSettings: ReactNode // the settings of the attached image
+  generators: GeneratorSpec[] // the techniques of a Gris tracé couche
+  pens: Record<string, Pen>
+  onPen: (id: number, pen: Pen) => void
 }) {
   const { info, values } = props
   const seed = Number(values.seed ?? 1)
@@ -61,14 +64,15 @@ export function SketchPanel(props: {
           couches={props.composition}
           onChange={props.onComposition}
           catalogue={props.catalogue}
-          selfFile={props.file}
-          selfName={props.title}
-          selfParams={info?.params ?? []}
-          selfValues={values}
-          onSelfChange={props.onChange}
+          self={{ file: props.file, name: props.title, params: info?.params ?? [], values, onChange: props.onChange }}
           sketchFiles={props.sketchFiles}
           selected={props.selected}
           onSelect={props.onSelect}
+          generators={props.generators}
+          mmPerPx={null}
+          hasImage={Boolean(info?.has_image)}
+          pens={props.pens}
+          onPen={props.onPen}
         />
       </section>
       <section>

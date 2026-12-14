@@ -2,7 +2,7 @@
 // of a chosen parameter; a click adopts the variant, which stays adjustable.
 import { ProgressBar } from './progressBar'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { CleanupParams, GeneratorSpec, ImageParams, Preset, VariantResult } from './api'
+import type { CleanupParams, GeneratorSpec, ImageParams, Preset, Trace, VariantResult } from './api'
 import { api } from './api'
 import { NumberField } from './fields'
 import { duration, LAYER_COLORS } from './geometry'
@@ -45,7 +45,6 @@ function targetsFor(
   generators: GeneratorSpec[],
   sketchParams: { name: string; label: string; unit: string; min: number | null; max: number | null; step: number | null; type: string }[] | null,
   hasImage: boolean,
-  hasLayers: boolean,
 ): Target[] {
   const out: Target[] = []
   if (sketchParams) {
@@ -64,38 +63,40 @@ function targetsFor(
       })
     }
   }
-  if (hasLayers) {
-    look.layers.forEach((layer, li) => {
-      layer.generators.forEach((choice, gi) => {
-        const spec = generators.find((g) => g.id === choice.id)
-        for (const p of spec?.params ?? []) {
-          if (p.type === 'bool' || p.type === 'text') continue
-          out.push({
-            key: `layer:${li}:${gi}:${p.name}`,
-            group: `${layer.name} · ${spec?.name ?? choice.id}`,
-            label: p.label, unit: p.unit, min: p.min, max: p.max,
-            step: p.step ?? (p.type === 'int' ? 1 : 0.1), integer: p.type === 'int',
-            get: (l) => Number(l.layers[li]?.generators[gi]?.params[p.name] ?? p.default),
-            set: (l, v) => ({
-              ...l,
-              layers: l.layers.map((la, i) =>
-                i !== li ? la : {
-                  ...la,
-                  generators: la.generators.map((g, j) => (j !== gi ? g : { ...g, params: { ...g.params, [p.name]: v } })),
-                },
-              ),
-            }),
-          })
-        }
-      })
-      for (const [field, label] of [['darker_than', 'Tons dessinés : jusqu’à'], ['lighter_than', 'Tons dessinés : à partir de']] as const) {
+  // CMP-6: the techniques and the zone of each Gris tracé couche
+  const traced = (look.composition ?? []).filter((c) => c.trace)
+  for (const couche of traced) {
+    const name = couche.name || 'Gris tracé'
+    const withTrace = (l: Look, f: (t: Trace) => Trace): Look => ({
+      ...l,
+      composition: (l.composition ?? []).map((c) => (c.uid === couche.uid && c.trace ? { ...c, trace: f(c.trace) } : c)),
+    })
+    const traceOf = (l: Look) => (l.composition ?? []).find((c) => c.uid === couche.uid)?.trace
+    couche.trace?.generators.forEach((choice, gi) => {
+      const spec = generators.find((g) => g.id === choice.id)
+      for (const p of spec?.params ?? []) {
+        if (p.type === 'bool' || p.type === 'text') continue
         out.push({
-          key: `zone:${li}:${field}`, group: `${layer.name} · zone`, label, unit: '%', min: 0, max: 100, step: 5, integer: false,
-          get: (l) => l.layers[li]?.[field] ?? 0,
-          set: (l, v) => ({ ...l, layers: l.layers.map((la, i) => (i !== li ? la : { ...la, [field]: v })) }),
+          key: `couche:${couche.uid}:${gi}:${p.name}`,
+          group: `${name} · ${spec?.name ?? choice.id}`,
+          label: p.label, unit: p.unit, min: p.min, max: p.max,
+          step: p.step ?? (p.type === 'int' ? 1 : 0.1), integer: p.type === 'int',
+          get: (l) => Number(traceOf(l)?.generators[gi]?.params[p.name] ?? p.default),
+          set: (l, v) =>
+            withTrace(l, (t) => ({
+              ...t,
+              generators: t.generators.map((g, j) => (j !== gi ? g : { ...g, params: { ...g.params, [p.name]: v } })),
+            })),
         })
       }
     })
+    for (const [field, label] of [['darker_than', 'Tons dessinés : jusqu’à'], ['lighter_than', 'Tons dessinés : à partir de']] as const) {
+      out.push({
+        key: `zone:${couche.uid}:${field}`, group: `${name} · zone`, label, unit: '%', min: 0, max: 100, step: 5, integer: false,
+        get: (l) => traceOf(l)?.[field] ?? 0,
+        set: (l, v) => withTrace(l, (t) => ({ ...t, [field]: v })),
+      })
+    }
   }
   if (hasImage) {
     for (const [field, label, unit, min, max, step] of IMAGE_TARGETS) {
@@ -138,16 +139,16 @@ export function VariantsPanel(props: {
   generators: GeneratorSpec[]
   sketchParams: Parameters<typeof targetsFor>[2]
   hasImage: boolean
-  hasLayers: boolean
+  isImage: boolean // an image document: presets apply (PRJ-2)
   preferGroup: string
   onShow: (variants: Variant[]) => void
 }) {
   const { look } = props
   const targets = useMemo(
-    () => targetsFor(look, props.generators, props.sketchParams, props.hasImage, props.hasLayers),
-    [look, props.generators, props.sketchParams, props.hasImage, props.hasLayers],
+    () => targetsFor(look, props.generators, props.sketchParams, props.hasImage),
+    [look, props.generators, props.sketchParams, props.hasImage],
   )
-  const canPresets = props.hasLayers && props.presets.length > 0
+  const canPresets = props.isImage && props.presets.length > 0
   const [source, setSource] = useState<'presets' | 'sweep'>(canPresets ? 'presets' : 'sweep')
   const [key, setKey] = useState<string>('')
   const target =
