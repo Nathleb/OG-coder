@@ -335,9 +335,23 @@ async function errorMessage(res: Response): Promise<string> {
   }
 }
 
+/** An error answered by the server, with its HTTP status. */
+export class ApiError extends Error {
+  status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+/** The server no longer knows the open document: it keeps them in memory, so a restart of
+ * the server loses them while a page is still open. */
+export const isLostDocument = (e: unknown) =>
+  e instanceof ApiError && e.status === 404 && e.message.startsWith('Document inconnu')
+
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, init)
-  if (!res.ok) throw new Error(await errorMessage(res))
+  if (!res.ok) throw new ApiError(res.status, await errorMessage(res))
   return (await res.json()) as T
 }
 

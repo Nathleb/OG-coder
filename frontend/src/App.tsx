@@ -7,6 +7,7 @@ import {
   exportFile,
   notebook,
   randomSeed,
+  isLostDocument,
   sketches,
   type Align,
   type CleanupParams,
@@ -323,6 +324,24 @@ export default function App() {
     document.title = project ? `${project.name} · OG-coder` : 'OG-coder'
   }, [project])
 
+  // The server keeps the open documents in memory: restarted while this page stays open, it
+  // no longer knows them. The project is opened again on the server, and the page keeps its
+  // settings and its history; it only takes the new document.
+  const recovering = useRef(false)
+  const recover = useCallback(async () => {
+    if (!project || recovering.current) return
+    recovering.current = true
+    try {
+      const opened = await api.openProject(project.slug)
+      setDoc(opened.document)
+      setError(null)
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      recovering.current = false
+    }
+  }, [project])
+
   // ARC-7: the settings of the image and its techniques, and those the user validated: an
   // image is computed at full size only once validated (or at the Export step); until then a
   // change shows the quick preview, on a smaller image
@@ -351,7 +370,8 @@ export default function App() {
           setRefused(null)
         })
         .catch((e: Error) => {
-          if (e.name !== 'AbortError' && e.message !== 'Calcul annulé.') setError(e.message)
+          if (isLostDocument(e)) void recover()
+          else if (e.name !== 'AbortError' && e.message !== 'Calcul annulé.') setError(e.message)
         })
         .finally(() => {
           if (abort.current === ctrl) {
@@ -362,7 +382,7 @@ export default function App() {
     }, 200)
     return () => clearTimeout(timer)
     // sketchVersion: an edited sketch file recomputes (GNR-2); a pen change recomputes nothing
-  }, [doc, profileId, computeSettings, sketchVersion, viewStep, full])
+  }, [doc, profileId, computeSettings, sketchVersion, viewStep, full, recover])
 
   // GNR-2: follow the sketch file; a new version reloads its parameters and recomputes
   useEffect(() => {
@@ -372,14 +392,16 @@ export default function App() {
       sketches
         .info(doc.doc_id)
         .then((info) => !stop && takeSketchInfo(info))
-        .catch(() => undefined)
+        .catch((e) => {
+          if (!stop && isLostDocument(e)) void recover()
+        })
     void poll()
     const timer = setInterval(poll, 1000)
     return () => {
       stop = true
       clearInterval(timer)
     }
-  }, [doc, takeSketchInfo])
+  }, [doc, takeSketchInfo, recover])
 
   // Long computations show where they are (ARC-3, GEN-5).
   useEffect(() => {
@@ -438,9 +460,11 @@ export default function App() {
       setSave({ kind: 'saved' })
     } catch (e) {
       creating.current = null
-      setSave({ kind: 'error', message: (e as Error).message })
+      // a lost document is opened again, and the new one saves
+      if (isLostDocument(e)) void recover()
+      else setSave({ kind: 'error', message: (e as Error).message })
     }
-  }, [])
+  }, [recover])
 
   // a pause in the settings saves them, once the drawing they give is on screen (its thumbnail)
   useEffect(() => {
