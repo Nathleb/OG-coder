@@ -6,6 +6,8 @@ const PATHS = {
   fullscreen: 'M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4',
   exitFit: 'M6 2v4H2M14 6h-4V2M10 14v-4h4M2 10h4v4',
   move: 'M8 1.5v13M1.5 8h13M8 1.5 6 3.5M8 1.5l2 2M8 14.5l-2-2M8 14.5l2-2M1.5 8l2-2M1.5 8l2 2M14.5 8l-2-2M14.5 8l-2 2',
+  moveCouche:
+    'M5.5 5.5h5v5h-5zM8 1.5v2.5M8 12v2.5M1.5 8H4M12 8h2.5M8 1.5 6.8 2.7M8 1.5l1.2 1.2M8 14.5l-1.2-1.2M8 14.5l1.2-1.2M1.5 8l1.2-1.2M1.5 8l1.2 1.2M14.5 8l-1.2-1.2M14.5 8l-1.2 1.2',
   play: 'M4.5 2.8v10.4L13 8z',
   compare: 'M2.5 3h5v10h-5zM8.5 3h5v10h-5z',
   grid: 'M2.5 2.5h4.5v4.5H2.5zM9 2.5h4.5v4.5H9zM2.5 9h4.5v4.5H2.5zM9 9h4.5v4.5H9z',

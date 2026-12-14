@@ -73,6 +73,10 @@ export function Shortcuts(props: {
             <kbd>Maj</kbd>+ glisser
           </dt>
           <dd>Déplacer le dessin dans l'aperçu</dd>
+          <dt>
+            <kbd>Alt</kbd>+ glisser
+          </dt>
+          <dd>Déplacer la couche choisie dans l'aperçu ; le reste de la composition ne bouge pas</dd>
           <dt>molette</dt>
           <dd>Zoomer dans l'aperçu, autour du pointeur</dd>
         </dl>
