@@ -1,43 +1,46 @@
-// Presets: named settings applied to any image. The Tracés step starts from one with a
-// select; its ⋯ menu saves the current settings as a preset or deletes a personal one.
-import { useState } from 'react'
-import type { Preset } from './api'
+// Presets: named settings applied to any image. The ⋯ menu of the Tracés step starts from
+// one (a card picker, like the techniques'), saves the current settings as a preset or
+// deletes a personal one.
+import { useRef, useState } from 'react'
+import type { GeneratorSpec, Preset } from './api'
 import { MoreMenu } from './floating'
+import { CardPicker, type PickItem } from './picker'
+import { techniqueThumb } from './techniqueCards'
 
-function PresetSelect(props: { presets: Preset[]; chosen: string; onApply: (preset: Preset) => void }) {
-  return (
-    <select
-      className="preset-select"
-      value={props.presets.some((p) => p.name === props.chosen) ? props.chosen : ''}
-      onChange={(e) => {
-        const chosen = props.presets.find((p) => p.name === e.target.value)
-        if (chosen) props.onApply(chosen) // applied at once; Ctrl+Z goes back
-      }}
-      aria-label="Partir d'un préréglage"
-      title="Un préréglage remplace les réglages d'image et de calques. Le nettoyage déjà réglé et la mise en page restent ; un nettoyage jamais touché prend celui du préréglage. Ctrl+Z revient en arrière."
-    >
-      <option value="">Partir d'un préréglage…</option>
-      {props.presets.map((p) => (
-        <option key={p.name} value={p.name}>
-          {p.name}
-          {p.builtin ? '' : ' (perso)'}
-        </option>
-      ))}
-    </select>
-  )
+/** A card per preset: what its layers draw, the thumbnail of its first technique. */
+function presetItems(presets: Preset[], generators: GeneratorSpec[]): PickItem[] {
+  const nameOf = (id: string) => generators.find((g) => g.id === id)?.name ?? id
+  return presets.map((p) => {
+    const techniques = [...new Set(p.layers.flatMap((l) => l.generators.map((g) => nameOf(g.id))))]
+    const layers = p.layers.length > 1 ? `${p.layers.length} calques : ` : ''
+    const first = p.layers[0]?.generators[0]?.id
+    return {
+      id: p.name,
+      name: p.name,
+      line: layers + techniques.join(', '),
+      title:
+        'Remplace les réglages d\'image et de calques. Le nettoyage déjà réglé et la mise en page ' +
+        'restent ; un nettoyage jamais touché prend celui du préréglage. Ctrl+Z revient en arrière.',
+      group: p.builtin ? 'Livrés avec OG-coder' : 'Mes préréglages',
+      thumb: first ? techniqueThumb(first) : null,
+    }
+  })
 }
 
-/** The head of the Tracés step: its title and ⋯ menu, the form that names a new preset,
- * and the select of the presets. */
+/** The head of the Tracés step: its title and ⋯ menu, which starts from a preset (a card
+ * picker), saves the current settings as one or deletes a personal one. */
 export function TracesHead(props: {
   title: string
   presets: Preset[]
+  generators: GeneratorSpec[]
   chosen: string
   onApply: (preset: Preset) => void
   onSave: (name: string) => void
   onDelete: (name: string) => void
 }) {
   const [naming, setNaming] = useState(false)
+  const head = useRef<HTMLDivElement>(null)
+  const [picking, setPicking] = useState<HTMLElement | null>(null)
   const [name, setName] = useState('')
   const own = props.presets.find((p) => p.name === props.chosen && !p.builtin)
   const save = () => {
@@ -48,11 +51,16 @@ export function TracesHead(props: {
   }
   return (
     <>
-      <div className="step-head">
+      <div className="step-head" ref={head}>
         <h1 className="step-title">{props.title}</h1>
         <MoreMenu
         title="Préréglages"
         actions={[
+          {
+            label: 'Partir d\'un préréglage…',
+            disabled: props.presets.length === 0,
+            onClick: () => setPicking(head.current),
+          },
           { label: 'Enregistrer comme préréglage…', onClick: () => setNaming(true) },
           ...(own ? [{ label: `Supprimer le préréglage « ${own.name} »`, danger: true, onClick: () => props.onDelete(own.name) }] : []),
         ]}
@@ -82,7 +90,20 @@ export function TracesHead(props: {
           </button>
         </form>
       )}
-      <PresetSelect presets={props.presets} chosen={props.chosen} onApply={props.onApply} />
+      {picking && (
+        <CardPicker
+          anchor={picking}
+          title="Partir d'un préréglage"
+          tabs={[{ id: 'presets', label: 'Préréglages', items: presetItems(props.presets, props.generators) }]}
+          value={props.chosen}
+          onPick={(name) => {
+            const chosen = props.presets.find((p) => p.name === name)
+            if (chosen) props.onApply(chosen) // applied at once; Ctrl+Z goes back
+            setPicking(null)
+          }}
+          onClose={() => setPicking(null)}
+        />
+      )}
     </>
   )
 }

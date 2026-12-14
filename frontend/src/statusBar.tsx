@@ -18,6 +18,7 @@ function pct(before: number, after: number): string | null {
 export function StatusBar(props: {
   result: ProcessResult | null
   stale: boolean // a newer computation is running: the figures are greyed
+  onValidate: () => void // ARC-7: compute the quick preview at full size
   open: boolean
   onToggle: () => void
   alert: number
@@ -59,8 +60,11 @@ export function StatusBar(props: {
         <span className="muted">{props.stale ? 'Calcul en cours…' : 'Pas encore de dessin'}</span>
       )}
       {result?.draft && (
-        <span className="draft-mark" title="Calculé sur une image réduite pour aller vite ; le calcul complet suit">
+        <span className="draft-mark" title="Calculé sur une image réduite : même densité, moins de détail. Les chiffres sont approchés.">
           Aperçu rapide
+          <button type="button" className="primary" onClick={props.onValidate} disabled={props.stale} title="Calculer sur l'image en taille réelle (V)">
+            Calculer en taille réelle
+          </button>
         </span>
       )}
       <span className="spacer" />

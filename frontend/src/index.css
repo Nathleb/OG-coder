@@ -3038,11 +3038,6 @@ select.choice {
   border-top: none;
 }
 
-.preset-select {
-  width: 100%;
-  margin-bottom: 4px;
-}
-
 .preset-form {
   display: flex;
   gap: 6px;
@@ -3886,10 +3881,56 @@ button.icon.dice:hover:not(:disabled) {
 
 /* a result computed on a smaller image while the full one runs */
 .draft-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   font-family: var(--mono);
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.08em;
-  padding: 1px 6px;
+  padding: 1px 1px 1px 6px;
   border: 1px dashed var(--ink);
+}
+
+.draft-mark button {
+  min-height: 22px;
+  padding: 1px 8px;
+  font-family: inherit;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+}
+
+/* CMP-5: draw the chance again, from the toolbar */
+.reroll {
+  display: inline-flex;
+  align-items: center;
+}
+
+.reroll .text-button {
+  gap: 6px;
+}
+
+.reroll-menu {
+  min-width: 250px;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+}
+
+.reroll-menu .menu-item {
+  gap: 4px;
+}
+
+.reroll-menu .menu-item kbd {
+  margin-left: auto;
+}
+
+/* a locked couche: the chance keeps it */
+.outline-row .icon.lock {
+  opacity: 0.35;
+}
+
+.outline-row .icon.lock.on,
+.outline-row:hover .icon.lock {
+  opacity: 1;
 }
