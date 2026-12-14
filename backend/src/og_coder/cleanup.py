@@ -11,7 +11,6 @@ output line is shorter than it.
 
 from __future__ import annotations
 
-from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from typing import Literal
 
@@ -19,11 +18,11 @@ import numpy as np
 import shapely
 from pydantic import BaseModel, Field
 from scipy.spatial import cKDTree
-from shapely import LineString, MultiLineString
+from shapely import LineString
 from shapely.geometry.base import BaseGeometry
-from shapely.ops import unary_union
 
-from .model import Drawing, Line, line_length
+from . import overlaps
+from .model import Drawing, Line, line_lengths
 from .network import merge_network
 from .ordering import greedy_order
 from .progress import Tick, no_tick
@@ -253,10 +252,9 @@ def merge_lines_marked(lines: list[Line], tolerance: float) -> tuple[list[Line],
 def filter_short(lines: list[Line], min_length: float) -> tuple[list[Line], list[Line]]:
     if min_length <= 0:
         return lines, []
-    kept: list[Line] = []
-    removed: list[Line] = []
-    for ln in lines:
-        (kept if line_length(ln) >= min_length else removed).append(ln)
+    long = line_lengths(lines) >= min_length
+    kept = [ln for ln, ok in zip(lines, long, strict=True) if ok]
+    removed = [ln for ln, ok in zip(lines, long, strict=True) if not ok]
     return kept, removed
 
 
@@ -327,16 +325,6 @@ def simplify_many(lines: list[Line], tolerance: float) -> list[Line]:
     return out
 
 
-def _parts(geom: BaseGeometry) -> list[LineString]:
-    if geom.is_empty:
-        return []
-    if isinstance(geom, LineString):
-        return [geom]
-    if isinstance(geom, MultiLineString):
-        return list(geom.geoms)
-    return [g for g in getattr(geom, "geoms", []) if isinstance(g, LineString)]
-
-
 def _to_line(geom: LineString) -> Line:
     xy = np.asarray(geom.coords)
     return xy[:, 0] + 1j * xy[:, 1]
@@ -348,42 +336,8 @@ def remove_overlaps(
     """Drop the parts of each line that run within `tolerance` of an earlier line."""
     if tolerance <= 0:
         return lines, []
-    cell = max(10 * tolerance, 5.0)
-    grid: dict[tuple[int, int], list[int]] = defaultdict(list)
-    buffers: list[BaseGeometry] = []
-    kept: list[Line] = []
-    removed: list[Line] = []
-
-    def cells(geom: BaseGeometry) -> list[tuple[int, int]]:
-        x0, y0, x1, y1 = geom.bounds
-        i0, j0 = int((x0 - tolerance) // cell), int((y0 - tolerance) // cell)
-        i1, j1 = int((x1 + tolerance) // cell), int((y1 + tolerance) // cell)
-        return [(i, j) for i in range(i0, i1 + 1) for j in range(j0, j1 + 1)]
-
-    for n, ln in enumerate(lines):
-        if n % 500 == 0:
-            tick("Superpositions", n / len(lines))
-        geom = LineString(np.column_stack([ln.real, ln.imag]))
-        near = list({i for c in cells(geom) for i in grid.get(c, ())})
-        hits: list[BaseGeometry] = []
-        if near:
-            candidates = np.array([buffers[i] for i in near], dtype=object)
-            hits = list(candidates[shapely.intersects(candidates, geom)])
-        if hits:
-            cover = unary_union(hits)
-            rest = _parts(geom.difference(cover))
-            removed.extend(_to_line(p) for p in _parts(geom.intersection(cover)))
-        else:
-            rest = [geom]
-        for part in rest:
-            if part.length <= tolerance:
-                removed.append(_to_line(part))
-                continue
-            kept.append(ln if part is geom else _to_line(part))
-            buffers.append(part.buffer(tolerance, quad_segs=2))
-            for c in cells(part):
-                grid[c].append(len(buffers) - 1)
-    return kept, removed
+    tick("Superpositions", None)
+    return overlaps.remove_overlaps([ln for ln in lines if len(ln)], tolerance)
 
 
 def rotate_to_nearest(line: Line, pos: complex) -> Line:
