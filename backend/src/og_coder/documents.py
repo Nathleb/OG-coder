@@ -351,7 +351,8 @@ class Document:
 
         seed = int(values.get(SEED_PARAM, 1))
 
-        def draw(couche: Couche, index: int) -> Drawn:
+        def plan(couche: Couche, index: int) -> tuple[str, Callable[[], Drawn]]:
+            """The key of a couche's drawing, and how to draw it."""
             eff = couche.effect
             if eff.id == SELF:
                 # the open sketch keeps its own settings and the seed of the sketch
@@ -393,6 +394,12 @@ class Document:
                 list(sheet),
                 image_key,
             )
+            return key, run
+
+        plans = {i: plan(c, i) for i, c in enumerate(composition) if c.visible}
+
+        def draw(couche: Couche, index: int) -> Drawn:
+            key, run = plans[index]
             cached = self._sketch.peek(key)
             if cached is None:
                 tick(f"Couche {index + 1}", None)
@@ -404,7 +411,19 @@ class Document:
             assert isinstance(cached, Drawn)
             return cached
 
-        drawing = compose(composition, sheet, draw, tick)
+        # the couches composed: a change of placement or cleanup reruns neither the effects
+        # nor their modifiers and masks
+        key = _key(
+            "composed",
+            [plans[i][0] for i in sorted(plans)],
+            [c.model_dump() for c in composition],
+            list(sheet),
+        )
+        drawing = self._sketch.peek(key)
+        if drawing is None:
+            drawing = compose(composition, sheet, draw, tick)
+            self._sketch.put(key, drawing)
+        assert isinstance(drawing, Drawing)
         return Source(drawing, (0.0, 0.0, *sheet), image_key, rect)
 
     @staticmethod
