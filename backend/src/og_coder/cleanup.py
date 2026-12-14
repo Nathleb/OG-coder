@@ -6,7 +6,8 @@ placement (fit, scale, offset) -> group (NET-7) -> smooth and simplify (NET-3) -
 
 Placement runs first so that every length below is a length on the paper.
 The minimum length filter runs after the steps that can shorten a line, so no
-output line is shorter than it.
+output line is shorter than it; it runs again on the merge's output, whose network
+cuts a line where another one's end lands in its middle.
 """
 
 from __future__ import annotations
@@ -488,7 +489,11 @@ def clean_lines(
     if params.merge_tolerance > 0:
         tick("Fusion", None)
         lines, joined = _joins(lines, params.merge_tolerance, network=True)
-        rec("merge", "Fusion", lines, joined=joined)
+        # the merge cuts a line where another one's end lands in its middle: a piece drawn
+        # alone may be shorter than the minimum length (NET-2, TST-3)
+        lines, cut_short = filter_short(lines, params.min_length)
+        short = short + cut_short
+        rec("merge", "Fusion", lines, removed=cut_short, joined=joined)
     # what lies off the sheet is shown by its own step only, never over the drawing
     return lines, overlapped + short
 
