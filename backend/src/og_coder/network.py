@@ -10,8 +10,6 @@ the least. Lines that touch nothing are left as they are.
 
 from __future__ import annotations
 
-from collections import defaultdict
-
 import numpy as np
 import shapely
 from numba import njit
@@ -24,10 +22,13 @@ BRUTE_PAIRS = 64  # odd nodes of a network paired by comparing all, below a grid
 Edge = tuple[int, int]  # (piece, direction): 0 from its start, 1 from its end
 
 
-def _hits(lines: list[Line], tolerance: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+Hits = tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
+
+
+def _hits(lines: list[Line], tolerance: float) -> Hits:
     """Every end (2i: start of line i, 2i + 1: its end) within `tolerance` of another line:
-    the end, the line and the distance along it of the nearest point. Searched segment by
-    segment: a long line's bounding box would hold most of the drawing."""
+    the end, the line, the distance along it of the nearest point and that point. Searched
+    segment by segment: a long line's bounding box would hold most of the drawing."""
     counts = np.array([len(ln) for ln in lines])
     offsets = np.concatenate([[0], np.cumsum(counts)])
     pts = np.concatenate(lines)
@@ -88,42 +89,73 @@ def _hits(lines: list[Line], tolerance: float) -> tuple[np.ndarray, np.ndarray, 
     e, s, t, dist = e[near], s[near], t[near], dist[near]
     line = owner[s]
     along = walked[first[s]] + t * np.abs(d[near])
+    point = a[s] + d[near] * t
     # the nearest point of each line to each end
     order = np.lexsort((dist, line, e))
-    e, line, along = e[order], line[order], along[order]
+    e, line, along, point = e[order], line[order], along[order], point[order]
     firsts = np.ones(len(e), dtype=bool)
     firsts[1:] = (e[1:] != e[:-1]) | (line[1:] != line[:-1])
-    return e[firsts], line[firsts], along[firsts]
+    return e[firsts], line[firsts], along[firsts], point[firsts]
 
 
-def _split(line: Line, at: list[float]) -> list[Line]:
-    """`line` cut at these distances along it (0 < d < length), the cut points added."""
-    cum = np.concatenate([[0.0], np.cumsum(np.abs(np.diff(line)))])
-    pieces = []
-    last_i, last_pt = 0, line[0]
-    for d in sorted(set(at)):
-        i = int(np.searchsorted(cum, d, side="right")) - 1
-        i = min(max(i, 0), len(line) - 2)
-        seg = cum[i + 1] - cum[i]
-        t = 0.0 if seg <= 0 else (d - cum[i]) / seg
-        pt = line[i] + (line[i + 1] - line[i]) * t
-        inner = line[last_i + 1 : i + 1]
-        pieces.append(np.concatenate([[last_pt], inner, [pt]]))
-        last_i, last_pt = i, pt
-    pieces.append(np.concatenate([[last_pt], line[last_i + 1 :]]))
-    return [p for p in pieces if len(p) >= 2]
+@njit(cache=True)
+def _split_all(
+    pts: np.ndarray, offsets: np.ndarray, cut_line: np.ndarray, cut_at: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Every line cut at its distances along it (sorted by line then distance, each once),
+    the cut points added; pieces of fewer than two points dropped. Returns the points, the
+    start of each piece in them (and the end) and the line of each piece."""
+    n = len(offsets) - 1
+    out = np.empty(len(pts) + 2 * len(cut_at), dtype=np.complex128)
+    starts = np.empty(n + len(cut_at) + 1, dtype=np.int64)
+    source = np.empty(n + len(cut_at), dtype=np.int64)
+    npt, npc, c = 0, 0, 0
+    for i in range(n):
+        a, m = offsets[i], offsets[i + 1] - offsets[i]
+        last_i, last_pt = 0, pts[a]
+        if c < len(cut_line) and cut_line[c] == i:
+            cum = np.zeros(m)
+            for k in range(m - 1):
+                cum[k + 1] = cum[k] + abs(pts[a + k + 1] - pts[a + k])
+            while c < len(cut_line) and cut_line[c] == i:
+                d = cut_at[c]
+                c += 1
+                k = np.searchsorted(cum, d, side="right") - 1
+                k = min(max(k, 0), m - 2)
+                seg = cum[k + 1] - cum[k]
+                t = 0.0 if seg <= 0 else (d - cum[k]) / seg
+                pt = pts[a + k] + (pts[a + k + 1] - pts[a + k]) * t
+                size = 1 + max(k - last_i, 0) + 1
+                if size >= 2:
+                    starts[npc], source[npc] = npt, i
+                    npc += 1
+                    out[npt] = last_pt
+                    npt += 1
+                    for q in range(last_i + 1, k + 1):
+                        out[npt] = pts[a + q]
+                        npt += 1
+                    out[npt] = pt
+                    npt += 1
+                last_i, last_pt = k, pt
+        if 1 + (m - last_i - 1) >= 2:
+            starts[npc], source[npc] = npt, i
+            npc += 1
+            out[npt] = last_pt
+            npt += 1
+            for q in range(last_i + 1, m):
+                out[npt] = pts[a + q]
+                npt += 1
+    starts[npc] = npt
+    return out[:npt], starts[: npc + 1], source[:npc]
 
 
 def _pieces(
-    lines: list[Line],
-    tolerance: float,
-    hits: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
+    lines: list[Line], tolerance: float, hits: Hits | None = None
 ) -> tuple[list[Line], list[int]]:
     """The lines cut where another line's end lands in their middle, and the ends moved onto
     them; each piece with the line it comes from. `hits` are the lines' `_hits`, if known."""
     ends = np.array([[ln[0], ln[-1]] for ln in lines]).ravel()
-    hit_end, hit_line, along = hits if hits is not None else _hits(lines, tolerance)
-    at: dict[int, list[float]] = defaultdict(list)
+    hit_end, hit_line, along, point = hits if hits is not None else _hits(lines, tolerance)
     # an end that meets another line's end is joined there, not moved into a middle
     xy = np.column_stack([ends.real, ends.imag])
     pairs = cKDTree(xy).query_pairs(tolerance, output_type="ndarray")
@@ -132,33 +164,21 @@ def _pieces(
     meets[pairs.ravel()] = True
     length = line_lengths(lines)
     middle = ~meets[hit_end] & (along > tolerance) & (along < length[hit_line] - tolerance)
-    moved: dict[int, complex] = {}
-    for e, li, d in zip(hit_end[middle], hit_line[middle], along[middle], strict=True):
-        if int(e) in moved:  # an end lands on one line only
-            continue
-        at[int(li)].append(float(d))
-        moved[int(e)] = _point_at(lines[int(li)], float(d))
-    out: list[Line] = []
-    source: list[int] = []
-    for i, line in enumerate(lines):
-        if 2 * i in moved or 2 * i + 1 in moved:
-            line = line.copy()
-            if 2 * i in moved:
-                line[0] = moved[2 * i]
-            if 2 * i + 1 in moved:
-                line[-1] = moved[2 * i + 1]
-        parts = _split(line, at[i]) if i in at else [line]
-        out += parts
-        source += [i] * len(parts)
-    return out, source
-
-
-def _point_at(line: Line, d: float) -> complex:
-    cum = np.concatenate([[0.0], np.cumsum(np.abs(np.diff(line)))])
-    i = min(max(int(np.searchsorted(cum, d, side="right")) - 1, 0), len(line) - 2)
-    seg = cum[i + 1] - cum[i]
-    t = 0.0 if seg <= 0 else (d - cum[i]) / seg
-    return complex(line[i] + (line[i + 1] - line[i]) * t)
+    e, li, d, pt = hit_end[middle], hit_line[middle], along[middle], point[middle]
+    # an end lands on one line only, the first of its hits (they are sorted by end)
+    _, first = np.unique(e, return_index=True)
+    e, li, d, pt = e[first], li[first], d[first], pt[first]
+    counts = np.array([len(ln) for ln in lines], dtype=np.int64)
+    offsets = np.concatenate([[0], np.cumsum(counts)]).astype(np.int64)
+    pts = np.concatenate(lines)
+    pts[np.where(e % 2 == 0, offsets[e // 2], offsets[e // 2 + 1] - 1)] = pt
+    cuts = np.unique(np.column_stack([li.astype(np.float64), d]), axis=0)
+    flat, starts, source = _split_all(
+        pts, offsets, cuts[:, 0].astype(np.int64), np.ascontiguousarray(cuts[:, 1])
+    )
+    bounds = starts.tolist()
+    out = [flat[bounds[k] : bounds[k + 1]] for k in range(len(bounds) - 1)]
+    return out, source.tolist()
 
 
 @njit(cache=True)
@@ -468,7 +488,7 @@ def merge_network(lines: list[Line], tolerance: float) -> tuple[list[Line], list
     if len(real) < 2:
         return keep, [False] * len(keep)
     # only the lines that touch another one go into a network
-    hit_end, hit_line, along = _hits(real, tolerance)
+    hit_end, hit_line, along, point = _hits(real, tolerance)
     touching = np.zeros(len(real), dtype=bool)
     touching[hit_end // 2] = True
     touching[hit_line] = True
@@ -479,7 +499,7 @@ def merge_network(lines: list[Line], tolerance: float) -> tuple[list[Line], list
     if linked:
         # the hits, renumbered among the linked lines (every hit is between two of them)
         new = np.cumsum(touching) - 1
-        hits = (2 * new[hit_end // 2] + hit_end % 2, new[hit_line], along)
+        hits = (2 * new[hit_end // 2] + hit_end % 2, new[hit_line], along, point)
         pieces, _ = _pieces(linked, tolerance, hits)
         for trail in _trails(pieces, tolerance):
             parts = [pieces[k] if back == 0 else pieces[k][::-1] for k, back in trail]
