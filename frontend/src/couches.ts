@@ -9,6 +9,18 @@ export function defaults(spec: GeneratorSpec): GeneratorChoice {
   return { id: spec.id, params: Object.fromEntries(spec.params.map((p) => [p.name, p.default])) }
 }
 
+/** The open sketch as the one couche of its own composition, as the sketch alone draws. */
+export const SELF_COUCHE: Couche = {
+  uid: 'self',
+  effect: { id: 'self', params: {} },
+  mode: 'draw',
+  gap: 1,
+  pen: 0,
+  seed: 0,
+  visible: true,
+  modifiers: [],
+}
+
 export function uid(): string {
   return Math.random().toString(36).slice(2, 10)
 }

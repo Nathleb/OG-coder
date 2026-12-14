@@ -149,6 +149,8 @@ export interface Couche {
   locked?: boolean // CMP-5: a new draw at random keeps it
   modifiers: Step[]
   trace?: Trace | null // CMP-6: a Gris tracé couche's zone and techniques
+  dx?: number // CMP-8: its position after its modifiers, mm rightwards
+  dy?: number // mm upwards
 }
 
 /** CMP-2, CMP-3: a built-in effect, a sketch of the folder, or a modifier. */
@@ -247,6 +249,15 @@ export interface ProcessResult {
   steps: StepSummary[]
   step: string // the step shown
   draft?: boolean // computed on a smaller image: a quick preview, the full one follows
+  couches?: CoucheGhost[] // CMP-8: each couche's lines, light, for dragging it
+  scale?: [number, number] // the placement's complex scale: a shift d on the sheet is d / k before it
+}
+
+/** CMP-8: a couche's own lines placed on the sheet, simplified, before the couches above
+ * cover or mask them. */
+export interface CoucheGhost {
+  uid: string
+  layers: LayerGeometry[]
 }
 
 /** APE-8: a small preview of the document under other settings. */
