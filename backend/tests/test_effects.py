@@ -4,7 +4,7 @@ of a composition keep what they should, so that nothing lands where it was maske
 import numpy as np
 import pytest
 
-from og_coder.compose import Couche, Drawn, compose
+from og_coder.compose import Couche, Drawn, Parts, compose
 from og_coder.effects import EFFECTS, values
 from og_coder.glyphs import fold, text_line
 from og_coder.lineops import flatten, solid_fill
@@ -50,10 +50,23 @@ def test_modifier_keeps_lines_finite(modifier_id: str) -> None:
     assert all(np.isfinite(ln).all() and len(ln) >= 2 for ln in out)
 
 
-def _compose(mode: str, gap: float = 0.0) -> list[np.ndarray]:
-    """A disc of radius 50 mm at the centre, over parallel lines on the whole sheet."""
+CENTRE = complex(SHEET[0] / 2, SHEET[1] / 2)
+
+
+def _compose(
+    mode: str, gap: float = 0.0, dx: float = 0.0, dy: float = 0.0, parts: Parts | None = None
+) -> list[np.ndarray]:
+    """A disc of radius 50 mm at the centre (moved by dx, dy), over parallel lines on the
+    whole sheet."""
     disc = Couche.model_validate(
-        {"uid": "d", "effect": {"id": "shape", "params": {"size": 100}}, "mode": mode, "gap": gap}
+        {
+            "uid": "d",
+            "effect": {"id": "shape", "params": {"size": 100}},
+            "mode": mode,
+            "gap": gap,
+            "dx": dx,
+            "dy": dy,
+        }
     )
     lines = Couche.model_validate(
         {"uid": "l", "effect": {"id": "pattern", "params": {"spacing": 2, "margin": 0}}}
@@ -65,14 +78,14 @@ def _compose(mode: str, gap: float = 0.0) -> list[np.ndarray]:
         effect.draw(sheet, values(effect, couche.effect.params), np.random.default_rng(1))
         return Drawn(dict(sheet._layers), {}, sheet.region, sheet.solid)
 
-    return compose([disc, lines], SHEET, draw, no_tick).all_lines()
+    return compose([disc, lines], SHEET, draw, no_tick, parts).all_lines()
 
 
-def _radii(lines: list[np.ndarray]) -> np.ndarray:
+def _radii(lines: list[np.ndarray], centre: complex = CENTRE) -> np.ndarray:
     """Distance to the centre of every point along the lines, not only their vertices."""
     pts = flatten(lines, 0.1)
     assert pts is not None
-    return np.abs(pts.z - complex(SHEET[0] / 2, SHEET[1] / 2))
+    return np.abs(pts.z - centre)
 
 
 def test_clip_keeps_the_lines_below_inside_the_mask_only() -> None:
@@ -87,6 +100,24 @@ def test_cut_and_cover_keep_the_lines_below_out_of_the_mask() -> None:
     # the disc itself is drawn at 50 mm; the lines below stay 3 mm away from it
     assert not ((radii > 50.5) & (radii < 52.5)).any()
     assert ((radii > 49.5) & (radii < 50.5)).any()
+
+
+def test_a_moved_couche_moves_its_lines_and_its_mask_only() -> None:
+    """CMP-8: dx rightwards, dy upwards; the couche below stays where it was."""
+    centre = CENTRE + complex(40, -20)
+    parts: Parts = {}
+    clipped = _compose("clip", dx=40, dy=20, parts=parts)
+    assert _radii(clipped, centre).max() <= 50.5
+    disc = next(iter(parts["d"].values()))
+    assert np.allclose(_radii(disc, centre), 50, atol=0.5)
+
+    def below(lines: list[np.ndarray], c: complex) -> list[np.ndarray]:
+        return [ln for ln in lines if not np.allclose(np.abs(ln - c), 50, atol=0.5)]
+
+    moved = below(_compose("draw", dx=40, dy=20), centre)
+    still = below(_compose("draw"), CENTRE)
+    assert len(moved) == len(still) > 10
+    assert all(np.array_equal(a, b) for a, b in zip(moved, still, strict=True))
 
 
 def test_the_open_sketch_as_a_couche_draws_as_the_sketch_alone() -> None:

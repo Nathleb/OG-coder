@@ -21,8 +21,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .calibration import PressureTest, pressure_test_gcode
-from .cleanup import CleanupResult, Step, placement_info, simplify_many
-from .compose import EXAMPLES, SKETCH_PREFIX, Couche, Example, random_example, reroll
+from .cleanup import CleanupResult, Step, Transform, placement_info, simplify_many
+from .compose import EXAMPLES, SKETCH_PREFIX, Couche, Example, Parts, random_example, reroll
 from .documents import Document, Source, draft_settings, image_couches, load_with_limit
 from .effects import EffectSpec, effect_specs
 from .gcode import GcodeIssue, validate_gcode, write_gcode
@@ -55,6 +55,8 @@ MAX_ISSUES = 50
 
 
 VARIANT_TOLERANCE = 0.2  # mm, thumbnail lines
+GHOST_TOLERANCE = 0.3  # mm on the sheet, the lines of a couche dragged in the preview
+GHOST_POINTS = 20_000  # at most, per couche: past it, one line in so many is kept
 
 
 class ImportResult(BaseModel):
@@ -118,6 +120,14 @@ class Placement(BaseModel):
     height: float
 
 
+class CoucheGhost(BaseModel):
+    """CMP-8: the lines of a couche, light, placed on the sheet, before the couches above it
+    cover or mask them: what the preview moves while the couche is dragged."""
+
+    uid: str
+    layers: list[LayerGeometry]
+
+
 class ProcessResult(BaseModel):
     sheet: tuple[float, float]
     placement: Placement | None
@@ -131,6 +141,9 @@ class ProcessResult(BaseModel):
     steps: list[StepSummary]
     step: str  # the step shown
     draft: bool = False  # computed on a smaller image, a quick preview
+    couches: list[CoucheGhost] = Field(default_factory=list)
+    # the placement's scale and turn, a complex k: a shift d on the sheet is d / k before it
+    scale: tuple[float, float] = (1.0, 0.0)
 
 
 class VariantResult(BaseModel):
@@ -222,13 +235,13 @@ class ExportCheck(BaseModel):
     total: int
 
 
-def _flat(lines: list[Line]) -> list[list[float]]:
-    """Each line as [x0, y0, x1, y1, ...] to 0.001 mm, all lines rounded at once."""
+def _flat(lines: list[Line], digits: int = 3) -> list[list[float]]:
+    """Each line as [x0, y0, x1, y1, ...], to 0.001 mm by default, all rounded at once."""
     kept = [ln for ln in lines if len(ln) >= 2]
     if not kept:
         return []
     pts = np.concatenate(kept)
-    xy = np.round(np.column_stack([pts.real, pts.imag]), 3).ravel()
+    xy = np.round(np.column_stack([pts.real, pts.imag]), digits).ravel()
     cuts = 2 * np.cumsum([len(ln) for ln in kept])[:-1]
     return [part.tolist() for part in np.split(xy, cuts)]
 
@@ -252,6 +265,24 @@ def _json(model: BaseModel) -> Response:
     """The model as JSON, serialised once, without FastAPI validating it again: a dense
     drawing's response holds a million numbers."""
     return Response(model.model_dump_json(), media_type="application/json")
+
+
+def _ghosts(parts: Parts, transform: Transform) -> list[CoucheGhost]:
+    """CMP-8: each couche's lines placed, simplified, and thinned past GHOST_POINTS."""
+    out = []
+    for uid, layers in parts.items():
+        placed = {
+            k: simplify_many([ln * transform.k + transform.t for ln in v], GHOST_TOLERANCE)
+            for k, v in layers.items()
+        }
+        count = sum(len(ln) for v in placed.values() for ln in v)
+        every = max(1, -(-count // GHOST_POINTS))
+        geometry = [
+            LayerGeometry.model_construct(id=k, name="", lines=_flat(v[::every], 2))
+            for k, v in placed.items()
+        ]
+        out.append(CoucheGhost.model_construct(uid=uid, layers=geometry))
+    return out
 
 
 def _step_summary(step: Step) -> StepSummary:
@@ -806,6 +837,8 @@ def create_app(
             steps=[_step_summary(st) for st in result.steps],
             step=shown.id,
             draft=draft,
+            couches=_ghosts(src.couches, result.transform),
+            scale=(result.transform.k.real, result.transform.k.imag),
         )
 
     @app.post("/api/variant", response_model=VariantResult)
