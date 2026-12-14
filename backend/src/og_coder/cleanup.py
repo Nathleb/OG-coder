@@ -60,6 +60,10 @@ class CleanupParams(BaseModel):
     reloop: bool = Field(True, description="OPT-3: start closed lines near the pen")
 
 
+# the settings that only place the drawing (PLA-1): what they do is the placement Transform
+PLACEMENT_FIELDS = {"fit", "margin", "align", "rotation", "scale", "offset_x", "offset_y"}
+
+
 @dataclass
 class CleanupResult:
     drawing: Drawing
