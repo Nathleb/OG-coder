@@ -504,6 +504,48 @@ class Document:
             out.append(Layer(index, layer.name, [ln * mm_per_px for ln in lines], layer.color))
         return Source(Drawing(out), image_frame, image_key)
 
+    @staticmethod
+    def _lines_key(
+        image: ImageParams,
+        layer: LayerSettings,
+        colors: list[str],
+        choice: GeneratorChoice,
+        mm_per_px: float,
+    ) -> tuple[str, dict[str, ParamValue]]:
+        """The cache key of a technique's lines, and its values."""
+        gen = GENERATORS[choice.id]
+        values = gen.values(choice.params, round(mm_per_px, 9))
+        zone = [layer.darker_than, layer.lighter_than]
+        color = layer.color.lower() if layer.color else None
+        extra = {"generator": choice.id, "zone": zone, "color": color, "colors": colors}
+        return _key(image, values, extra), values
+
+    def computed(
+        self,
+        image: ImageParams,
+        layers: list[LayerSettings],
+        sheet: tuple[float, float],
+        cleanup: CleanupParams | None = None,
+    ) -> bool:
+        """Whether every technique of an image document already has its lines in the cache,
+        so that computing it again costs nothing."""
+        gray = self._gray.peek(_key(image))
+        if not isinstance(gray, np.ndarray):
+            return False
+        h, w = gray.shape
+        mm_per_px = min(sheet[0] / w, sheet[1] / h)
+        image_frame = (0.0, 0.0, w * mm_per_px, h * mm_per_px)
+        on_paper = mm_per_px * (placement(image_frame, cleanup, sheet).scale if cleanup else 1.0)
+        colors = list(dict.fromkeys(la.color.lower() for la in layers if la.color))
+        for layer in layers:
+            for choice in layer.generators:
+                if choice.id not in GENERATORS:
+                    return False
+                key, _ = self._lines_key(image, layer, colors, choice, on_paper)
+                if self._lines.peek(key) is None:
+                    return False
+        return True
+
     def _generate(
         self,
         image: ImageParams,
@@ -517,14 +559,9 @@ class Document:
         gen = GENERATORS.get(choice.id)
         if gen is None:
             raise KeyError(f"Générateur inconnu : {choice.id}")
-        values = gen.values(choice.params, round(mm_per_px, 9))
+        key, values = self._lines_key(image, layer, colors, choice, mm_per_px)
         zone = (layer.darker_than, layer.lighter_than)
         color = layer.color.lower() if layer.color else None
-        key = _key(
-            image,
-            values,
-            {"generator": choice.id, "zone": list(zone), "color": color, "colors": colors},
-        )
         cached = self._lines.peek(key)
         if cached is None:
             tick(f"{layer.name} : {gen.spec.name}", None)

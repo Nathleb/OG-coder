@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import hashlib
 import io
 import re
 import uuid
@@ -329,6 +330,9 @@ def create_app(
     sketches = sketch_store or SketchStore()
     thumbs = sketch_thumbs or SketchThumbs()
     sessions: dict[str, Document] = {}
+    # the same file opened again (a reload, a project reopened) finds its document and its
+    # caches: nothing is recomputed. Sketches follow a file that changes: always new.
+    by_content: dict[tuple[str, str, str], str] = {}
     jobs = Jobs()
 
     def session(doc_id: str) -> Document:
@@ -355,11 +359,19 @@ def create_app(
         except SketchError as exc:
             raise HTTPException(422, f"Sketch : {exc}") from exc
 
+    def sheet_of(req: ProcessRequest) -> tuple[float, float]:
+        profile = profiles.get(req.profile_id)
+        return (profile.width, profile.height)
+
     def drafted(req: ProcessRequest) -> tuple[ImageParams, list[LayerSettings]]:
         """The image settings and layers to compute: smaller for a quick preview, never for
         an export or its estimates (ARC-7)."""
         final = isinstance(req, ExportRequest | LiftTargetRequest)
-        if req.draft and not final and session(req.doc_id).kind == "image":
+        doc = session(req.doc_id)
+        if req.draft and not final and doc.kind == "image":
+            # the full result already known (a reload) costs less than a quick preview
+            if doc.computed(req.image, req.layers, sheet_of(req), req.cleanup):
+                return req.image, req.layers
             return draft_settings(req.image, req.layers)
         return req.image, req.layers
 
@@ -499,8 +511,14 @@ def create_app(
         return register(doc)
 
     def register(doc: Document) -> ImportResult:
+        key = (doc.kind, doc.name, hashlib.sha1(doc.data).hexdigest())
+        if doc.kind != "sketch" and key in by_content:
+            doc_id = by_content[key]
+            return _import_result(doc_id, sessions[doc_id])
         doc_id = uuid.uuid4().hex
         sessions[doc_id] = doc
+        if doc.kind != "sketch":
+            by_content[key] = doc_id
         return _import_result(doc_id, doc)
 
     @app.get("/api/sketches")
@@ -738,6 +756,7 @@ def create_app(
     def _process(req: ProcessRequest, tick: Tick) -> ProcessResult:
         profile = profiles.get(req.profile_id)
         sheet = (profile.width, profile.height)
+        draft = drafted(req)[0] is not req.image  # decided before the computation fills the cache
         src, result = clean(req, profile, tick)
         tick("Statistiques", None)
         # "before" is the placed input, on the same scale as "after", so lengths compare
@@ -774,7 +793,7 @@ def create_app(
             joined=_geometry(joined),
             steps=[_step_summary(st) for st in result.steps],
             step=shown.id,
-            draft=drafted(req)[0] is not req.image,
+            draft=draft,
         )
 
     @app.post("/api/variant", response_model=VariantResult)

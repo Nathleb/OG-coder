@@ -339,19 +339,30 @@ export default function App() {
       setBusy(true)
       const step = viewStep === 'image' ? null : viewStep
       const last = lastFull.current
-      const changed = last.doc !== doc.doc_id || last.key !== computeKey
+      // only a change of the image or its techniques reruns them: placement and cleanup
+      // start from their cached lines, a quick preview would only show the drawing twice
+      const sourceKey = JSON.stringify([computeSettings.image, computeSettings.layers])
+      const changed = last.doc !== doc.doc_id || last.key !== sourceKey
       const slow = last.doc !== doc.doc_id || last.ms > DRAFT_AFTER_MS
-      const quick =
+      // the server answers a quick preview with the full result when it already has it
+      const quick: Promise<ProcessResult | null> =
         doc.kind === 'image' && changed && slow
           ? api.process(doc.doc_id, computeSettings, step, ctrl.signal, '', true).then((r) => {
-              if (r.draft && abort.current === ctrl) setResult(r)
+              if (!r.draft) return r
+              if (abort.current === ctrl) setResult(r)
+              return null
             })
-          : Promise.resolve()
+          : Promise.resolve(null)
       quick
-        .then(() => {
+        .then((full) => {
+          if (full) {
+            // its time is not known: the next change still gets a quick preview
+            lastFull.current = { doc: doc.doc_id, key: sourceKey, ms: Infinity }
+            return full
+          }
           const t0 = performance.now()
           return api.process(doc.doc_id, computeSettings, step, ctrl.signal).then((r) => {
-            if (changed) lastFull.current = { doc: doc.doc_id, key: computeKey, ms: performance.now() - t0 }
+            if (changed) lastFull.current = { doc: doc.doc_id, key: sourceKey, ms: performance.now() - t0 }
             return r
           })
         })
@@ -372,7 +383,7 @@ export default function App() {
     }, 200)
     return () => clearTimeout(timer)
     // sketchVersion: an edited sketch file recomputes (GNR-2); a pen change recomputes nothing
-  }, [doc, profileId, computeSettings, computeKey, sketchVersion, viewStep])
+  }, [doc, profileId, computeSettings, sketchVersion, viewStep])
 
   // GNR-2: follow the sketch file; a new version reloads its parameters and recomputes
   useEffect(() => {
