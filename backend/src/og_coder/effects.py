@@ -18,11 +18,13 @@ from pydantic import BaseModel
 
 from .generators import ParamSpec, ParamValue
 from .glyphs import FONT_LABELS, font_name, glyph, text_line, wrap
+from .grids import GRIDS, draw_grid
 from .lineops import Raster, clip, contours, hatch
 from .model import Line
 from .shading import field_from, field_params, sampled
 from .simulations import gray_scott, grow, orbit, orbit_density, pack_circles
 from .sketch import STYLES, Sheet, param, shader_style
+from .slices import CUTS, draw_slices
 
 P = dict[str, Any]
 Draw = Callable[[Sheet, P, np.random.Generator], None]
@@ -575,7 +577,19 @@ def _reaction(sheet: Sheet, p: P, rng: np.random.Generator) -> None:
         seeds = (shade(xs, ys) < 0.5) & (rng.random((rows, cols)) < 0.3)
         b[seeds] = 1.0
     b += rng.random((rows, cols)) * 0.01
-    feed, kill = _FEED_KILL[(int(p["kind"]) - 1) % len(_FEED_KILL)]
+    light_feed, light_kill = _FEED_KILL[(int(p["kind"]) - 1) % len(_FEED_KILL)]
+    feed: float | np.ndarray = light_feed
+    kill: float | np.ndarray = light_kill
+    dark = int(p["dark_kind"])
+    if dark > 1:  # the pattern of the darks takes over as the grey darkens
+        shade = field_from(sheet, p, _seed(rng) + 1)
+        xs, ys = np.meshgrid(
+            x0 + (np.arange(cols) + 0.5) * step, y0 + (np.arange(rows) + 0.5) * step
+        )
+        t = 1.0 - np.clip(shade(xs, ys), 0.0, 1.0)
+        feed2, kill2 = _FEED_KILL[(dark - 2) % len(_FEED_KILL)]
+        feed = light_feed + (feed2 - light_feed) * t
+        kill = light_kill + (kill2 - light_kill) * t
     left = int(p["iterations"])
     while left > 0:  # chunks: a cancel stops between two
         n = min(500, left)
@@ -1201,6 +1215,14 @@ EFFECTS: dict[str, Effect] = {
                 ),
                 param("iterations", "Itérations", 6000, 200, 40000, 100),
                 param("start", "Départ", 1, choices=STARTS),
+                param(
+                    "dark_kind",
+                    "Motif des sombres",
+                    1,
+                    choices=["Le même", *REACTIONS],
+                    help="Un autre motif là où le gris suivi est sombre, mêlé au premier "
+                    "dans les gris moyens : un visage en labyrinthe aux yeux en taches.",
+                ),
                 *_style_params(1, with_outline=True),
                 *FIELD_IMAGE,
                 _margin(),
@@ -1327,6 +1349,69 @@ EFFECTS: dict[str, Effect] = {
                 _margin(),
             ],
             _subdivision,
+        ),
+        Effect(
+            "grid",
+            "Grilles",
+            "Pavages",
+            "Une grille de motifs : carrés qui se dérèglent vers le bas, arcs tournants, "
+            "quarts de cercle, cubes et rubans isométriques, maillage qui pulse depuis son "
+            "centre, surface en vagues. Les pleins sont hachurés.",
+            [
+                param("kind", "Grille", 1, choices=GRIDS),
+                param("cell", "Case", 10.0, 2, 80, 0.5, "mm"),
+                param(
+                    "chaos",
+                    "Désordre",
+                    0.5,
+                    0,
+                    1,
+                    0.05,
+                    help="Carrés : dérèglement de la dernière rangée ; arcs : part tournée "
+                    "au hasard ; quarts et cubes : cases vides ; rubans : triangles clairs "
+                    "tracés ; maillage et surface : part de bruit.",
+                ),
+                param("fill", "Pas des hachures", 1.0, 0.3, 10, 0.1, "mm"),
+                param(
+                    "amplitude",
+                    "Amplitude",
+                    8.0,
+                    0,
+                    60,
+                    0.5,
+                    "mm",
+                    "Maillage pulsé et surface en vagues.",
+                ),
+                _margin(),
+            ],
+            draw_grid,
+        ),
+        Effect(
+            "slices",
+            "Tranches",
+            "Champs",
+            "La feuille coupée en cellules, en bandes ou en rayons ; dans chaque tranche, "
+            "le même gris (l'image jointe ou un motif) tracé par une autre technique tirée "
+            "au hasard, et sur un autre stylo si on le demande.",
+            [
+                param("cut", "Découpe", 1, choices=CUTS),
+                param("count", "Tranches", 9, 2, 60),
+                param("angle", "Angle", 20.0, -180, 180, 1, "°", "Bandes et rayons."),
+                param("density", "Densité", 1.0, 0.3, 3, 0.05, help="Plus haut : plus de traits."),
+                param(
+                    "pens",
+                    "Stylos",
+                    1,
+                    1,
+                    6,
+                    help="Chaque tranche sur un calque tiré au hasard parmi ce nombre : "
+                    "une encre au hasard par tranche.",
+                ),
+                param("outline", "Tracer les bords", True),
+                *FIELD_IMAGE,
+                _margin(),
+            ],
+            draw_slices,
         ),
         Effect(
             "field",

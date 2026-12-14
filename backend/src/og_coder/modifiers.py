@@ -26,6 +26,8 @@ from .lineops import (
     solid_fill,
     unflatten,
 )
+from .marks import INK_STYLES, MARKERS, coordinates, negative_ink
+from .mirror_tiles import TILES, mirror_tiles
 from .model import Line
 from .sketch import fbm, noise, param
 
@@ -198,6 +200,45 @@ def _kaleido(lines: list[Line], p: P, ctx: ModContext) -> list[Line]:
         else:
             out += [c + ln * np.exp(1j * wedge * k) for ln in part]
     return out
+
+
+def _tiles(lines: list[Line], p: P, ctx: ModContext) -> list[Line]:
+    return mirror_tiles(
+        lines,
+        int(p["shape"]),
+        float(p["size"]),
+        float(p["angle"]),
+        ctx.at(p),
+        (ctx.width, ctx.height),
+        bool(p["folds"]),
+    )
+
+
+def _negative(lines: list[Line], p: P, ctx: ModContext) -> list[Line]:
+    ink = negative_ink(
+        lines,
+        (ctx.width, ctx.height),
+        float(p["width"]),
+        int(p["style"]),
+        float(p["dot"]),
+        float(p["spacing"]),
+        float(p["chaos"]),
+        ctx.rng,
+    )
+    return (list(lines) if p["keep"] else []) + ink
+
+
+def _coordinates(lines: list[Line], p: P, ctx: ModContext) -> list[Line]:
+    marks = coordinates(
+        lines,
+        float(p["every"]),
+        int(p["marker"]),
+        float(p["marker_size"]),
+        bool(p["labels"]),
+        float(p["text_size"]),
+        ctx.height,
+    )
+    return (list(lines) if p["keep"] else []) + marks
 
 
 MIRRORS = ["Gauche sur droite", "Haut sur bas", "Les quatre quarts"]
@@ -464,6 +505,22 @@ MODIFIERS: dict[str, Modifier] = {
             _mirror,
         ),
         Modifier(
+            "tiles",
+            "Pavage en miroir",
+            "Répéter",
+            "La part du dessin dans une tuile (triangle ou carré) reflétée de tuile en tuile "
+            "sur toute la feuille, comme dans un kaléidoscope à trois ou quatre miroirs ; "
+            "les plis peuvent être tracés, pour un découpage.",
+            [
+                param("shape", "Tuile", 1, choices=TILES),
+                param("size", "Taille", 50.0, 5, 300, 1, "mm"),
+                param("angle", "Rotation", 0.0, -180, 180, 1, "°"),
+                *_centre(),
+                param("folds", "Tracer les plis", False),
+            ],
+            _tiles,
+        ),
+        Modifier(
             "hand",
             "Main levée",
             "Trait",
@@ -496,6 +553,48 @@ MODIFIERS: dict[str, Modifier] = {
                 param("spacing", "Écart", 0.3, 0.05, 3, 0.05, "mm"),
             ],
             _bold,
+            moves=False,
+        ),
+        Modifier(
+            "negative",
+            "Encre négative",
+            "Trait",
+            "Les traits épaissis, et seul leur bord tracé : en points d'encre, d'un trait "
+            "ou en tirets. Le trait devient un tube vide.",
+            [
+                param("width", "Épaisseur", 4.0, 0.5, 40, 0.1, "mm"),
+                param("style", "Bord", 1, choices=INK_STYLES),
+                param("dot", "Taille des points", 0.6, 0.1, 5, 0.05, "mm"),
+                param("spacing", "Pas", 0.9, 0.2, 10, 0.05, "mm"),
+                param(
+                    "chaos",
+                    "Désordre",
+                    0.3,
+                    0,
+                    2,
+                    0.05,
+                    help="Les points sortent du bord et changent de taille.",
+                ),
+                param("keep", "Garder le trait", False),
+            ],
+            _negative,
+        ),
+        Modifier(
+            "coordinates",
+            "Coordonnées",
+            "Trait",
+            "Des repères le long des traits, avec la position de chacun écrite à côté "
+            "(X depuis la gauche, Y depuis le bas de la feuille), comme les notes d'une "
+            "machine.",
+            [
+                param("every", "Un repère tous les", 30.0, 2, 500, 1, "mm"),
+                param("marker", "Repère", 1, choices=MARKERS),
+                param("marker_size", "Taille du repère", 2.0, 0.5, 20, 0.1, "mm"),
+                param("labels", "Écrire la position", True),
+                param("text_size", "Taille du texte", 1.6, 0.5, 10, 0.1, "mm"),
+                param("keep", "Garder le trait", True),
+            ],
+            _coordinates,
             moves=False,
         ),
         Modifier(
