@@ -9,12 +9,13 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 from .folders import projects_dir, slugify
-from .projects import Settings
+from .image import IMAGE_SUFFIXES
+from .projects import Settings, image_composition
 
 NOTEBOOK_DIR = "Carnet"
 ENTRY_FILE = "entry.json"
@@ -35,6 +36,16 @@ class NotebookEntry(BaseModel):
     note: str = ""
     photo: str | None = None  # file name of the photo, in the entry folder
     thumbnail: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _image_layers(cls, data: Any) -> Any:
+        """CMP-7: the export of an image recorded with layers gets its couches."""
+        if isinstance(data, dict) and Path(str(data.get("document", ""))).suffix.lower() in (
+            IMAGE_SUFFIXES
+        ):
+            data = {**data, "settings": image_composition(data.get("settings") or {})}
+        return data
 
 
 class Notebook:
