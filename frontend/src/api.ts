@@ -339,10 +339,15 @@ function post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> 
   })
 }
 
+/** A seed for a random draw. */
+export const randomSeed = () => Math.floor(Math.random() * 1_000_000)
+
 export const api = {
   profiles: () => call<MachineProfile[]>('/api/profiles'),
   generators: () => call<GeneratorSpec[]>('/api/generators'),
   effects: () => call<EffectCatalogue>('/api/effects'),
+  /** CMP-5: a composition drawn at random from the effects and modifiers. */
+  randomComposition: (seed: number) => call<CompositionExample>(`/api/compositions/random?seed=${seed}`),
   projects: () => call<ProjectInfo[]>('/api/projects'),
   /** Creates a project (name, made unique by the server) or saves an existing one (slug). */
   saveProject: (

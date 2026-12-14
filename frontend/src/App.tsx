@@ -6,6 +6,7 @@ import {
   DEFAULT_IMAGE,
   exportFile,
   notebook,
+  randomSeed,
   sketches,
   type Align,
   type CleanupParams,
@@ -555,6 +556,14 @@ export default function App() {
       ex.couches.map((c) => ({ ...c })),
       ex.name,
     )
+  /** CMP-5: a new composition drawn at random, opened like an example. */
+  const openRandom = async () => {
+    try {
+      openExample(await api.randomComposition(randomSeed()))
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
   const setSketchImage = async (file: File | null) => {
     if (!doc) return
     try {
@@ -1248,6 +1257,7 @@ export default function App() {
               onOpenSketch={openSketch}
               onNewSketch={createSketch}
               onExample={openExample}
+              onRandom={() => void openRandom()}
             />
           )}
         </main>

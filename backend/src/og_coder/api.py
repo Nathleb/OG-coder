@@ -14,14 +14,14 @@ from pathlib import Path
 from typing import Literal
 
 import numpy as np
-from fastapi import FastAPI, HTTPException, UploadFile
+from fastapi import FastAPI, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .calibration import PressureTest, pressure_test_gcode
 from .cleanup import CleanupResult, Step, place, placement_info, run_cleanup, simplify
-from .compose import EXAMPLES, SKETCH_PREFIX, Example
+from .compose import EXAMPLES, SKETCH_PREFIX, Example, random_example
 from .documents import Document, Source, load_with_limit
 from .effects import EffectSpec, effect_specs
 from .gcode import GcodeIssue, validate_gcode, write_gcode
@@ -491,6 +491,11 @@ def create_app(
         if png is None:
             raise HTTPException(404, "Pas d'aperçu : le sketch échoue ou ne trace rien.")
         return Response(png, media_type="image/png", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/compositions/random")
+    def random_composition(seed: int = Query(0, ge=0, le=2**31 - 1)) -> Example:
+        """CMP-5: a composition drawn at random; the same seed gives the same one."""
+        return random_example(seed)
 
     @app.get("/api/effects")
     def list_effects() -> EffectCatalogue:
