@@ -5,12 +5,12 @@
 // inspector under it shows the settings of the selected one.
 import { useState } from 'react'
 import { api, randomSeed, sketches, type Couche, type CoucheMode, type EffectCatalogue, type EffectSpec, type GeneratorSpec, type ParamSpec, type ParamValue, type Pen, type SketchFile, type Step } from './api'
-import { drawsImage, FIELD, IMAGE_SOURCE, newTrace, nextPen, traceSummary, uid } from './couches'
+import { drawsImage, FIELD, IMAGE_SOURCE, newTrace, nextPen, SELF_COUCHE, traceSummary, uid } from './couches'
 import { ChoiceField, DiceButton, NumberField, SeedField, Segmented } from './fields'
 import { MoreMenu } from './floating'
 import { LAYER_COLORS } from './geometry'
 import { CardPicker, Thumb, type PickItem, type ThumbSource } from './picker'
-import { firstSentence } from './text'
+import { firstSentence, fr } from './text'
 import { thumbId, thumbSrcSet, thumbUrl, useThumbIndex, type ThumbIndex } from './thumbs'
 import { GeneratorFields, TraceEditor } from './trace'
 import { Icon, type IconName } from './ui'
@@ -20,6 +20,7 @@ const SKETCH_PREFIX = 'sketch:'
 const SKETCHES_CATEGORY = 'Sketches'
 const MAX_SEED = 99999
 const PENS = 24
+const MAX_SHIFT = 2000 // mm, as the server bounds it
 const COLOR_COUNTS = Array.from({ length: 11 }, (_, i) => i + 2)
 
 const MODES: { id: CoucheMode; label: string; icon: IconName; help: string }[] = [
@@ -36,7 +37,6 @@ function newCouche(effect: string): Couche {
   return { uid: uid(), effect: { id: effect, params: {} }, mode: 'draw', gap: 1, pen: 0, seed: 0, visible: true, modifiers: [] }
 }
 
-const SELF_COUCHE: Couche = { ...newCouche(SELF), uid: SELF }
 
 /** Whether a setting of a couche's effect acts: the scale of a computed grey does not when
  * the grey is the image. */
@@ -47,6 +47,15 @@ function shown(c: Couche, p: ParamSpec): boolean {
 /** The colour of an output layer in the preview, as the preview picks it. */
 function penColor(pen: number, pens: Record<string, Pen>, c: Couche): string {
   return pens[pen]?.color || c.trace?.color || LAYER_COLORS[(Math.max(pen, 1) - 1) % LAYER_COLORS.length]
+}
+
+/** CMP-8: whether a couche is moved from where its effect draws it. */
+function moved(c: Couche): boolean {
+  return Boolean(c.dx || c.dy)
+}
+
+function positionText(c: Couche): string {
+  return `${fr(c.dx ?? 0, 1)} ; ${fr(c.dy ?? 0, 1)} mm`
 }
 
 function move<T>(list: T[], i: number, delta: number): T[] {
@@ -263,6 +272,7 @@ export function CompositionEditor(props: {
             {[
               ...(c.trace ? [traceSummary(c.trace, props.generators)] : []),
               ...c.modifiers.map((m) => modifiers.find((x) => x.id === m.id)?.name ?? m.id),
+              ...(moved(c) ? [`déplacée ${positionText(c)}`] : []),
             ].join(' · ')}
           </span>
         </span>
@@ -562,6 +572,44 @@ function CoucheInspector(props: {
           />
         </>
       )}
+      <div className="couche-position">
+        <NumberField
+          label="Position X (→)"
+          unit="mm"
+          step={0.5}
+          min={-MAX_SHIFT}
+          max={MAX_SHIFT}
+          slider={false}
+          value={c.dx ?? 0}
+          onChange={(v) => props.onChange({ ...c, dx: v })}
+          help="Déplace la couche vers la droite sur la feuille, après ses modificateurs ; sa surface (cache, masque) la suit. Le reste de la composition ne bouge pas. Dans l’aperçu : le bouton « Déplacer la couche » de la barre d’outils, ou Alt + glisser."
+        />
+        <NumberField
+          label="Position Y (↑)"
+          unit="mm"
+          step={0.5}
+          min={-MAX_SHIFT}
+          max={MAX_SHIFT}
+          slider={false}
+          value={c.dy ?? 0}
+          onChange={(v) => props.onChange({ ...c, dy: v })}
+          help={
+            ofImage
+              ? 'Déplace la couche vers le haut. Ses traits bougent, l’image reste en place : la couche trace toujours la même partie de l’image.'
+              : 'Déplace la couche vers le haut de la feuille ; une valeur négative la déplace vers le bas.'
+          }
+        />
+        {moved(c) && (
+          <button
+            type="button"
+            className="ghost"
+            onClick={() => props.onChange({ ...c, dx: 0, dy: 0 })}
+            title="Remettre la couche là où son effet la trace"
+          >
+            <Icon name="restore" size={13} /> Remettre en place
+          </button>
+        )}
+      </div>
       {!self && !ofImage && (
         <SeedField
           label="Graine de la couche"

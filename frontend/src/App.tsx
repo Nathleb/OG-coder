@@ -35,7 +35,7 @@ import {
 } from './api'
 import { Check, Chip, NumberField } from './fields'
 import { CompositionEditor } from './composition'
-import { defaults, drawsImage, imageCouche, imageCouches, newTrace, nextPen } from './couches'
+import { defaults, drawsImage, imageCouche, imageCouches, newTrace, nextPen, SELF_COUCHE } from './couches'
 import { NotebookPanel } from './notebook'
 import { SketchPanel } from './sketches'
 import { sketchTitle } from './text'
@@ -152,6 +152,7 @@ export default function App() {
   const [fullscreen, setFullscreen] = useFullscreen()
   const { paper, theme, choose: choosePaper } = useTheme()
   const [moveMode, setMoveMode] = useState(false)
+  const [moveCouche, setMoveCouche] = useState(false) // CMP-8: dragging moves the selected couche
   const [simulate, setSimulate] = useState(false)
   const previewHandle = useRef<PreviewHandle>(null)
   // the details drawer under the preview, open or not, kept between sessions
@@ -230,6 +231,15 @@ export default function App() {
       const f = freeOf(c)
       return { ...f, offset_x: round2(f.offset_x + dx), offset_y: round2(f.offset_y + dy) }
     })
+
+  /** CMP-8: a couche dragged in the preview, by mm of the composition (Y up); the sketch
+   * alone becomes the one couche of its composition. */
+  const moveCoucheBy = (id: string, dx: number, dy: number) =>
+    setComposition((cs) =>
+      (cs ?? (doc?.kind === 'sketch' ? [SELF_COUCHE] : [])).map((c) =>
+        c.uid === id ? { ...c, dx: round2((c.dx ?? 0) + dx), dy: round2((c.dy ?? 0) + dy) } : c,
+      ),
+    )
 
   const set = <K extends keyof CleanupParams>(key: K) => (v: CleanupParams[K]) =>
     setCleanup((c) => ({ ...c, [key]: v }))
@@ -909,6 +919,17 @@ export default function App() {
     viewOptions.push({ id: viewValue, label: viewLabel(viewValue, viewValue) })
   }
 
+  // CMP-8: the couche the outline shows selected, which the preview can drag
+  const shownCouches = composition ?? (isSketch ? [SELF_COUCHE] : [])
+  const selected = shownCouches.find((c) => c.uid === selectedCouche) ?? shownCouches[0]
+  const activeCouche = selected?.uid ?? null
+  const coucheName = (c: Couche) =>
+    c.name ||
+    (c.effect.id === SELF_COUCHE.effect.id
+      ? titleOf(doc?.name ?? '')
+      : (catalogue?.effects.find((e) => e.id === c.effect.id)?.name ?? c.effect.id))
+  const activeCoucheName = selected ? coucheName(selected) : ''
+
   const preview1 = result && (
     <Preview
       result={result}
@@ -918,6 +939,9 @@ export default function App() {
       fileName={fileStem}
       handle={previewHandle}
       moveMode={moveMode}
+      couche={activeCouche}
+      onMoveCouche={moveCoucheBy}
+      moveCouche={moveCouche && activeCouche !== null}
       simulate={simulate}
       onSimulateEnd={() => setSimulate(false)}
       theme={theme}
@@ -1050,13 +1074,30 @@ export default function App() {
         </button>
         <button
           className={`icon${moveMode ? ' on' : ''}`}
-          onClick={() => setMoveMode((m) => !m)}
+          onClick={() => {
+            setMoveMode((m) => !m)
+            setMoveCouche(false)
+          }}
           aria-pressed={moveMode}
           title="Déplacer le dessin sur la feuille en le glissant (ou Maj + glisser)"
           aria-label="Déplacer le dessin"
         >
           <Icon name="move" />
         </button>
+        {activeCouche !== null && (
+          <button
+            className={`icon${moveCouche ? ' on' : ''}`}
+            onClick={() => {
+              setMoveCouche((m) => !m)
+              setMoveMode(false)
+            }}
+            aria-pressed={moveCouche}
+            title={`Déplacer la couche « ${activeCoucheName} » en la glissant (ou Alt + glisser) ; le reste de la composition ne bouge pas`}
+            aria-label="Déplacer la couche"
+          >
+            <Icon name="moveCouche" />
+          </button>
+        )}
         <button
           className={`icon${simulate ? ' on' : ''}`}
           disabled={!timing}

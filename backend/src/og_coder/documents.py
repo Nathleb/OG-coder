@@ -31,6 +31,7 @@ from .compose import (
     SKETCH_PREFIX,
     Couche,
     Drawn,
+    Parts,
     compose,
     couche_rng,
     draws_image,
@@ -111,6 +112,7 @@ class Source:
     frame: Frame | None  # the area that placement fits and scales: the image, if any
     image_key: str | None = None
     image_rect: Frame | None = None  # where the image lies, if not on the frame (sketches)
+    couches: Parts = field(default_factory=dict)  # CMP-8: each couche's lines, to drag it
 
 
 DRAFT_RESOLUTION = 600  # px, long side of the image of a quick preview
@@ -405,8 +407,11 @@ class Document:
             sketch=(version, loaded),
             values=values,
         )
-        drawing = compose(composition, sheet, lambda c, i: self._couche(c, i, ctx, tick), tick)
-        return Source(drawing, page, image_key, rect)
+        parts: Parts = {}
+        drawing = compose(
+            composition, sheet, lambda c, i: self._couche(c, i, ctx, tick), tick, parts
+        )
+        return Source(drawing, page, image_key, rect, parts)
 
     def _couche(self, couche: Couche, index: int, ctx: _Ctx, tick: Tick) -> Drawn:
         """What one couche draws, cached on everything it is drawn from."""
@@ -654,8 +659,9 @@ class Document:
             paper=placement(image_frame, cleanup, sheet).scale if cleanup else 1.0,
             mm_per_px=mm_per_px,
         )
-        drawing = compose(couches, size, lambda c, i: self._couche(c, i, ctx, tick), tick)
-        return Source(drawing, image_frame, image_key)
+        parts: Parts = {}
+        drawing = compose(couches, size, lambda c, i: self._couche(c, i, ctx, tick), tick, parts)
+        return Source(drawing, image_frame, image_key, None, parts)
 
     def _image_trace(self, couche: Couche, index: int, ctx: _Ctx, tick: Tick) -> Drawn:
         """CMP-7: a Gris tracé couche of the image of an image document, drawn on its pixels;

@@ -1,4 +1,4 @@
-"""Composition of the workshop (CMP-1 to CMP-7): couches stacked like layers in a paint
+"""Composition of the workshop (CMP-1 to CMP-8): couches stacked like layers in a paint
 program, in a sketch or an image. Each couche is an effect (the open sketch, another sketch
 of the folder, or a built-in effect) with its settings, its modifiers, a pen layer and a mode:
 
@@ -25,7 +25,7 @@ import numpy as np
 from pydantic import BaseModel, Field, model_validator
 
 from .generators import ParamSpec, ParamValue, clamp_values
-from .lineops import clip, region_raster, silhouette
+from .lineops import Region, clip, region_raster, silhouette
 from .model import Drawing, Layer, LayerPen, Line
 from .modifiers import MODIFIERS, ModContext, region_kept
 from .progress import Tick
@@ -37,6 +37,7 @@ FIELD = "field"  # the effect of a Gris tracé couche (CMP-6)
 IMAGE_SOURCE = 1  # its grey source that is the image: the document's, or the sketch's
 SILHOUETTE_MM = 0.25  # cell of the rasters of the masks
 MAX_PEN = 24
+MAX_SHIFT = 2000.0  # mm, a couche's position either way
 
 
 class Step(BaseModel):
@@ -58,6 +59,15 @@ class Couche(BaseModel):
     locked: bool = False  # CMP-5: a new draw at random keeps it as it is
     modifiers: list[Step] = Field(default_factory=list)
     trace: Trace | None = None  # CMP-6: a Gris tracé couche's zone and techniques
+    # CMP-8: its position, applied after its modifiers, mm rightwards and upwards like the
+    # placement's offset; its surface moves with it
+    dx: float = Field(0.0, ge=-MAX_SHIFT, le=MAX_SHIFT)
+    dy: float = Field(0.0, ge=-MAX_SHIFT, le=MAX_SHIFT)
+
+    @property
+    def offset(self) -> complex:
+        """Its position as a shift in page space (Y down)."""
+        return complex(self.dx, -self.dy)
 
     @model_validator(mode="before")
     @classmethod
@@ -112,13 +122,23 @@ def couche_rng(seed: int, couche: Couche) -> np.random.Generator:
     return np.random.default_rng([int(seed), couche.seed, zlib.crc32(couche.uid.encode())])
 
 
+Parts = dict[str, dict[int, list[Line]]]  # by couche uid, its lines by output layer
+
+
+def _shifted(region: Region, by: complex) -> Region:
+    return lambda z: region(z - by)
+
+
 def compose(
     couches: list[Couche],
     sheet: tuple[float, float],
     draw: Callable[[Couche, int], Drawn],
     tick: Tick,
+    parts: Parts | None = None,
 ) -> Drawing:
-    """Run the couches from the bottom up. `draw(couche, index)` runs one effect."""
+    """Run the couches from the bottom up. `draw(couche, index)` runs one effect, whose
+    result may be cached: the couche's modifiers and position (CMP-8) apply here. `parts`
+    receives the lines of each couche, before the couches above it cover or mask them."""
     width, height = sheet
     below: dict[int, list[Line]] = {}
     names: dict[int, str] = {}
@@ -138,6 +158,11 @@ def compose(
                 continue
             values = clamp_values(mod.params, step.params)
             layers = {k: mod.apply(v, values, ctx) for k, v in layers.items()}
+        region = drawn.region
+        if couche.offset:
+            layers = {k: [ln + couche.offset for ln in v] for k, v in layers.items()}
+            if region is not None:
+                region = _shifted(region, couche.offset)
         if couche.pen:
             merged = [ln for lines in layers.values() for ln in lines]
             layers = {couche.pen: merged}
@@ -149,13 +174,15 @@ def compose(
                     names[k] = couche.name or drawn.names.get(k, f"Calque {k}")
                     if k in drawn.pens:
                         pens[k] = drawn.pens[k]
+        if parts is not None:
+            parts[couche.uid] = layers
         if drawn.color:
             for k in layers:
                 colors.setdefault(k, drawn.color)
         if couche.mode != "draw" and below:
             mine = [ln for lines in layers.values() for ln in lines]
-            if drawn.region is not None and region_kept(mods):
-                mask = region_raster(drawn.region, width, height, SILHOUETTE_MM)
+            if region is not None and region_kept(mods):
+                mask = region_raster(region, width, height, SILHOUETTE_MM)
             else:
                 mask = silhouette(mine, width, height, SILHOUETTE_MM, solid=drawn.solid)
             mask = mask.grown(couche.gap)

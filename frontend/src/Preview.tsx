@@ -117,12 +117,43 @@ function pixels(img: HTMLImageElement | null): ImageData | null {
 
 type Paths = ReturnType<typeof buildPaths>
 
+/** CMP-8: the lines of a couche being dragged, by output layer, and how far it has moved. */
+interface Ghost {
+  paths: Map<number, Path2D>
+  dx: number // mm, page space
+  dy: number
+}
+
+function ghostPaths(result: ProcessResult, uid: string | null | undefined): Map<number, Path2D> | null {
+  // no couches in the result: the sketch alone, whose one couche is the whole drawing
+  if (!uid || !result.couches?.length) return null
+  const ghost = result.couches.find((c) => c.uid === uid) // none: a hidden couche
+  const paths = new Map<number, Path2D>()
+  for (const layer of ghost?.layers ?? []) {
+    const path = new Path2D()
+    for (const flat of layer.lines) addLine(path, flat)
+    paths.set(layer.id, path)
+  }
+  return paths
+}
+
+/** A shift on the sheet (page space, Y down) as a shift of the composition before its
+ * placement scales and turns it: mm rightwards and upwards. */
+function unplaced(result: ProcessResult, dx: number, dy: number): [number, number] {
+  const [a, b] = result.scale ?? [1, 0]
+  const n = a * a + b * b || 1
+  const x = (dx * a + dy * b) / n
+  const y = (dy * a - dx * b) / n
+  return [Math.round(x * 10) / 10, Math.round(-y * 10) / 10]
+}
+
 interface Scene {
   result: ProcessResult
   paths: Paths
   options: PreviewOptions
   bitmap: HTMLImageElement | null
   shift: { dx: number; dy: number } | null
+  ghost?: Ghost | null
   px: number // one screen pixel in mm
   sim: { timeline: Timeline; t: number } | null
 }
@@ -139,7 +170,7 @@ function layerWidth(id: number, options: PreviewOptions): number {
 
 /** Draws the sheet and its lines, in mm (the transform is set by the caller). */
 function drawScene(ctx: CanvasRenderingContext2D, scene: Scene) {
-  const { result, paths, options, bitmap, shift, px, sim } = scene
+  const { result, paths, options, bitmap, shift, ghost, px, sim } = scene
   const [sheetW, sheetH] = result.sheet
   ctx.fillStyle = '#ffffff'
   ctx.fillRect(0, 0, sheetW, sheetH)
@@ -178,12 +209,26 @@ function drawScene(ctx: CanvasRenderingContext2D, scene: Scene) {
     ctx.lineWidth = Math.max(options.penWidth, 2 * px)
     ctx.stroke(paths.removed)
   }
+  // CMP-8: while a couche is dragged, the rest of the drawing fades and its lines move
+  if (ghost) ctx.globalAlpha = 0.25
   result.layers.forEach((layer, i) => {
     if (options.visible[layer.id] === false) return
     ctx.strokeStyle = layerColor(result, i, options)
     ctx.lineWidth = layerWidth(layer.id, options)
     ctx.stroke(paths.layers.get(layer.id)!)
   })
+  if (ghost) {
+    ctx.globalAlpha = 1
+    ctx.translate(ghost.dx, ghost.dy)
+    for (const [id, path] of ghost.paths) {
+      if (options.visible[id] === false) continue
+      const i = result.layers.findIndex((la) => la.id === id)
+      ctx.strokeStyle = i >= 0 ? layerColor(result, i, options) : options.pens?.[id]?.color || LAYER_COLORS[0]
+      ctx.lineWidth = layerWidth(id, options)
+      ctx.stroke(path)
+    }
+    ctx.translate(-ghost.dx, -ghost.dy)
+  }
   if (options.showRemoved) {
     ctx.strokeStyle = 'rgba(20, 170, 90, 0.9)'
     ctx.lineWidth = Math.max(options.penWidth * 1.5, 2 * px)
@@ -222,6 +267,7 @@ interface Pending {
   result: ProcessResult // the shift only applies until the next result arrives
   dx: number
   dy: number
+  couche?: string // CMP-8: the couche dragged; none: the whole drawing
 }
 
 export function Preview({
@@ -236,6 +282,9 @@ export function Preview({
   fileName = 'apercu',
   handle,
   moveMode = false,
+  couche,
+  onMoveCouche,
+  moveCouche = false,
   simulate = false,
   onSimulateEnd,
   theme,
@@ -251,6 +300,9 @@ export function Preview({
   fileName?: string // EXP-4: stem of the PNG
   handle?: Ref<PreviewHandle>
   moveMode?: boolean // dragging moves the drawing on the sheet
+  couche?: string | null // CMP-8: the selected couche, which Alt + drag moves
+  onMoveCouche?: (uid: string, dx: number, dy: number) => void // mm of the composition, Y up
+  moveCouche?: boolean // dragging moves the selected couche
   simulate?: boolean // APE-4: the simulation runs while true
   onSimulateEnd?: () => void // the simulation bar was closed
   theme?: string // redraws the table colour when the theme changes
@@ -261,10 +313,17 @@ export function Preview({
   const [ownView, setOwnView] = useState<View | null>(null)
   const view = onView ? (sharedView ?? null) : ownView
   const setView = onView ?? setOwnView
-  const drag = useRef<{ x: number; y: number; move: boolean } | null>(null)
+  const drag = useRef<{ x: number; y: number; move: 'sheet' | 'couche' | null } | null>(null)
   const [pending, setPending] = useState<Pending | null>(null)
-  const shift = pending?.result === result ? pending : null
+  const held = pending?.result === result ? pending : null
   const paths = useMemo(() => buildPaths(result), [result])
+  const ghostOf = useMemo(() => ghostPaths(result, held?.couche), [result, held?.couche])
+  // a couche without lines of its own in the result (the sketch alone) moves like the drawing
+  const ghost = useMemo(
+    () => (held?.couche && ghostOf ? { paths: ghostOf, dx: held.dx, dy: held.dy } : null),
+    [held, ghostOf],
+  )
+  const shift = held && !ghost ? held : null
   const processed = useImage(result.image?.url)
   const original = useImage(result.image?.original_url)
   const bitmap = options.originalImage ? (original ?? processed) : processed
@@ -351,13 +410,13 @@ export function Preview({
     ctx.fillRect(0, 0, sheetW, sheetH)
     ctx.restore()
     const simScene = timeline && sim ? { timeline, t: sim.t } : null
-    drawScene(ctx, { result, paths, options, bitmap, shift, px, sim: simScene })
+    drawScene(ctx, { result, paths, options, bitmap, shift, ghost, px, sim: simScene })
     // machine origin, bottom-left corner
     ctx.fillStyle = '#e63946'
     ctx.beginPath()
     ctx.arc(0, sheetH, 3 * px, 0, Math.PI * 2)
     ctx.fill()
-  }, [current, size, paths, options, result, sheetW, sheetH, shift, bitmap, timeline, sim, theme])
+  }, [current, size, paths, options, result, sheetW, sheetH, shift, ghost, bitmap, timeline, sim, theme])
 
   // PRJ-5: the thumbnail of a saved project is the whole sheet, whatever the zoom
   useEffect(() => {
@@ -412,7 +471,9 @@ export function Preview({
     setView(viewOf(scale, cx - (cx - current.x) * k, cy - (cy - current.y) * k))
   }
   const onPointerDown = (e: React.PointerEvent) => {
-    drag.current = { x: e.clientX, y: e.clientY, move: Boolean(onMove) && (moveMode || e.shiftKey) }
+    const sheet = Boolean(onMove) && (moveMode || e.shiftKey)
+    const layer = Boolean(onMoveCouche && couche) && (moveCouche || e.altKey)
+    drag.current = { x: e.clientX, y: e.clientY, move: layer && !e.shiftKey ? 'couche' : sheet ? 'sheet' : null }
     ;(e.target as Element).setPointerCapture(e.pointerId)
   }
   // PRE-5: grey of the processed image under the pointer
@@ -441,15 +502,22 @@ export function Preview({
     const dy = e.clientY - drag.current.y
     drag.current = { ...drag.current, x: e.clientX, y: e.clientY }
     if (drag.current.move) {
-      const base = shift ?? { dx: 0, dy: 0 }
-      setPending({ result, dx: base.dx + dx / current.scale, dy: base.dy + dy / current.scale })
+      const which = drag.current.move === 'couche' ? (couche ?? undefined) : undefined
+      const base = held && held.couche === which ? held : { dx: 0, dy: 0 }
+      setPending({ result, dx: base.dx + dx / current.scale, dy: base.dy + dy / current.scale, couche: which })
     } else {
       setView(viewOf(current.scale, current.x + dx, current.y + dy))
     }
   }
   const onPointerUp = () => {
-    if (onMove && drag.current?.move && shift && (shift.dx || shift.dy)) {
-      onMove(Math.round(shift.dx * 10) / 10, Math.round(-shift.dy * 10) / 10)
+    const move = drag.current?.move
+    if (held && (held.dx || held.dy)) {
+      if (move === 'sheet' && onMove && !held.couche) {
+        onMove(Math.round(held.dx * 10) / 10, Math.round(-held.dy * 10) / 10)
+      } else if (move === 'couche' && onMoveCouche && held.couche) {
+        const [dx, dy] = unplaced(result, held.dx, held.dy)
+        if (dx || dy) onMoveCouche(held.couche, dx, dy)
+      }
     }
     drag.current = null
   }
@@ -498,7 +566,7 @@ export function Preview({
       <div ref={wrapRef} className="preview-canvas">
         <canvas
           ref={canvasRef}
-          style={{ width: size.w, height: size.h, cursor: moveMode ? 'move' : undefined }}
+          style={{ width: size.w, height: size.h, cursor: moveMode || moveCouche ? 'move' : undefined }}
           onWheel={onWheel}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
