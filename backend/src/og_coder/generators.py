@@ -14,6 +14,7 @@ from typing import Literal
 
 import contourpy
 import numpy as np
+from numba import njit
 from pydantic import BaseModel
 from skan import Skeleton, summarize
 from skimage import morphology
@@ -168,9 +169,346 @@ SPURS = ParamSpec(
 PRUNE_PASSES = 3  # removing a spur can turn the branch it hung on into a new spur
 
 
+# Zhang-Suen thinning as scikit-image does it (BSD-3-Clause, skimage/morphology/
+# _skeletonize_various_cy.pyx): for each pattern of the 8 neighbours, 1 removes the pixel in
+# the first sub-step, 2 in the second, 3 in both. Neighbour bits: NW 1, N 2, NE 4, E 8,
+# SE 16, S 32, SW 64, W 128.
+_THIN_LUT = np.array(
+    [
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        1,
+        3,
+        0,
+        0,
+        3,
+        1,
+        1,
+        0,
+        1,
+        3,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        2,
+        0,
+        3,
+        0,
+        3,
+        3,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        3,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        0,
+        0,
+        3,
+        0,
+        2,
+        2,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        0,
+        0,
+        2,
+        0,
+        0,
+        0,
+        3,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        3,
+        0,
+        0,
+        0,
+        3,
+        0,
+        2,
+        0,
+        0,
+        0,
+        3,
+        1,
+        0,
+        0,
+        1,
+        3,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        3,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        2,
+        3,
+        1,
+        3,
+        0,
+        0,
+        1,
+        3,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        2,
+        3,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        3,
+        3,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        2,
+        2,
+        0,
+        0,
+        2,
+        0,
+        0,
+        0,
+    ],
+    dtype=np.uint8,
+)
+
+
+@njit(cache=True)
+def _neighbours(img: np.ndarray, r: int, c: int) -> int:
+    h, w = img.shape
+    code, bit = 0, 1
+    for dr, dc in ((-1, -1), (-1, 0), (-1, 1), (0, 1), (1, 1), (1, 0), (1, -1), (0, -1)):
+        rr, cc = r + dr, c + dc
+        if 0 <= rr < h and 0 <= cc < w and img[rr, cc]:
+            code |= bit
+        bit <<= 1
+    return code
+
+
+@njit(cache=True)
+def _thin_kernel(mask: np.ndarray, lut: np.ndarray) -> np.ndarray:
+    img = mask.copy()
+    h, w = img.shape
+    cand = np.empty((h * w, 2), np.int64)  # the pixels that may go: on the border of the ink
+    m = 0
+    for r in range(h):
+        for c in range(w):
+            if img[r, c] and _neighbours(img, r, c) != 255:
+                cand[m, 0], cand[m, 1] = r, c
+                m += 1
+    seen = np.zeros((h, w), np.bool_)
+    gone = np.empty((h * w, 2), np.int64)
+    nxt = np.empty((h * w, 2), np.int64)
+    changed = True
+    while changed:
+        changed = False
+        for step in (1, 2):
+            k = 0
+            for i in range(m):  # decided on the image as the sub-step found it
+                r, c = cand[i, 0], cand[i, 1]
+                if img[r, c] and lut[_neighbours(img, r, c)] & step:
+                    gone[k, 0], gone[k, 1] = r, c
+                    k += 1
+            if k == 0:
+                continue
+            changed = True
+            for i in range(k):
+                img[gone[i, 0], gone[i, 1]] = False
+            # next candidates: the ones still inked, and the ink around what went
+            n = 0
+            for i in range(m):
+                r, c = cand[i, 0], cand[i, 1]
+                if img[r, c] and not seen[r, c]:
+                    seen[r, c] = True
+                    nxt[n, 0], nxt[n, 1] = r, c
+                    n += 1
+            for i in range(k):
+                for dr in range(-1, 2):
+                    for dc in range(-1, 2):
+                        rr, cc = gone[i, 0] + dr, gone[i, 1] + dc
+                        if 0 <= rr < h and 0 <= cc < w and img[rr, cc] and not seen[rr, cc]:
+                            seen[rr, cc] = True
+                            nxt[n, 0], nxt[n, 1] = rr, cc
+                            n += 1
+            for i in range(n):
+                seen[nxt[i, 0], nxt[i, 1]] = False
+            cand, nxt = nxt, cand
+            m = n
+    return img
+
+
+def thin(mask: np.ndarray) -> np.ndarray:
+    """The same pixels as skimage's `skeletonize`, each sub-step visiting only the border of
+    the ink instead of the whole image: several times faster on thick strokes."""
+    return _thin_kernel(np.ascontiguousarray(mask, dtype=np.bool_), _THIN_LUT)
+
+
 def _centerline(gray: np.ndarray, zone: np.ndarray, v: dict[str, ParamValue]) -> list[Line]:
     mask = ink_mask(gray, zone, float(v["threshold"]), int(v["specks"]))
-    skel = morphology.skeletonize(mask)
+    skel = thin(mask)
     if skel.sum() < 2:
         return []
     min_len = float(v["spurs"])
