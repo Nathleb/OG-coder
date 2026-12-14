@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import subprocess
 import threading
@@ -39,4 +40,7 @@ def main() -> None:
     threading.Thread(target=warm, daemon=True).start()
     if not args.no_browser:
         threading.Timer(1.0, open_browser, [url]).start()
-    uvicorn.run(create_app(), host="127.0.0.1", port=args.port)
+    # a computation in a worker thread may not return for a long while: Ctrl+C waits at most
+    # two seconds for the open requests, then the process leaves without joining its threads
+    uvicorn.run(create_app(), host="127.0.0.1", port=args.port, timeout_graceful_shutdown=2)
+    os._exit(0)
