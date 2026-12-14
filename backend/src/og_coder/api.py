@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .calibration import PressureTest, pressure_test_gcode
-from .cleanup import CleanupResult, Step, place, placement_info, run_cleanup, simplify
+from .cleanup import CleanupResult, Step, place, placement_info, simplify
 from .compose import EXAMPLES, SKETCH_PREFIX, Example, random_example
 from .documents import Document, Source, load_with_limit
 from .effects import EffectSpec, effect_specs
@@ -339,7 +339,7 @@ def create_app(
     ) -> tuple[Source, CleanupResult]:
         src = source(req, profile, tick)
         sheet = (profile.width, profile.height)
-        return src, run_cleanup(src.drawing, req.cleanup, sheet, src.frame, tick)
+        return src, session(req.doc_id).cleaned(src, req.cleanup, sheet, tick)
 
     def record(
         req: ExportRequest,

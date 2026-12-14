@@ -22,7 +22,7 @@ import numpy as np
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from .cleanup import CleanupParams, Frame, placement
+from .cleanup import CleanupParams, CleanupResult, Frame, placement, run_cleanup
 from .colors import dominant_colors, nearest_color, to_lab
 from .compose import SELF, SKETCH_PREFIX, Couche, Drawn, compose, couche_rng
 from .effects import EFFECTS, Effect
@@ -179,6 +179,8 @@ class Document:
     _lab: _Lru = field(default_factory=_Lru)  # framed colour image and colour labels
     # loaded sketches and their drawings, and the drawing of each couche (CMP-1)
     _sketch: _Lru = field(default_factory=lambda: _Lru(64))
+    # the last cleanups: another view of the same settings (APE-7) reruns none of them
+    _cleaned: _Lru = field(default_factory=lambda: _Lru(4))
 
     def set_image(self, image: Image.Image | None, file: tuple[str, bytes] | None) -> None:
         """Attach another image to a sketch (GNR-4); what was computed from the old one goes."""
@@ -186,6 +188,25 @@ class Document:
         for name in ("_gray", "_png", "_params", "_lines", "_lab"):
             setattr(self, name, _Lru())
         self._sketch = _Lru(64)
+
+    def cleaned(
+        self, src: Source, params: CleanupParams, sheet: tuple[float, float], tick: Tick = no_tick
+    ) -> CleanupResult:
+        """The cleanup of a source, kept by the source's lines and the settings, so it holds
+        whatever the source was computed from (an edited sketch file included)."""
+        digest = hashlib.sha1()
+        for layer in src.drawing.layers:
+            meta = (layer.id, layer.name, layer.color, layer.servo, layer.feed)
+            digest.update(repr(meta).encode())
+            for line in layer.lines:
+                digest.update(np.ascontiguousarray(line).tobytes())
+                digest.update(b"|")
+        key = _key(digest.hexdigest(), params, list(sheet), src.frame)
+        result = self._cleaned.fetch(
+            key, lambda: run_cleanup(src.drawing, params, sheet, src.frame, tick)
+        )
+        assert isinstance(result, CleanupResult)
+        return result
 
     def gray(self, params: ImageParams) -> tuple[str, np.ndarray]:
         assert self.image is not None
