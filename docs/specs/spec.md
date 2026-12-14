@@ -220,7 +220,7 @@ L'aperçu montre exactement les tracés qui partiront dans le G-code, dessinés 
 Un projet se rouvre exactement dans l'état où on l'a laissé, et le carnet garde la trace de ce qui a marché sur le papier.
 
 - **PRJ-1** Un projet réunit l'entrée (image, SVG, G-code ou sketch) et tous les réglages, dans un dossier lisible : un fichier JSON et une copie de l'entrée.
-- **PRJ-2** Préréglages nommés, fournis (gravure hachurée, contours sur 3 niveaux, silhouette pleine, courbes de niveau, gravure tonale, ligne unique, pointillisme, spirale) et enregistrables par l'utilisateur.
+- **PRJ-2** Préréglages nommés, enregistrés par l'utilisateur à partir de ses propres réglages ; aucun n'est livré avec l'application (une technique et ses réglages par défaut tiennent déjà ce rôle).
 - **PRJ-3** Annuler et rétablir sur tous les réglages, y compris l'ajout ou la suppression d'un calque.
 - **PRJ-4** Carnet : chaque export enregistre ses réglages, les stylos, le papier et une note libre sur le rendu obtenu. Une photo du tracé peut y être jointe.
 - **PRJ-5** Projets récents listés à l'ouverture, avec une vignette de l'aperçu.

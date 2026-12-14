@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from .cleanup import CleanupParams
 from .compose import Couche
-from .documents import GeneratorChoice, LayerSettings, Pen
+from .documents import LayerSettings, Pen
 from .folders import projects_dir, slugify
 from .generators import ParamValue
 from .image import ImageParams
@@ -259,8 +259,9 @@ class ProjectStore:
 
 
 class Preset(BaseModel):
+    """PRJ-2: the user's own named settings; none is shipped."""
+
     name: str
-    builtin: bool = False
     cleanup: CleanupParams
     image: ImageParams
     layers: list[LayerSettings]
@@ -269,127 +270,6 @@ class Preset(BaseModel):
     @classmethod
     def _legacy(cls, data: Any) -> Any:
         return _layers_from_generator(data)
-
-
-def _builtin(
-    name: str,
-    layers: list[LayerSettings],
-    image: ImageParams,
-    cleanup: CleanupParams,
-) -> Preset:
-    return Preset(name=name, builtin=True, cleanup=cleanup, image=image, layers=layers)
-
-
-def _layer(name: str, *generators: GeneratorChoice, darker: float = 100) -> LayerSettings:
-    return LayerSettings(name=name, darker_than=darker, generators=list(generators))
-
-
-def _gen(generator_id: str, **params: ParamValue) -> GeneratorChoice:
-    return GeneratorChoice(id=generator_id, params=params)
-
-
-_PLACED = CleanupParams(fit=True, margin=15, min_length=0.5, merge_tolerance=0.2)
-
-BUILTIN_PRESETS = [
-    # the settings of the former chain (magick, autotrace, vpype)
-    _builtin(
-        "Ligne centrale brute",
-        [_layer("Calque 1", _gen("centerline", threshold=55, specks=0, spurs=0))],
-        ImageParams(resolution=1500),
-        _PLACED,
-    ),
-    _builtin(
-        "Ligne centrale nettoyée",
-        [_layer("Calque 1", _gen("centerline", threshold=55, specks=20, spurs=20))],
-        ImageParams(resolution=1500, blur=1),
-        _PLACED.model_copy(update={"group_tolerance": 0.3}),
-    ),
-    _builtin(
-        "Gravure hachurée",
-        [_layer("Hachures", _gen("hatching", angle=45, spacing=4, follow=True, crossed=True))],
-        # a strong blur keeps the hatches from breaking on every grain of the scan
-        ImageParams(resolution=800, blur=4),
-        _PLACED.model_copy(update={"group_tolerance": 0.5, "min_length": 1}),
-    ),
-    _builtin(
-        "Contours sur 3 niveaux",
-        [
-            _layer("Sombre", _gen("contours", threshold=25, specks=30)),
-            _layer("Moyen", _gen("contours", threshold=50, specks=30)),
-            _layer("Clair", _gen("contours", threshold=75, specks=30)),
-        ],
-        ImageParams(resolution=1000, blur=2),
-        _PLACED.model_copy(update={"smooth": 1, "simplify": 0.05, "min_length": 1}),
-    ),
-    _builtin(
-        "Silhouette pleine",
-        [
-            _layer(
-                "Silhouette",
-                _gen("contours", threshold=50, specks=50),
-                _gen("hatching", angle=45, spacing=4, follow=False, crossed=False),
-                darker=50,
-            )
-        ],
-        ImageParams(resolution=1000, blur=2),
-        _PLACED.model_copy(update={"smooth": 1, "simplify": 0.05, "min_length": 1}),
-    ),
-    _builtin(
-        "Courbes de niveau",
-        [_layer("Niveaux", _gen("levels", levels=12, low=10, high=90))],
-        ImageParams(resolution=800, blur=3),
-        _PLACED.model_copy(update={"smooth": 1, "simplify": 0.05, "min_length": 1}),
-    ),
-    _builtin(
-        "Gravure tonale",
-        [_layer("Hachures", _gen("tonal", angle=45, spacing=4, passes=4, lightest=85))],
-        ImageParams(resolution=900, blur=2),
-        _PLACED.model_copy(update={"group_tolerance": 0.3, "min_length": 1}),
-    ),
-    _builtin(
-        "Ligne unique",
-        [_layer("Trait", _gen("tsp", points=8000, gamma=1.8, jump=40))],
-        # the blur turns line work and dithered bitmaps into tones the points can follow
-        ImageParams(resolution=800, blur=2),
-        _PLACED,
-    ),
-    _builtin(
-        "Pointillisme",
-        [_layer("Points", _gen("stipple", points=12000, radius=0.8, gamma=1.6))],
-        ImageParams(resolution=800, blur=2),
-        _PLACED.model_copy(update={"min_length": 0, "merge_tolerance": 0}),
-    ),
-    _builtin(
-        "Spirale",
-        [_layer("Spirale", _gen("spiral", spacing=5, amplitude=2.2, frequency=25))],
-        ImageParams(resolution=800, blur=1),
-        _PLACED,
-    ),
-    _builtin(
-        "Trame de cercles",
-        [_layer("Trame", _gen("halftone", cell=12, rings=4, angle=45, spiral=True))],
-        ImageParams(resolution=800, blur=1),
-        _PLACED,
-    ),
-    _builtin(
-        "Gribouillis",
-        [_layer("Gribouillis", _gen("scribble", points=3000, loop=6, period=5, gamma=1.8))],
-        ImageParams(resolution=800, blur=2),
-        _PLACED,
-    ),
-    _builtin(
-        "Maillage",
-        [_layer("Maillage", _gen("mesh", points=2500, longest=40, gamma=1.6))],
-        ImageParams(resolution=800, blur=2),
-        _PLACED,
-    ),
-    _builtin(
-        "Relief",
-        [_layer("Relief", _gen("relief", spacing=6, amplitude=25, smooth=2))],
-        ImageParams(resolution=800, blur=1),
-        _PLACED,
-    ),
-]
 
 
 class PresetStore:
@@ -402,13 +282,11 @@ class PresetStore:
         return [Preset.model_validate(p) for p in json.loads(self.path.read_text("utf-8"))]
 
     def all(self) -> list[Preset]:
-        return BUILTIN_PRESETS + self.user()
+        return self.user()
 
     def save(self, preset: Preset) -> list[Preset]:
-        if any(p.name == preset.name for p in BUILTIN_PRESETS):
-            raise ValueError("Ce nom est celui d'un préréglage fourni.")
         presets = [p for p in self.user() if p.name != preset.name]
-        presets.append(preset.model_copy(update={"builtin": False}))
+        presets.append(preset)
         self._write(presets)
         return self.all()
 

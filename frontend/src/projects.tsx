@@ -1,6 +1,6 @@
-// Presets: named settings applied to any image. The ⋯ menu of the Tracés step starts from
-// one (a card picker, like the techniques'), saves the current settings as a preset or
-// deletes a personal one.
+// Presets (PRJ-2): the user's own named settings, applied to any image. The ⋯ menu of the
+// Tracés step starts from one (a card picker, like the techniques'), saves the current
+// settings as a preset or deletes one.
 import { useRef, useState } from 'react'
 import type { GeneratorSpec, Preset } from './api'
 import { MoreMenu } from './floating'
@@ -21,7 +21,7 @@ function presetItems(presets: Preset[], generators: GeneratorSpec[]): PickItem[]
       title:
         'Remplace les réglages d\'image et de calques. Le nettoyage déjà réglé et la mise en page ' +
         'restent ; un nettoyage jamais touché prend celui du préréglage. Ctrl+Z revient en arrière.',
-      group: p.builtin ? 'Livrés avec OG-coder' : 'Mes préréglages',
+      group: 'Mes préréglages',
       thumb: first ? techniqueThumb(first) : null,
     }
   })
@@ -42,7 +42,7 @@ export function TracesHead(props: {
   const head = useRef<HTMLDivElement>(null)
   const [picking, setPicking] = useState<HTMLElement | null>(null)
   const [name, setName] = useState('')
-  const own = props.presets.find((p) => p.name === props.chosen && !p.builtin)
+  const own = props.presets.find((p) => p.name === props.chosen)
   const save = () => {
     if (!name.trim()) return
     props.onSave(name.trim())
@@ -56,11 +56,9 @@ export function TracesHead(props: {
         <MoreMenu
         title="Préréglages"
         actions={[
-          {
-            label: 'Partir d\'un préréglage…',
-            disabled: props.presets.length === 0,
-            onClick: () => setPicking(head.current),
-          },
+          ...(props.presets.length > 0
+            ? [{ label: 'Partir d\'un de mes préréglages…', onClick: () => setPicking(head.current) }]
+            : []),
           { label: 'Enregistrer comme préréglage…', onClick: () => setNaming(true) },
           ...(own ? [{ label: `Supprimer le préréglage « ${own.name} »`, danger: true, onClick: () => props.onDelete(own.name) }] : []),
         ]}
@@ -93,7 +91,7 @@ export function TracesHead(props: {
       {picking && (
         <CardPicker
           anchor={picking}
-          title="Partir d'un préréglage"
+          title="Partir d'un de mes préréglages"
           tabs={[{ id: 'presets', label: 'Préréglages', items: presetItems(props.presets, props.generators) }]}
           value={props.chosen}
           onPick={(name) => {
