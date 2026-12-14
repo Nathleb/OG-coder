@@ -24,6 +24,7 @@ from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 
 from .model import Drawing, Line, line_length
+from .network import merge_network
 from .ordering import greedy_order
 from .progress import Tick, no_tick
 
@@ -430,8 +431,11 @@ class _Recorder:
         step.joined.append(joined or [])
 
 
-def _joins(lines: list[Line], tolerance: float) -> tuple[list[Line], list[Line]]:
-    out, joined = merge_lines_marked(lines, tolerance)
+def _joins(
+    lines: list[Line], tolerance: float, network: bool = False
+) -> tuple[list[Line], list[Line]]:
+    """End to end (NET-7), or through the network of the lines that touch (OPT-1)."""
+    out, joined = (merge_network if network else merge_lines_marked)(lines, tolerance)
     return out, [ln for ln, j in zip(out, joined, strict=True) if j]
 
 
@@ -462,7 +466,7 @@ def clean_lines(
         rec("min_length", "Longueur minimale", lines, removed=short)
     if params.merge_tolerance > 0:
         tick("Fusion", None)
-        lines, joined = _joins(lines, params.merge_tolerance)
+        lines, joined = _joins(lines, params.merge_tolerance, network=True)
         rec("merge", "Fusion", lines, joined=joined)
     return lines, overlapped + short
 

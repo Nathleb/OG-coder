@@ -185,7 +185,7 @@ Les petits points sont traités à trois niveaux (taches de l'image, tracés tro
 
 ### Optimisation avec vpype
 
-- **OPT-1** Fusion des tracés dont les extrémités se touchent (linemerge, tolérance réglable).
+- **OPT-1** Fusion des tracés qui se touchent (tolérance réglable) : bout à bout, et aussi quand le bout de l'un touche le milieu d'un autre. Chaque réseau de tracés qui se touchent est dessiné avec le moins de levées possible sans repasser deux fois sur le même trait, en allant au plus droit à chaque croisement.
 - **OPT-2** Ordre des tracés pour réduire les trajets à vide (linesort), avec inversion du sens si besoin, calque par calque.
 - **OPT-3** Point de départ des contours fermés choisi au plus près du tracé précédent (reloop).
 - **OPT-4** Statistiques par calque et au total : nombre de tracés et de levées, longueur tracée, longueur à vide, durée estimée (vitesses, temporisations du servo, pauses et séchages compris).
