@@ -498,3 +498,7 @@ def warm_up() -> None:
     gray = np.pad(np.zeros((16, 16), dtype=np.float32), 8, constant_values=1)
     for gen in GENERATORS.values():
         gen.generate(gray, {"spurs": 1})
+    from .cleanup import sort_lines  # OPT-2, compiled too
+
+    square = np.array([0, 1, 1 + 1j, 1j, 0])
+    sort_lines([square, square + 3, np.array([5, 6 + 1j])], 0j, True)
