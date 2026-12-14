@@ -24,6 +24,8 @@ from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 
 from .model import Drawing, Line, line_length
+from .network import merge_network
+from .ordering import greedy_order
 from .progress import Tick, no_tick
 
 SMOOTH_SIMPLIFY_MM = 0.02  # below what the pen can show
@@ -49,7 +51,7 @@ class CleanupParams(BaseModel):
     offset_y: float = Field(0.0, description="PLA-1: shift upwards (machine Y), mm")
     group_tolerance: float = Field(0.0, ge=0, description="NET-7: join ends closer than this, mm")
     smooth: int = Field(0, ge=0, le=5, description="NET-3: smoothing passes")
-    simplify: float = Field(0.0, ge=0, description="NET-3: simplification tolerance, mm")
+    simplify: float = Field(0.05, ge=0, description="NET-3: simplification tolerance, mm")
     overlap_tolerance: float = Field(0.0, ge=0, description="NET-4: 0 disables, mm")
     min_length: float = Field(0.0, ge=0, description="NET-2: shorter lines are removed, mm")
     merge_tolerance: float = Field(0.05, ge=0, description="OPT-1: linemerge tolerance, mm")
@@ -287,6 +289,26 @@ def simplify(line: Line, tolerance: float) -> Line:
     return xy[:, 0] + 1j * xy[:, 1] if len(xy) >= 2 else line
 
 
+def simplify_many(lines: list[Line], tolerance: float) -> list[Line]:
+    """`simplify` on every line, in one vectorised GEOS call: the same lines, many times
+    faster on tens of thousands of them."""
+    todo = [i for i, ln in enumerate(lines) if len(ln) >= 3]
+    if tolerance <= 0 or not todo:
+        return lines
+    pts = np.concatenate([lines[i] for i in todo])
+    index = np.repeat(np.arange(len(todo)), [len(lines[i]) for i in todo])
+    geoms = shapely.simplify(
+        shapely.linestrings(pts.real, pts.imag, indices=index), tolerance, preserve_topology=False
+    )
+    xy, owner = shapely.get_coordinates(geoms, return_index=True)
+    cuts = np.searchsorted(owner, np.arange(1, len(todo)))
+    out = list(lines)
+    for i, part in zip(todo, np.split(xy[:, 0] + 1j * xy[:, 1], cuts), strict=True):
+        if len(part) >= 2:
+            out[i] = part
+    return out
+
+
 def _parts(geom: BaseGeometry) -> list[LineString]:
     if geom.is_empty:
         return []
@@ -358,35 +380,26 @@ def sort_lines(lines: list[Line], start: complex, reloop: bool) -> tuple[list[Li
     n = len(lines)
     if not n:
         return lines, start
-    all_ends = _endpoints(lines)
-    used = np.zeros(n, dtype=bool)
-    pos = start
+    pts = np.concatenate(lines)
+    offsets = np.concatenate([[0], np.cumsum([len(ln) for ln in lines])])
+    closed = np.array([is_closed(ln) for ln in lines], dtype=bool)
+    rows, turns = greedy_order(
+        _endpoints(lines),
+        pts.real.copy(),
+        pts.imag.copy(),
+        offsets,
+        closed,
+        start.real,
+        start.imag,
+        reloop,
+    )
     out: list[Line] = []
-    tree_rows = np.arange(2 * n)
-    tree = cKDTree(all_ends)
-    stale = 0
-    while len(out) < n:
-        if stale > len(tree_rows) // 2:  # rebuild without the used lines
-            tree_rows = np.flatnonzero(~used[np.arange(2 * n) // 2])
-            tree = cKDTree(all_ends[tree_rows])
-            stale = 0
-        k = min(8, len(tree_rows))
-        while True:
-            _, hits = tree.query([pos.real, pos.imag], k=k)
-            rows = tree_rows[np.atleast_1d(hits)]
-            free = rows[~used[rows // 2]]
-            if len(free) or k == len(tree_rows):
-                break
-            k = min(4 * k, len(tree_rows))
-        row = int(free[0])
-        used[row // 2] = True
-        stale += 2
+    for row, k in zip(rows.tolist(), turns.tolist(), strict=True):
         line = lines[row // 2] if row % 2 == 0 else lines[row // 2][::-1]
-        if reloop and is_closed(line):
-            line = rotate_to_nearest(line, pos)
+        if k:
+            line = np.concatenate([line[k:-1], line[:k], line[k : k + 1]])
         out.append(line)
-        pos = line[-1]
-    return out, pos
+    return out, out[-1][-1]
 
 
 @dataclass
@@ -418,8 +431,11 @@ class _Recorder:
         step.joined.append(joined or [])
 
 
-def _joins(lines: list[Line], tolerance: float) -> tuple[list[Line], list[Line]]:
-    out, joined = merge_lines_marked(lines, tolerance)
+def _joins(
+    lines: list[Line], tolerance: float, network: bool = False
+) -> tuple[list[Line], list[Line]]:
+    """End to end (NET-7), or through the network of the lines that touch (OPT-1)."""
+    out, joined = (merge_network if network else merge_lines_marked)(lines, tolerance)
     return out, [ln for ln, j in zip(out, joined, strict=True) if j]
 
 
@@ -440,7 +456,7 @@ def clean_lines(
         # each smoothing pass doubles the points: always simplify a little after it
         tolerance = max(params.simplify, SMOOTH_SIMPLIFY_MM) if params.smooth else params.simplify
         tick("Lissage et simplification", None)
-        lines = [simplify(chaikin(ln, params.smooth), tolerance) for ln in lines]
+        lines = simplify_many([chaikin(ln, params.smooth) for ln in lines], tolerance)
         rec("smooth", "Lissage et simplification", lines)
     lines, overlapped = remove_overlaps(lines, params.overlap_tolerance, tick)
     if params.overlap_tolerance > 0:
@@ -450,7 +466,7 @@ def clean_lines(
         rec("min_length", "Longueur minimale", lines, removed=short)
     if params.merge_tolerance > 0:
         tick("Fusion", None)
-        lines, joined = _joins(lines, params.merge_tolerance)
+        lines, joined = _joins(lines, params.merge_tolerance, network=True)
         rec("merge", "Fusion", lines, joined=joined)
     return lines, overlapped + short
 

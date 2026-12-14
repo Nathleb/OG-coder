@@ -1624,8 +1624,24 @@ main.home-main > .error {
   overflow: auto;
 }
 
-.layer-toggle .layer-dot {
-  flex: none;
+.layer-pen-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.layer-pen-row .layer-toggle {
+  flex: 1;
+  min-width: 0;
+}
+.layer-pen-row input[type='color'] {
+  width: 26px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  background: none;
+}
+.layer-pen-row .pen-width {
+  width: 58px;
 }
 
 /* --- work area: one toolbar, the preview, the status bar ------------------------------------ */

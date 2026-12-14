@@ -100,8 +100,7 @@ export function LayersEditor(props: {
   onSeparate: (count: number) => Promise<void>
   selected: number
   onSelect: (index: number) => void
-  hidden: Record<number, boolean> // preview visibility, by layer id (its position from 1)
-  onToggleVisible: (id: number) => void
+  onToggleVisible: (id: number) => void // APE-3, by layer id (its position from 1)
   onCompare: (layer: number, technique: number | null) => void // every technique on the image
 }) {
   const { layers, generators } = props
@@ -112,7 +111,7 @@ export function LayersEditor(props: {
   const index = Math.min(Math.max(props.selected, 0), layers.length - 1)
   const layer = layers[index]
   const update = (i: number, next: LayerSettings) => props.onChange(layers.map((l, k) => (k === i ? next : l)))
-  const colorOf = (l: LayerSettings, i: number) => l.color ?? LAYER_COLORS[i % LAYER_COLORS.length]
+  const colorOf = (l: LayerSettings, i: number) => l.pen?.color || l.color || LAYER_COLORS[i % LAYER_COLORS.length]
 
   const setChoice = (g: number, next: GeneratorChoice) =>
     update(index, { ...layer, generators: layer.generators.map((c, k) => (k === g ? next : c)) })
@@ -136,7 +135,7 @@ export function LayersEditor(props: {
       <div className="outline" role="listbox" aria-label="Calques">
         {layers.map((l, i) => {
           const id = i + 1
-          const off = props.hidden[id] === true
+          const off = l.hidden === true
           return (
             <div
               key={i}
@@ -279,6 +278,28 @@ export function LayersEditor(props: {
               />
             )}
           </div>
+
+          <h3 className="inspector-sub">Stylo</h3>
+          <div className="field layer-color">
+            <span>Encre</span>
+            <input
+              type="color"
+              value={colorOf(layer, index)}
+              onChange={(e) => update(index, { ...layer, pen: { ...layer.pen, color: e.target.value } })}
+              aria-label="Couleur de l'encre"
+              title="La couleur du stylo dans l'aperçu"
+            />
+          </div>
+          <NumberField
+            label="Largeur de la pointe"
+            unit="mm"
+            step={0.05}
+            min={0.05}
+            max={5}
+            value={layer.pen?.width ?? 0}
+            onChange={(v) => update(index, { ...layer, pen: { ...layer.pen, width: v > 0 ? v : null } })}
+            help="La largeur du trait de ce stylo, pour juger la densité dans l'aperçu. 0 : la largeur de l'aperçu (menu ⋯ de la barre)."
+          />
 
           <h3 className="inspector-sub">Techniques</h3>
           {layer.generators.map((choice, g) => {

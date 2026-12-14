@@ -40,6 +40,25 @@ function Placeholder({ seed }: { seed: string }) {
   )
 }
 
+/** The thumbnail of the random composition card: a die. */
+function DiceThumb() {
+  const dots = [
+    [38, 22],
+    [58, 42],
+    [48, 32],
+    [58, 22],
+    [38, 42],
+  ]
+  return (
+    <svg viewBox="0 0 96 64" className="card-thumb placeholder" aria-hidden="true">
+      <rect x="30" y="14" width="36" height="36" rx="7" fill="none" stroke="currentColor" strokeWidth="1.6" />
+      {dots.map(([x, y]) => (
+        <circle key={`${x}-${y}`} cx={x} cy={y} r="2.6" fill="currentColor" />
+      ))}
+    </svg>
+  )
+}
+
 export function Home(props: {
   accept: string
   projects: ProjectInfo[]
@@ -51,6 +70,7 @@ export function Home(props: {
   onOpenSketch: (name: string) => void
   onNewSketch: (kind: SketchKind) => void
   onExample: (example: CompositionExample) => void
+  onRandom: () => void
 }) {
   const [showAll, setShowAll] = useState(false)
   const index = useThumbIndex()
@@ -163,12 +183,22 @@ export function Home(props: {
           </section>
         )}
 
-        {props.examples.length > 0 && (
-          <section>
+        <section>
             <div className="home-head">
               <h2>Exemples de composition</h2>
             </div>
             <div className="card-grid">
+              <div className="card">
+                <button
+                  className="card-open"
+                  onClick={props.onRandom}
+                  title="Une composition tirée au hasard parmi les effets et les modificateurs : chaque clic en tire une autre"
+                >
+                  <DiceThumb />
+                  <strong>Au hasard</strong>
+                  <small className="muted clamp">Des couches, des effets et des modificateurs tirés au hasard.</small>
+                </button>
+              </div>
               {props.examples.map((ex) => {
                 const id = index ? thumbId(index, 'examples', ex.name) : null
                 return (
@@ -186,7 +216,6 @@ export function Home(props: {
               })}
             </div>
           </section>
-        )}
       </div>
     </div>
   )

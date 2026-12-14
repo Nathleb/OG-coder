@@ -12,7 +12,7 @@ from numba import njit, prange
 
 @njit(cache=True, parallel=True)
 def _gray_scott_step(
-    a: np.ndarray, b: np.ndarray, a2: np.ndarray, b2: np.ndarray, feed: float, kill: float
+    a: np.ndarray, b: np.ndarray, a2: np.ndarray, b2: np.ndarray, feed: np.ndarray, kill: np.ndarray
 ) -> None:
     h, w = a.shape
     for i in prange(h):
@@ -32,17 +32,25 @@ def _gray_scott_step(
                 + 0.05 * (b[im, jm] + b[im, jp] + b[ip, jm] + b[ip, jp])
             )
             abb = a[i, j] * b[i, j] * b[i, j]
-            na = a[i, j] + la - abb + feed * (1.0 - a[i, j])
-            nb = b[i, j] + 0.5 * lb + abb - (kill + feed) * b[i, j]
+            f = feed[i, j]
+            na = a[i, j] + la - abb + f * (1.0 - a[i, j])
+            nb = b[i, j] + 0.5 * lb + abb - (kill[i, j] + f) * b[i, j]
             a2[i, j] = min(1.0, max(0.0, na))
             b2[i, j] = min(1.0, nb) if nb > 1e-20 else 0.0  # no slow subnormals
 
 
 def gray_scott(
-    a: np.ndarray, b: np.ndarray, feed: float, kill: float, steps: int
+    a: np.ndarray,
+    b: np.ndarray,
+    feed: float | np.ndarray,
+    kill: float | np.ndarray,
+    steps: int,
 ) -> tuple[np.ndarray, np.ndarray]:
     """`steps` steps of the Gray-Scott reaction-diffusion (after K. Sims): A feeds, B eats A
-    and dies. 3x3 Laplacian, diffusion 1 and 0.5, borders reflected."""
+    and dies. 3x3 Laplacian, diffusion 1 and 0.5, borders reflected. Feed and kill are one
+    value, or one per cell, so that the pattern changes across the grid."""
+    feed = np.ascontiguousarray(np.broadcast_to(np.asarray(feed, np.float64), a.shape))
+    kill = np.ascontiguousarray(np.broadcast_to(np.asarray(kill, np.float64), a.shape))
     a2, b2 = np.empty_like(a), np.empty_like(b)
     if _gray_scott_run(a, b, a2, b2, feed, kill, steps):
         return a2, b2
@@ -55,8 +63,8 @@ def _gray_scott_run(
     b: np.ndarray,
     a2: np.ndarray,
     b2: np.ndarray,
-    feed: float,
-    kill: float,
+    feed: np.ndarray,
+    kill: np.ndarray,
     steps: int,
 ) -> bool:
     """Steps back and forth between the two buffers; True if the result is in a2, b2."""

@@ -31,7 +31,8 @@ Le G-code produit suit le profil déjà validé sur la machine, et aucun fichier
 
 - **MAC-1** L'export est refusé, avec un message, si une coordonnée sort de la feuille ou de la zone utile.
 - **MAC-2** Chaque suite de G1 est précédée d'un M3 et suivie d'un M5 avant le G0 suivant.
-- **MAC-3** Le profil machine est modifiable et enregistré. Plusieurs profils peuvent coexister, pour une autre machine ou un autre firmware.
+- **MAC-3** Le profil machine est modifiable et enregistré. Plusieurs profils peuvent coexister, pour une autre machine ou un autre firmware. Le profil donne aussi le S maximal du servo ($30).
+- **MAC-4** Un fichier d'essai de pression, pour le profil actif : trois traits de 120 mm étiquetés A, B, C. A fait varier S sur chaque G1, de S min à S max puis retour, et demande le mode laser $32=1. B change S par M3 tous les 10 mm sans lever le stylo. C est tracé au stylo baissé du profil. Il passe le validateur et n'entre pas au carnet.
 
 ## Flux de travail
 
@@ -54,11 +55,11 @@ Toute entrée devient soit une image en niveaux de gris, soit directement des tr
 
 ### Entrées
 
-- **ENT-1** Import d'une image par bouton ou glisser-déposer : PNG, JPG, WebP, BMP, TIFF. Les zones transparentes sont traitées comme du blanc.
+- **ENT-1** Import d'une image par bouton ou glisser-déposer : PNG, JPG, WebP, BMP, TIFF. Les zones transparentes sont hors du dessin : aucune technique n'y trace, et leur bord ne compte pas comme un saut de gris (une courbe de niveau ne s'y empile pas). Les couleurs (GEN-12) et l'image donnée à un sketch les comptent comme du blanc.
 - **ENT-2** Import d'un SVG : chaque groupe de premier niveau devient un calque, les courbes sont converties en polylignes à 0,1 mm près.
 - **ENT-3** Import d'un G-code : les G1 tracés entre un M3 et un M5 (ou sous un Z de travail) deviennent des polylignes, les G0 sont ignorés. Le fichier peut ensuite être nettoyé, réordonné, replacé et réexporté avec le profil machine.
 - **ENT-4** Feuille vide : point de départ d'un générateur sans image.
-- **ENT-5** Recadrage rectangulaire, rotation par quart de tour, miroir horizontal et vertical.
+- **ENT-5** Recadrage en traçant un cadre sur l'image dans l'aperçu (poignées, déplacement), rotation par quart de tour, miroir horizontal et vertical.
 - **ENT-6** Retirée. La chaîne externe magick, autotrace, vpype est remplacée par les étapes intégrées (ENT-1, PRE-1 à PRE-6, GEN-6, GEN-10).
 
 ### Pré-traitement de l'image
@@ -86,6 +87,7 @@ Un calque correspond à un stylo et à un passage de la machine. Le stylo choisi
 - **CAL-2** Changement de stylo : quand deux calques successifs utilisent des stylos différents, le G-code insère M5, un retour à la position de changement, un commentaire qui nomme le stylo suivant, puis M0.
 - **CAL-3** Séchage : si le stylo du calque terminé a un temps de séchage, le G-code insère G4 P de cette durée avant le calque suivant.
 - **CAL-4** Deux calques consécutifs avec le même stylo s'enchaînent sans pause, et vpype peut les ordonner ensemble.
+- **CAL-5** Un calque peut fixer sa valeur S de M3 et sa vitesse de tracé ; sans elles, celles du profil machine s'appliquent. Un sketch les donne pour chacun de ses calques ; une couche qui garde les calques de son effet les garde, une couche qui force un calque les abandonne. La durée estimée et la simulation suivent la vitesse du calque.
 
 ### Papier
 
@@ -98,11 +100,11 @@ Un générateur est un module qui déclare ses paramètres et renvoie des polyli
 
 ### Règles communes
 
-- **GEN-1** Chaque paramètre déclare son nom, son type, ses bornes, son pas, sa valeur par défaut et son unité.
+- **GEN-1** Chaque paramètre déclare son nom, son type, ses bornes, son pas, sa valeur par défaut et son unité. Un paramètre entier peut nommer ses valeurs : l'interface montre alors une liste de choix. Un paramètre peut être un texte, jusqu'à 100 000 caractères ; il se remplit aussi d'un fichier texte (.txt), choisi ou déposé sur le champ.
 - **GEN-2** Un générateur est déterministe : même entrée, mêmes paramètres et même graine donnent le même résultat.
-- **GEN-3** Un calque peut cumuler plusieurs générateurs, par exemple des contours et des hachures.
+- **GEN-3** Un calque peut cumuler plusieurs générateurs, par exemple des contours et des hachures. Les techniques, effets et modificateurs se choisissent sur des vignettes regroupées par famille, avec une recherche sur le nom et la description, sans tenir compte des accents ; Entrée choisit le premier résultat.
 - **GEN-4** La zone d'un calque est une bande de gris (plus sombre que A et plus claire que B), pour réserver une technique aux tons moyens par exemple.
-- **GEN-5** Un calcul de plus d'une seconde affiche sa progression et peut être annulé.
+- **GEN-5** Un calcul de plus d'une seconde affiche sa progression et peut être annulé. Un sketch en cours de dessin s'arrête aussi à l'annulation, même au milieu d'une boucle de son propre code. Le chargement d'un sketch est limité à 10 s et son dessin à 120 s, pour qu'une boucle sans fin ne bloque pas l'application.
 
 ### Générateurs à partir d'une image
 
@@ -121,6 +123,13 @@ Un générateur est un module qui déclare ses paramètres et renvoie des polyli
 | **GEN-16** | Spirale | une seule spirale depuis un centre, qui ondule plus fort dans les sombres | pas, amplitude, fréquence, blanc laissé vide, centre | ensuite |
 | **GEN-17** | Remplissage concentrique | zones plus sombres qu'un seuil, remplies de contours parallèles à leur bord | seuil, espacement, nombre de contours max | ensuite |
 | **GEN-18** | Hachures tonales | une à quatre directions de hachures, ajoutées à mesure que le gris fonce, comme en gravure | angle, espacement, nombre de séries, blanc laissé vide | ensuite |
+| **GEN-19** | Trame de cercles | grille de disques plus grands dans les sombres, remplis de cercles ou d'une spirale | maille, cercles max, angle, en spirale, rangs décalés, contraste, blanc laissé vide | ensuite |
+| **GEN-20** | Gribouillis | trait continu en boucles, plus larges dans les sombres, qui passe par les points du pointillisme | points, taille des boucles, avance par boucle, saut max | ensuite |
+| **GEN-21** | Maillage | les points du pointillisme reliés en triangles, ou en cellules | points, cellules, arête max | ensuite |
+| **GEN-22** | Relief | lignes horizontales soulevées par les sombres, lignes cachées effacées | espacement, hauteur, douceur, lignes cachées | ensuite |
+| **GEN-23** | Traits au plus sombre | des gribouillis partent du plus sombre et vont vers les pixels les plus foncés en les éclaircissant, comme un croquis au crayon ; peu de levées | densité, longueur min et max des traits, essais d'angle, longueur des gribouillis, écart toléré, effacement et rayon, tonalité, directionnalité, courbes, graine | ensuite |
+| **GEN-24** | Formes sur points | une forme (cercle, carré, triangle, étoile, croix, ×, spirale, au hasard) sur chaque point du pointillisme, plus grande et plus remplie dans les sombres | points, forme, taille min et max, remplissage, rotation (alignée, au hasard, selon le dégradé), graine | ensuite |
+| **GEN-25** | Aplats | la zone du calque (bande de gris ou couleur séparée) remplie d'une couleur unie au feutre ou au surligneur : allers-retours de la largeur de la pointe, qui restent dans la forme, avec très peu de levées ; chaque couleur a son aplat | largeur de la pointe (mm), chevauchement, angle, contour, seuil, taches minimales (mm²) | ensuite |
 
 Précisions sur GEN-14 à GEN-18 :
 
@@ -137,14 +146,20 @@ Précisions sur GEN-14 à GEN-18 :
 - **GNR-2** Les sketches sont rangés dans un dossier du projet. Un fichier modifié est rechargé et recalculé automatiquement.
 - **GNR-3** Les paramètres d'un sketch apparaissent comme curseurs, avec un bouton pour tirer une nouvelle graine.
 - **GNR-4** Un sketch peut aussi recevoir l'image du projet, pour mêler génératif et image.
-- **GNR-5** Une galerie de départ : champ de flux sur bruit, spirales, grille déformée, cercles concentriques perturbés.
+- **GNR-5** Une galerie de départ : champ de flux sur bruit, spirales, grille déformée, cercles concentriques perturbés (plusieurs groupes, en grille ou au hasard, qui se cachent), harmonographe, tuiles de Truchet, et trois shaders : interférences, métaballes, nuages tordus. S'y ajoutent deux mires :
+  - une mire de calibration : une ligne par valeur S, une colonne par vitesse ; chaque case est un calque à son S et sa vitesse (carré hachuré, trait, cercle, zigzag) ; les étiquettes sont tracées d'abord ; un cadre de la zone utile avec des croix d'angle est en option ;
+  - une mire d'aplats au feutre : des carrés remplis, une colonne par chevauchement, une ligne par angle (0°, 45°, 90°) et une avec contour ; chaque carré est un calque à sa vitesse, les étiquettes sont sur le calque 1.
+- **GNR-6** La galerie livrée suit les mises à jour : un nouveau sketch arrive dans le dossier, une copie jamais modifiée prend la nouvelle version ; une copie modifiée ou supprimée n'est pas touchée.
+- **GNR-7** L'atelier a un éditeur de code du sketch, à côté du dessin. Une pause dans la frappe enregistre le fichier et recalcule le dessin. Une erreur est signalée sur sa ligne. Un aide-mémoire et la complétion insèrent les fonctions des sketches et l'appel de chaque technique.
+- **GNR-8** Un sketch peut être un shader : une fonction donne le gris de chaque point de la feuille, et une technique des tracés (GEN-6 à GEN-25) le dessine comme une image. Un nouveau sketch part d'une feuille vide ou d'un shader.
 
 ### Composition de l'atelier
 
 - **CMP-1** Un sketch peut recevoir des couches, empilées comme les calques d'un logiciel de dessin, la première de la liste par-dessus. Chaque couche trace un effet : le sketch ouvert, un autre sketch du dossier ou un effet intégré, avec ses réglages, une graine propre ajoutée à celle du sketch, et un calque de sortie. Son mode dit comment elle se combine avec les couches du dessous : tracer ; tracer et cacher le dessous sous sa surface ; masque qui garde le dessous dans sa surface ; masque qui efface le dessous dans sa surface. La surface d'une couche est l'intérieur de ses formes fermées et l'épaisseur de ses traits (un texte : ses traits seuls), élargie ou rétrécie d'un écart. Une couche peut être masquée ou repliée. Ctrl+Z annule.
-- **CMP-2** Effets intégrés : forme (cercle, polygone, étoile, cœur, rectangle, goutte), zones d'un gris, trame (lignes, grille, cercles, spirale, rayons, zigzag, vagues, hexagones, damier), spirographe, labyrinthe ; texte en polices d'un seul trait, texte sur un chemin (spirale, cercles, vagues), mosaïque de caractères (pavage carré, en briques, hexagonal ou en cercles ; caractère au hasard, dans l'ordre ou selon le gris ; rotation), art ASCII, portrait typographique ; réaction-diffusion, croissance différentielle, attracteur étrange, ramifications ; empilement de cercles, subdivision ; gris tracé par une technique des tracés. Un effet qui suit un gris lit l'image jointe ou un motif calculé (bruit, nuages, anneaux, dégradés, interférences, métaballes, cellules).
-- **CMP-3** Modificateurs d'une couche, appliqués dans l'ordre de sa liste : déformation par bruit, tourbillon, ondulation, loupe, enroulement polaire, transformation, répétition, kaléidoscope, symétrie, main levée, pointillés, gras, remplissage des formes fermées (hachures, croisées, contours concentriques, points), cadre.
+- **CMP-2** Effets intégrés : forme (cercle, polygone, étoile, cœur, rectangle, goutte), zones d'un gris, trame (lignes, grille, cercles, spirale, rayons, zigzag, vagues, hexagones, damier), spirographe, labyrinthe ; texte en polices d'un seul trait, texte sur un chemin (spirale, cercles, vagues), mosaïque de caractères (pavage carré, en briques, hexagonal ou en cercles ; caractère au hasard, dans l'ordre ou selon le gris ; rotation), art ASCII, portrait typographique ; réaction-diffusion, croissance différentielle, attracteur étrange, ramifications ; empilement de cercles, subdivision ; gris tracé par une technique des tracés. Un effet qui suit un gris lit l'image jointe ou un motif calculé (bruit, nuages, anneaux, dégradés, interférences, métaballes, cellules). S'y ajoutent des grilles (carrés qui se dérèglent vers le bas, arcs tournants, quarts de cercle, cubes et rubans isométriques, maillage qui pulse depuis son centre, surface en vagues, les pleins hachurés) et des tranches : la feuille coupée en cellules, en bandes ou en rayons, chaque tranche tracée par une autre technique des tracés tirée au hasard, sur un stylo tiré au hasard parmi N. La réaction-diffusion peut prendre un autre motif là où le gris suivi est sombre, mêlé au premier dans les gris moyens. Les effets de texte proposent, en plus des polices Hershey (sans accents), des polices SVG d'un seul trait (EMS, licence SIL OFL) qui dessinent les accents du français. Une taille donne la même hauteur de capitales dans toutes les polices ; un caractère absent d'une police est dessiné sans son accent.
+- **CMP-3** Modificateurs d'une couche, appliqués dans l'ordre de sa liste : déformation par bruit, tourbillon, ondulation, loupe, enroulement polaire, transformation, répétition, kaléidoscope, symétrie, main levée, pointillés, gras, remplissage des formes fermées (hachures, croisées, contours concentriques, points), cadre. Le remplissage propose aussi l'aplat au feutre (largeur de la pointe, chevauchement, angle, contour) : des allers-retours qui restent dans la forme, en un seul trait par morceau. S'y ajoutent : pavage en miroir (la part du dessin dans un triangle ou un carré reflétée de tuile en tuile sur toute la feuille, plis tracés en option) ; encre négative (les traits épaissis dont seul le bord est tracé, en points d'encre, d'un trait ou en tirets, avec un désordre) ; coordonnées (un repère tous les N mm de tracé, cercle pointé ou croix, et sa position X depuis la gauche, Y depuis le bas de la feuille, écrite à côté).
 - **CMP-4** Des exemples de compositions se chargent en un clic. Un nouveau sketch peut partir d'une composition vide. Le code d'un sketch appelle aussi les effets et le texte (`sheet.effect`, `sheet.text`) et déclare sa surface pour les masques (`sheet.set_region`).
+- **CMP-5** Une composition au hasard : une à trois couches d'effets intégrés, celle du bas tracée, les autres tracées, couvrantes ou en masque, chacune avec zéro à deux modificateurs, leurs réglages tirés autour de leur valeur par défaut sans alourdir le calcul (les réglages qui le rallongent ne montent pas, une case ou un pas ne descend pas). Elle s'ouvre depuis l'accueil comme un exemple, ou remplace les couches du sketch ouvert (Ctrl+Z revient en arrière). Chaque tirage en donne une autre ; une même graine donne la même.
 
 ## Nettoyage, placement et optimisation
 
@@ -163,13 +178,14 @@ Les petits points sont traités à trois niveaux (taches de l'image, tracés tro
 
 ### Placement
 
-- **PLA-1** Taille du dessin en pourcentage de la zone utile ou en mm, décalage horizontal et vertical, rotation libre, alignement (centré, coins).
+- **PLA-1** Taille du dessin en pourcentage de sa propre taille ou par sa largeur en mm, décalage horizontal et vertical, rotation libre, alignement (centré, bords, coins).
 - **PLA-2** Déplacement et redimensionnement à la main dans l'aperçu, avec mise à jour des valeurs numériques.
 - **PLA-3** Alerte visible dès qu'un tracé sort de la feuille ou des marges, et export refusé (MAC-1).
+- **PLA-4** Deux modes de taille : ajuster à la feuille (marges et alignement) ou taille libre ; déplacer le dessin ou saisir une taille ou un décalage passe en taille libre sans le faire bouger.
 
 ### Optimisation avec vpype
 
-- **OPT-1** Fusion des tracés dont les extrémités se touchent (linemerge, tolérance réglable).
+- **OPT-1** Fusion des tracés qui se touchent (tolérance réglable) : bout à bout, et aussi quand le bout de l'un touche le milieu d'un autre. Chaque réseau de tracés qui se touchent est dessiné avec le moins de levées possible sans repasser deux fois sur le même trait, en allant au plus droit à chaque croisement.
 - **OPT-2** Ordre des tracés pour réduire les trajets à vide (linesort), avec inversion du sens si besoin, calque par calque.
 - **OPT-3** Point de départ des contours fermés choisi au plus près du tracé précédent (reloop).
 - **OPT-4** Statistiques par calque et au total : nombre de tracés et de levées, longueur tracée, longueur à vide, durée estimée (vitesses, temporisations du servo, pauses et séchages compris).
@@ -184,10 +200,10 @@ L'aperçu montre exactement les tracés qui partiront dans le G-code, dessinés 
 - **APE-2** Zoom et déplacement de la vue, et une vue à l'échelle 1 où 1 mm à l'écran vaut 1 mm sur le papier, pour juger la densité.
 - **APE-3** Calques masquables un par un, trajets à vide affichables.
 - **APE-4** Simulation : lecture animée du tracé dans l'ordre réel, avec un curseur de temps et les pauses de changement de stylo.
-- **APE-5** Instantané : garder un réglage pour le comparer côte à côte avec le réglage en cours.
+- **APE-5** Instantané : garder un réglage pour le comparer côte à côte avec le réglage en cours. Les deux côtés montrent la même vue (dessin ou étape), avec le même zoom et le même déplacement, et leurs nombres clés.
 - **APE-6** Mise à jour en moins d'une seconde pour les contours et les hachures à 600 px.
 - **APE-7** Vue par étape : l'aperçu montre la sortie de chaque étape (image pré-traitée, tracés vectorisés, nettoyage, optimisation) avec ses compteurs. Ce qu'une étape supprime ou fusionne apparaît en couleur.
-- **APE-8** Variantes : une grille d'aperçus réduits du même document, un par préréglage ou par valeur d'un paramètre choisi (par exemple le seuil de 30 à 70 %) ; un clic adopte la variante, qui reste ensuite réglable champ par champ.
+- **APE-8** Variantes : une grille d'aperçus réduits du même document, un par préréglage ou par valeur d'un paramètre choisi (par exemple le seuil de 30 à 70 %) ; un clic adopte la variante, qui reste ensuite réglable champ par champ. La variante des réglages en cours est signalée ; adopter une variante peut s'annuler, et un préréglage garde la mise en page et un nettoyage déjà réglé. Fermer la grille des variantes, ou en ouvrir une autre, arrête la vignette en cours de calcul.
 - **APE-9** Plein écran : l'aperçu occupe tout l'écran, sans barre ni panneaux, avec ses commandes de zoom et de lecture ; la touche F l'ouvre et la referme, Échap le referme.
 
 ### Export
@@ -197,6 +213,7 @@ L'aperçu montre exactement les tracés qui partiront dans le G-code, dessinés 
 - **EXP-3** SVG avec un groupe par calque, relisible par vpype et Inkscape.
 - **EXP-4** PNG de l'aperçu, pour garder une trace ou partager.
 - **EXP-5** Chaque export passe par le validateur de G-code (MAC-1, MAC-2). En cas d'erreur, rien n'est écrit.
+- **EXP-6** Avant l'export, une liste de contrôle montre si le dessin tient dans la feuille, le nombre de tracés courts au-delà du seuil d'alerte, le profil machine et le verdict du validateur ; chaque problème a son bouton de correction, et l'export G-code reste désactivé, avec sa raison, tant que le validateur le refuserait.
 
 ## Projets et préréglages
 
@@ -207,6 +224,7 @@ Un projet se rouvre exactement dans l'état où on l'a laissé, et le carnet gar
 - **PRJ-3** Annuler et rétablir sur tous les réglages, y compris l'ajout ou la suppression d'un calque.
 - **PRJ-4** Carnet : chaque export enregistre ses réglages, les stylos, le papier et une note libre sur le rendu obtenu. Une photo du tracé peut y être jointe.
 - **PRJ-5** Projets récents listés à l'ouverture, avec une vignette de l'aperçu.
+- **PRJ-6** Tout document ouvert devient un projet, enregistré automatiquement à chaque pause dans les réglages, avec l'image jointe d'un sketch ; le dernier projet ouvert se rouvre au lancement. Un écran d'accueil propose de déposer un fichier, de créer un sketch, d'ouvrir la mire de calibration, les projets récents, la galerie et les exemples, avec leurs vignettes.
 
 ## Architecture technique
 
@@ -225,7 +243,7 @@ Le frontend envoie les réglages ; le backend renvoie des tracés en millimètre
 
 Le G-code est la seule sortie qui peut abîmer la machine ou le papier, donc il est vérifié par un validateur à chaque export et par des fichiers de référence en intégration continue.
 
-- **TST-1** Validateur de G-code, partagé entre l'export et les tests : coordonnées dans la feuille (MAC-1), alternance M3 / G1 / M5 (MAC-2), aucune commande hors du profil, vitesse présente, fin stylo levé.
+- **TST-1** Validateur de G-code, partagé entre l'export et les tests : coordonnées dans la feuille (MAC-1), alternance M3 / G1 / M5 (MAC-2), aucune commande hors du profil, vitesse présente, fin stylo levé, valeur S entre 0 et le S maximal du profil, vitesse F strictement positive.
 - **TST-2** Tests des générateurs sur des images de synthèse : un carré noir donne un seul contour fermé de périmètre attendu, une image blanche ne donne aucun tracé, un dégradé donne des hachures dont la densité suit le gris.
 - **TST-3** Propriétés vérifiées sur toutes les sorties : aucun tracé hors feuille, aucun tracé plus court que la longueur minimale, même résultat à même entrée (GEN-2).
 - **TST-4** Fichiers de référence : une image et un préréglage donnent un G-code attendu, comparé à chaque modification.
@@ -265,34 +283,36 @@ Le lot 1 rend visible et nettoyable ce que produit la chaîne actuelle, le lot 2
 
 ### Lot 1 : voir et nettoyer
 
-- [ ] Socle : backend Python (uv, FastAPI, pytest), frontend Vite, React et TypeScript, CI, CLAUDE.md, structure et lancement (ARC-1, ARC-4 à ARC-6, TST-6, TST-7)
-- [ ] Import d'un SVG ou d'un G-code, aperçu des tracés et statistiques (ENT-2, ENT-3, APE-1 à APE-3, OPT-4)
-- [ ] Repérage des petits tracés : compteur, mise en évidence, histogramme des longueurs (NET-5, NET-6)
-- [ ] Nettoyage interactif avec le compte avant et après : longueur minimale, regroupement, simplification, segments superposés, ordre (NET-2 à NET-4, NET-7, OPT-1 à OPT-3, TST-3)
-- [ ] Objectif de nombre de levées (NET-8)
-- [ ] Profil machine, validateur, export G-code et SVG (MAC-1 à MAC-3, TST-1, TST-4, EXP-1, EXP-3, EXP-5)
+- [x] Socle : backend Python (uv, FastAPI, pytest), frontend Vite, React et TypeScript, CI, CLAUDE.md, structure et lancement (ARC-1, ARC-4 à ARC-6, TST-6, TST-7)
+- [x] Import d'un SVG ou d'un G-code, aperçu des tracés et statistiques (ENT-2, ENT-3, APE-1 à APE-3, OPT-4)
+- [x] Repérage des petits tracés : compteur, mise en évidence, histogramme des longueurs (NET-5, NET-6)
+- [x] Nettoyage interactif avec le compte avant et après : longueur minimale, regroupement, simplification, segments superposés, ordre (NET-2 à NET-4, NET-7, OPT-1 à OPT-3, TST-3)
+- [x] Objectif de nombre de levées (NET-8)
+- [x] Profil machine, validateur, export G-code et SVG (MAC-1 à MAC-3, TST-1, TST-4, EXP-1, EXP-3, EXP-5)
 
 ### Lot 2 : de l'image aux tracés, sans outil externe
 
-- [ ] Import d'image et pré-traitement intégrés, pour se passer de magick (ENT-1, PRE-1, PRE-3, PRE-4)
-- [ ] Contours par seuil intégrés (GEN-1, GEN-2, GEN-6, NET-1, APE-6, TST-2, TST-5)
-- [ ] Ligne centrale intégrée, pour remplacer autotrace (GEN-10, ARC-3)
-- [ ] Vue par étape : image pré-traitée, tracés vectorisés, nettoyage, optimisation, et ce que chaque étape ajoute ou retire (APE-7, ARC-2)
+- [x] Import d'image et pré-traitement intégrés, pour se passer de magick (ENT-1, PRE-1, PRE-3, PRE-4)
+- [x] Contours par seuil intégrés (GEN-1, GEN-2, GEN-6, NET-1, APE-6, TST-2, TST-5)
+- [x] Ligne centrale intégrée, pour remplacer autotrace (GEN-10, ARC-3)
+- [x] Vue par étape : image pré-traitée, tracés vectorisés, nettoyage, optimisation, et ce que chaque étape ajoute ou retire (APE-7, ARC-2)
 
 ### Ensuite : la matière et les techniques
 
 - [ ] Stylos, calques, changement de stylo et séchage (STY-1 à STY-3, CAL-1 à CAL-4, EXP-2)
 - [ ] Papier et placement complet (PAP-1, PAP-2, PLA-1 à PLA-3)
-- [ ] Hachures, courbes de niveau, zones par bande de gris (GEN-3, GEN-4, GEN-7, GEN-8)
-- [ ] Projets, préréglages, annuler et rétablir (PRJ-1 à PRJ-3, PRJ-5)
-- [ ] Lignes de flux, ondulations, séparation des couleurs, point de croix (GEN-5, GEN-9, GEN-11 à GEN-13)
-- [ ] Atelier génératif (ENT-4, GNR-1 à GNR-5)
-- [ ] Simulation, échelle 1, instantanés, carnet (APE-4, APE-5, PRJ-4, EXP-4)
-- [ ] Pré-traitement avancé (ENT-5, PRE-2, PRE-5, PRE-6)
-- [ ] Variantes : plusieurs rendus du même document côte à côte, à partir des préréglages ou d'un paramètre (APE-8)
-- [ ] Pointillisme, ligne unique, spirale, remplissage concentrique, hachures tonales (GEN-14 à GEN-18, PRJ-2)
-- [ ] Aperçu en plein écran (APE-9)
-- [ ] Composition de l'atelier : couches, masques, effets intégrés, texte, modificateurs, exemples (CMP-1 à CMP-4)
+- [x] Hachures, courbes de niveau, zones par bande de gris (GEN-3, GEN-4, GEN-7, GEN-8)
+- [x] Projets, préréglages, annuler et rétablir (PRJ-1 à PRJ-3, PRJ-5)
+- [x] Lignes de flux, ondulations, séparation des couleurs, point de croix (GEN-5, GEN-9, GEN-11 à GEN-13)
+- [x] Atelier génératif (ENT-4, GNR-1 à GNR-5)
+- [x] Simulation, échelle 1, instantanés, carnet (APE-4, APE-5, PRJ-4, EXP-4)
+- [x] Pré-traitement avancé (ENT-5, PRE-2, PRE-5, PRE-6)
+- [x] Variantes : plusieurs rendus du même document côte à côte, à partir des préréglages ou d'un paramètre (APE-8)
+- [x] Pointillisme, ligne unique, spirale, remplissage concentrique, hachures tonales (GEN-14 à GEN-18, PRJ-2)
+- [x] Aperçu en plein écran (APE-9)
+- [x] Composition de l'atelier : couches, masques, effets intégrés, texte, modificateurs, exemples (CMP-1 à CMP-4)
+- [x] Refonte de l'interface, techniques de texture, aplats et calibration (GEN-19 à GEN-25, MAC-4, CAL-5, GNR-6 à GNR-8, PLA-4, EXP-6, PRJ-6)
+- [x] Grilles, tranches, pavage en miroir, encre négative, coordonnées et compositions au hasard (CMP-2, CMP-3, CMP-5)
 
 ## Questions ouvertes
 

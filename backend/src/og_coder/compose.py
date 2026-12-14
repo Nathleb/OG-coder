@@ -7,11 +7,13 @@ built-in effect) with its settings, its modifiers, a pen layer and a mode:
 - clip: not drawn; the couches below keep only what lies inside its silhouette;
 - cut: not drawn; the couches below lose what lies inside its silhouette.
 
-The list goes from the top couche to the bottom one, as in a layers panel.
+The list goes from the top couche to the bottom one, as in a layers panel. Ready-made
+compositions are in `EXAMPLES`; `random_example` draws one at random.
 """
 
 from __future__ import annotations
 
+import math
 import zlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -20,7 +22,7 @@ from typing import Literal
 import numpy as np
 from pydantic import BaseModel, Field
 
-from .generators import ParamValue, clamp_values
+from .generators import ParamSpec, ParamValue, clamp_values
 from .lineops import clip, region_raster, silhouette
 from .model import Drawing, Layer, LayerPen, Line
 from .modifiers import MODIFIERS, ModContext, region_kept
@@ -262,3 +264,104 @@ EXAMPLES = [
         couches=[_c("t", "text_wall", size=4)],
     ),
 ]
+
+
+# --- compositions drawn at random (CMP-5) ------------------------------------------------------
+
+# effects whose surface makes a good mask for the couches below; text only covers or cuts,
+# its thin strokes would keep almost nothing
+_MASKS = ("shape", "zones", "text", "packing", "subdivision", "grid")
+_CLIPS = ("shape", "zones", "packing", "subdivision", "grid")
+# effects that draw one figure, not the whole sheet: a modifier that keeps one wedge or
+# tile of the sheet would often keep nothing of them
+_FIGURES = ("shape", "text", "spirograph")
+_WHOLE_SHEET_MODS = ("kaleido", "tiles", "mirror", "frame")
+# effects that need text of the user's, or are a technique of the image rather than a picture
+_NOT_RANDOM = ("ascii", "text_wall", "text_path")
+# settings that make a computation longer as they grow: never raised
+_COSTLY = ("iterations", "tries", "points", "nodes", "sources", "rings", "copies", "count")
+# settings that make it longer as they shrink (a cell, a step): never lowered
+_FINE = ("cell", "step", "spacing", "fill_spacing", "r_min", "min_size", "dot", "every")
+_SMALLEST = 0.6
+_LARGEST = 2.2
+_MODES = ("draw", "cover", "clip", "cut")
+
+
+def _random_value(spec: ParamSpec, rng: np.random.Generator) -> ParamValue | None:
+    """A value of the setting drawn near its default, or None to keep the default."""
+    if spec.type == "text" or spec.name in ("margin", "field") or rng.random() < 0.4:
+        return None
+    if spec.type == "bool":
+        return bool(rng.random() < 0.5)
+    lo = spec.min if spec.min is not None else -math.inf
+    hi = spec.max if spec.max is not None else math.inf
+    if spec.choices:
+        return int(rng.integers(int(lo), int(hi) + 1))
+    if spec.name in ("cx", "cy"):
+        return float(round(rng.uniform(30, 70)))
+    default = float(spec.default)
+    top = 1.0 if spec.name in _COSTLY else _LARGEST
+    bottom = 1.0 if spec.name in _FINE else _SMALLEST
+    if default > 0:
+        value = default * math.exp(rng.uniform(math.log(bottom), math.log(top)))
+    else:
+        span = (hi - lo) if math.isfinite(hi - lo) else 10.0
+        value = default + rng.uniform(-0.25, 0.25) * span
+    value = min(max(value, lo), hi)
+    if spec.type == "int":
+        return round(value)
+    step = spec.step or 0.01
+    return float(round(value / step) * step)
+
+
+def _random_step(item_id: str, params: list[ParamSpec], rng: np.random.Generator) -> Step:
+    chosen: dict[str, ParamValue] = {}
+    for spec in params:
+        value = _random_value(spec, rng)
+        if value is not None:
+            chosen[spec.name] = value
+    return Step(id=item_id, params=chosen)
+
+
+def random_example(seed: int) -> Example:
+    """A composition drawn at random from the effects and modifiers (CMP-5): one to three
+    couches, the lower ones drawn, the upper ones drawn, covering, keeping or cutting the
+    ones below, each with up to two modifiers, its settings drawn near their defaults. The
+    same seed gives the same composition."""
+    from .effects import EFFECTS
+
+    rng = np.random.default_rng([seed, 4021])
+    pool = [e for e in EFFECTS.values() if e.id not in _NOT_RANDOM]
+    masks = [e for e in pool if e.id in _MASKS]
+    clips = [e for e in pool if e.id in _CLIPS]
+    count = int(rng.choice([1, 2, 2, 3]))
+    couches: list[Couche] = []
+    names: list[str] = []
+    for k in range(count):
+        bottom = k == count - 1  # the list goes from the top couche down
+        mode = "draw" if bottom else str(rng.choice(_MODES, p=[0.3, 0.3, 0.25, 0.15]))
+        choices = pool if mode == "draw" else clips if mode == "clip" else masks
+        effect = choices[int(rng.integers(len(choices)))]
+        mods = [
+            m
+            for m in MODIFIERS.values()
+            if not (effect.id in _FIGURES and m.id in _WHOLE_SHEET_MODS)
+        ]
+        picked = rng.choice(len(mods), size=int(rng.choice([0, 1, 1, 2])), replace=False)
+        modifiers = [_random_step(mods[i].id, mods[i].params, rng) for i in picked]
+        couches.append(
+            Couche(
+                uid=f"h{k + 1}",
+                effect=_random_step(effect.id, effect.params, rng),
+                mode=mode,
+                gap=float(rng.choice([0.0, 1.0, 2.0])),
+                pen=int(rng.integers(1, 4)) if count > 1 and rng.random() < 0.6 else 0,
+                modifiers=modifiers,
+            )
+        )
+        names.append(effect.name + "".join(f" + {MODIFIERS[m.id].name}" for m in modifiers))
+    return Example(
+        name=f"Hasard n° {seed}",
+        description=" · ".join(names),
+        couches=couches,
+    )

@@ -3,8 +3,8 @@
 // and draws, covers or masks the couches below it. The outline lists the couches in
 // compact rows, the inspector under it shows the settings of the selected one.
 import { useState } from 'react'
-import { sketches, type Couche, type CoucheMode, type EffectCatalogue, type EffectSpec, type ParamSpec, type ParamValue, type SketchFile, type Step } from './api'
-import { ChoiceField, NumberField, SeedField, Segmented } from './fields'
+import { api, randomSeed, sketches, type Couche, type CoucheMode, type EffectCatalogue, type EffectSpec, type ParamSpec, type ParamValue, type SketchFile, type Step } from './api'
+import { ChoiceField, DiceButton, NumberField, SeedField, Segmented } from './fields'
 import { MoreMenu } from './floating'
 import { GeneratorFields } from './layers'
 import { CardPicker, Thumb, type PickItem, type ThumbSource } from './picker'
@@ -99,6 +99,21 @@ export function CompositionEditor(props: {
   const effects = catalogue?.effects ?? []
   const modifiers = catalogue?.modifiers ?? []
   const set = (next: Couche[]) => props.onChange(next)
+  const [drawing, setDrawing] = useState(false)
+  /** CMP-5: replace the couches by a composition drawn at random (Ctrl+Z goes back). */
+  const drawRandom = async () => {
+    setDrawing(true)
+    try {
+      const ex = await api.randomComposition(randomSeed())
+      const next = ex.couches.map((c) => ({ ...c }))
+      set(next)
+      if (next[0]) props.onSelect(next[0].uid)
+    } catch {
+      // the server did not answer: the couches stay as they were
+    } finally {
+      setDrawing(false)
+    }
+  }
   const at = Math.max(0, couches.findIndex((c) => c.uid === props.selected))
   const couche = couches[at] as Couche | undefined
   const update = (c: Couche) => set(couches.map((x, k) => (k === at ? c : x)))
@@ -253,6 +268,12 @@ export function CompositionEditor(props: {
         >
           Partir d’un exemple…
         </button>
+        <DiceButton
+          onClick={() => {
+            if (!drawing) void drawRandom()
+          }}
+          label="Composition au hasard : remplace les couches par des effets et des modificateurs tirés au hasard (Ctrl+Z revient en arrière)"
+        />
       </div>
       <p className="help">
         Les couches s’empilent, la première de la liste par-dessus. Chacune trace un effet (ce sketch, un autre sketch

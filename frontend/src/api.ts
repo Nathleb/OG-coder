@@ -31,7 +31,7 @@ export const DEFAULT_CLEANUP: CleanupParams = {
   offset_y: 0,
   group_tolerance: 0,
   smooth: 0,
-  simplify: 0,
+  simplify: 0.05, // NET-3: invisible next to a pen tip, it lightens the preview and the G-code
   overlap_tolerance: 0,
   min_length: 0,
   merge_tolerance: 0.05,
@@ -102,12 +102,21 @@ export interface GeneratorChoice {
 }
 
 /** A layer of an image document: a zone of grey and its techniques (GEN-3, GEN-4). */
+/** STY-2: the pen of a layer as the preview draws it; unset, a colour of the palette and the
+ * line width of the view. The computation does not use it. */
+export interface Pen {
+  color?: string | null // #rrggbb
+  width?: number | null // tip width, mm
+}
+
 export interface LayerSettings {
   name: string
   darker_than: number // %
   lighter_than: number // %
   color?: string | null // GEN-12: keeps the pixels nearest this colour, #rrggbb
   generators: GeneratorChoice[]
+  pen?: Pen | null // STY-2: follows the layer when it moves
+  hidden?: boolean // APE-3: left out of the preview, not of the export
 }
 
 /** Everything the backend needs to recompute a document. */
@@ -118,6 +127,7 @@ export interface Settings {
   layers: LayerSettings[]
   sketch: Record<string, ParamValue> // GNR-3: sketch parameters and the seed
   composition?: Couche[] | null // CMP-1: the couches of a sketch; null draws the sketch alone
+  pens?: Record<string, Pen> // STY-2: pens of a sketch, SVG or G-code, by layer id
 }
 
 /** CMP-1: an effect or a modifier and its settings. */
@@ -339,10 +349,15 @@ function post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> 
   })
 }
 
+/** A seed for a random draw. */
+export const randomSeed = () => Math.floor(Math.random() * 1_000_000)
+
 export const api = {
   profiles: () => call<MachineProfile[]>('/api/profiles'),
   generators: () => call<GeneratorSpec[]>('/api/generators'),
   effects: () => call<EffectCatalogue>('/api/effects'),
+  /** CMP-5: a composition drawn at random from the effects and modifiers. */
+  randomComposition: (seed: number) => call<CompositionExample>(`/api/compositions/random?seed=${seed}`),
   projects: () => call<ProjectInfo[]>('/api/projects'),
   /** Creates a project (name, made unique by the server) or saves an existing one (slug). */
   saveProject: (

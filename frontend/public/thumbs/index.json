@@ -41,6 +41,8 @@
   "veins",
   "packing",
   "subdivision",
+  "grid",
+  "slices",
   "field"
  ],
  "modifiers": [
@@ -53,9 +55,12 @@
   "repeat",
   "kaleido",
   "mirror",
+  "tiles",
   "hand",
   "dash",
   "bold",
+  "negative",
+  "coordinates",
   "fill",
   "frame"
  ],

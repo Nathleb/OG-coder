@@ -22,12 +22,12 @@ import numpy as np
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from .cleanup import CleanupParams, Frame, placement
+from .cleanup import CleanupParams, CleanupResult, Frame, placement, run_cleanup
 from .colors import dominant_colors, nearest_color, to_lab
 from .compose import SELF, SKETCH_PREFIX, Couche, Drawn, compose, couche_rng
 from .effects import EFFECTS, Effect
 from .generators import ParamValue, clamp_values, zone_mask
-from .image import ImageParams, frame, preprocess, to_jpeg, to_png
+from .image import ImageParams, fill_transparent, frame, opaque, preprocess, to_jpeg, to_png
 from .model import Drawing, Layer, Line
 from .progress import Tick, interruptible, no_tick, time_limit
 from .sketch import (
@@ -51,6 +51,14 @@ class GeneratorChoice(BaseModel):
     params: dict[str, ParamValue] = Field(default_factory=dict)
 
 
+class Pen(BaseModel):
+    """STY-2: the pen of a layer, as the preview draws it: ink colour and tip width. Not
+    used by the computation; unset, the preview picks a colour and the width of its view."""
+
+    color: str | None = Field(None, pattern=r"^#[0-9a-fA-F]{6}$")
+    width: float | None = Field(None, gt=0, le=20, description="tip width, mm")
+
+
 class LayerSettings(BaseModel):
     """A layer of an image document: a zone of grey and its techniques (GEN-3, GEN-4)."""
 
@@ -64,6 +72,8 @@ class LayerSettings(BaseModel):
         "layers' colours and the paper",
     )
     generators: list[GeneratorChoice] = Field(default_factory=lambda: [GeneratorChoice()])
+    pen: Pen | None = None  # STY-2, follows the layer when it moves
+    hidden: bool = Field(False, description="APE-3: left out of the preview, not the export")
 
 
 @dataclass
@@ -159,6 +169,9 @@ class Document:
     data: bytes  # the imported file, copied into a project when saved
     drawing: Drawing | None = None  # vector documents
     image: Image.Image | None = None  # image documents, RGB; the image given to a sketch
+    # ENT-1: an image document with transparency, RGBA; its transparent pixels are out of
+    # the drawing (`image` keeps them white for the colours)
+    transparent: Image.Image | None = None
     path: Path | None = None  # sketch documents: the file read at each computation (GNR-2)
     # a sketch's attached image as given, (file name, bytes): its project keeps a copy
     image_file: tuple[str, bytes] | None = None
@@ -169,6 +182,8 @@ class Document:
     _lab: _Lru = field(default_factory=_Lru)  # framed colour image and colour labels
     # loaded sketches and their drawings, and the drawing of each couche (CMP-1)
     _sketch: _Lru = field(default_factory=lambda: _Lru(64))
+    # the last cleanups: another view of the same settings (APE-7) reruns none of them
+    _cleaned: _Lru = field(default_factory=lambda: _Lru(4))
 
     def set_image(self, image: Image.Image | None, file: tuple[str, bytes] | None) -> None:
         """Attach another image to a sketch (GNR-4); what was computed from the old one goes."""
@@ -177,9 +192,28 @@ class Document:
             setattr(self, name, _Lru())
         self._sketch = _Lru(64)
 
+    def cleaned(
+        self, src: Source, params: CleanupParams, sheet: tuple[float, float], tick: Tick = no_tick
+    ) -> CleanupResult:
+        """The cleanup of a source, kept by the source's lines and the settings, so it holds
+        whatever the source was computed from (an edited sketch file included)."""
+        digest = hashlib.sha1()
+        for layer in src.drawing.layers:
+            meta = (layer.id, layer.name, layer.color, layer.servo, layer.feed)
+            digest.update(repr(meta).encode())
+            for line in layer.lines:
+                digest.update(np.ascontiguousarray(line).tobytes())
+                digest.update(b"|")
+        key = _key(digest.hexdigest(), params, list(sheet), src.frame)
+        result = self._cleaned.fetch(
+            key, lambda: run_cleanup(src.drawing, params, sheet, src.frame, tick)
+        )
+        assert isinstance(result, CleanupResult)
+        return result
+
     def gray(self, params: ImageParams) -> tuple[str, np.ndarray]:
         assert self.image is not None
-        image = self.image
+        image = self.image if self.transparent is None else self._filled()
         key = _key(params)
         self._params.put(key, params)
         value = self._gray.fetch(key, lambda: preprocess(image, params))
@@ -351,6 +385,22 @@ class Document:
         assert isinstance(value, np.ndarray)
         return value
 
+    def _filled(self) -> Image.Image:
+        assert self.transparent is not None
+        image = self.transparent
+        value = self._gray.fetch("filled", lambda: fill_transparent(image))
+        assert isinstance(value, Image.Image)
+        return value
+
+    def inside(self, params: ImageParams) -> np.ndarray | None:
+        """ENT-1: the pixels in the drawing, or None when the image is opaque."""
+        image = self.transparent
+        if image is None:
+            return None
+        value = self._gray.fetch("inside-" + _key(params), lambda: opaque(image, params))
+        assert isinstance(value, np.ndarray)
+        return value
+
     def png(self, key: str) -> bytes | None:
         cached = self._png.peek(key)
         if isinstance(cached, bytes):
@@ -358,7 +408,9 @@ class Document:
         gray = self._gray.peek(key)
         if not isinstance(gray, np.ndarray):
             return None
-        value = self._png.fetch(key, lambda: to_png(gray))
+        params = self._params.peek(key)
+        inside = self.inside(params) if isinstance(params, ImageParams) else None
+        value = self._png.fetch(key, lambda: to_png(gray, inside))
         return value if isinstance(value, bytes) else None
 
     def source(
@@ -423,6 +475,9 @@ class Document:
             )
             if color is not None:
                 mask &= self._color_labels(image, colors) == colors.index(color)
+            inside = self.inside(image)
+            if inside is not None:
+                mask &= inside
             cached = gen.run(gray, mask, values)
             self._lines.put(key, cached)
         assert isinstance(cached, list)

@@ -6,6 +6,7 @@ import {
   DEFAULT_IMAGE,
   exportFile,
   notebook,
+  randomSeed,
   sketches,
   type Align,
   type CleanupParams,
@@ -20,6 +21,7 @@ import {
   type GeneratorSpec,
   type ImageParams,
   type LayerSettings,
+  type Pen,
   type Preset,
   type ProjectInfo,
   type Progress,
@@ -36,7 +38,7 @@ import { defaults, newLayer } from './layerDefaults'
 import { LayersEditor } from './layers'
 import { NotebookPanel } from './notebook'
 import { SketchPanel } from './sketches'
-import { sketchTitle } from './text'
+import { fr, sketchTitle } from './text'
 import { LAYER_COLORS, SHORT_OVERLAY } from './geometry'
 import { Preview, type PreviewHandle, type PreviewOptions, type View } from './Preview'
 import { CleanupSettings, ImageSettings, LiftTarget, MachineSettings } from './panels'
@@ -124,6 +126,7 @@ export default function App() {
   )
   const [sketch, setSketch] = useState<Record<string, ParamValue>>({ seed: 1 }) // GNR-3
   const [composition, setComposition] = useState<Couche[] | null>(null) // CMP-1
+  const [pens, setPens] = useState<Record<string, Pen>>({}) // STY-2: pens of a sketch, SVG or G-code
   // the selected item of the outlines, kept across recomputes and steps
   const [selectedLayer, setSelectedLayer] = useState(0)
   const [selectedCouche, setSelectedCouche] = useState<string | null>(null)
@@ -176,15 +179,16 @@ export default function App() {
   }, [])
 
   const snapshot = useMemo(
-    () => ({ cleanup, image, layers, sketch, composition }),
-    [cleanup, image, layers, sketch, composition],
+    () => ({ cleanup, image, layers, sketch, composition, pens }),
+    [cleanup, image, layers, sketch, composition, pens],
   )
-  const restore = useCallback((snap: typeof snapshot) => {
+  const restore = useCallback((snap: Omit<typeof snapshot, 'pens'> & { pens?: Record<string, Pen> }) => {
     setCleanup(snap.cleanup)
     setImage(snap.image)
     setLayers(snap.layers)
     setSketch(snap.sketch)
     setComposition(snap.composition)
+    if (snap.pens) setPens(snap.pens)
   }, [])
   const history = useHistory(snapshot, restore)
   const resetHistory = history.reset
@@ -277,9 +281,35 @@ export default function App() {
   const shotResult = shot?.results[shotKey] ?? null
   const comparing = Boolean(shot && compare)
   const settings: Settings = useMemo(
-    () => ({ profile_id: profileId, cleanup, image, layers, sketch, composition }),
-    [profileId, cleanup, image, layers, sketch, composition],
+    () => ({ profile_id: profileId, cleanup, image, layers, sketch, composition, pens }),
+    [profileId, cleanup, image, layers, sketch, composition, pens],
   )
+  // what the computation reads: the pens and the preview's hidden layers change no line
+  const computeKey = JSON.stringify({
+    ...settings,
+    layers: settings.layers.map((l) => ({ ...l, pen: undefined, hidden: undefined })),
+    pens: undefined,
+  })
+  // stable while only a pen or a visibility changes, so that recomputes nothing
+  const computeSettings = useMemo(() => JSON.parse(computeKey) as Settings, [computeKey])
+  const isImage = doc?.kind === 'image'
+  // STY-2, APE-3: an image layer carries its pen and its visibility, so they follow it when it
+  // moves; the layers of a sketch, an SVG or a G-code have theirs by id
+  const layerPens: Record<number, Pen> = isImage
+    ? Object.fromEntries(layers.map((l, i) => [i + 1, l.pen ?? {}]))
+    : Object.fromEntries(Object.entries(pens).map(([id, pen]) => [Number(id), pen]))
+  const layerVisible: Record<number, boolean> = isImage
+    ? Object.fromEntries(layers.map((l, i) => [i + 1, !l.hidden]))
+    : preview.visible
+  const setLayerPen = (id: number, pen: Pen) => {
+    if (isImage) setLayers((ls) => ls.map((l, k) => (k === id - 1 ? { ...l, pen } : l)))
+    else setPens((ps) => ({ ...ps, [id]: pen }))
+  }
+  const setLayerVisible = (id: number, on: boolean) => {
+    if (isImage) setLayers((ls) => ls.map((l, k) => (k === id - 1 ? { ...l, hidden: !on } : l)))
+    else setPreview((p) => ({ ...p, visible: { ...p.visible, [id]: on } }))
+  }
+  const previewOptions = { ...preview, visible: layerVisible, pens: layerPens, imageOnly: viewStep === 'image' }
   const sketchVersion = sketchInfo?.version
   const fileStem = project?.name ?? (doc ? stemOf(doc.name) : 'dessin') // EXP-4: PNG file name
   // size on the paper of one pixel of the working image, to show px settings in mm
@@ -302,7 +332,7 @@ export default function App() {
       abort.current = ctrl
       setBusy(true)
       api
-        .process(doc.doc_id, settings, viewStep === 'image' ? null : viewStep, ctrl.signal)
+        .process(doc.doc_id, computeSettings, viewStep === 'image' ? null : viewStep, ctrl.signal)
         .then((r) => {
           setResult(r)
           setError(null)
@@ -319,8 +349,8 @@ export default function App() {
         })
     }, 200)
     return () => clearTimeout(timer)
-    // sketchVersion: an edited sketch file recomputes (GNR-2)
-  }, [doc, profileId, settings, sketchVersion, viewStep])
+    // sketchVersion: an edited sketch file recomputes (GNR-2); a pen change recomputes nothing
+  }, [doc, profileId, computeSettings, sketchVersion, viewStep])
 
   // GNR-2: follow the sketch file; a new version reloads its parameters and recomputes
   useEffect(() => {
@@ -433,6 +463,7 @@ export default function App() {
         setSimulate(false)
         setSketch({ seed: 1 })
         setComposition(startWith)
+        setPens({})
         setSelectedLayer(0)
         setSelectedCouche(startWith?.[0]?.uid ?? null)
         setChosenPreset('')
@@ -467,6 +498,7 @@ export default function App() {
         setLayers(st.layers)
         setSketch(st.sketch ?? { seed: 1 })
         setComposition(st.composition ?? null)
+        setPens(st.pens ?? {})
         setSelectedLayer(0)
         setSelectedCouche(st.composition?.[0]?.uid ?? null)
         setChosenPreset('')
@@ -555,6 +587,14 @@ export default function App() {
       ex.couches.map((c) => ({ ...c })),
       ex.name,
     )
+  /** CMP-5: a new composition drawn at random, opened like an example. */
+  const openRandom = async () => {
+    try {
+      openExample(await api.randomComposition(randomSeed()))
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
   const setSketchImage = async (file: File | null) => {
     if (!doc) return
     try {
@@ -803,7 +843,7 @@ export default function App() {
   const preview1 = result && (
     <Preview
       result={result}
-      options={{ ...preview, imageOnly: viewStep === 'image' }}
+      options={previewOptions}
       onMove={shiftBy}
       timing={timing}
       fileName={fileStem}
@@ -914,22 +954,45 @@ export default function App() {
                   onChange={(v) => setPreview((p) => ({ ...p, originalImage: v }))}
                 />
               )}
-              {result.layers.length > 1 && (
+              {result.layers.length > 0 && (
                 <>
-                  <h3>Calques affichés</h3>
-                  {result.layers.map((l, i) => (
-                    <label key={l.id} className="check layer-toggle" title={l.servo != null ? `Stylo baissé à S${l.servo}` : undefined}>
-                      <input
-                        type="checkbox"
-                        checked={preview.visible[l.id] !== false}
-                        onChange={(e) =>
-                          setPreview((p) => ({ ...p, visible: { ...p.visible, [l.id]: e.target.checked } }))
-                        }
-                      />
-                      <span className="layer-dot" style={{ background: l.color ?? LAYER_COLORS[i % LAYER_COLORS.length] }} />
-                      <span>{l.name}</span>
-                    </label>
-                  ))}
+                  <h3>Calques et stylos</h3>
+                  {result.layers.map((l, i) => {
+                    const pen = layerPens[l.id] ?? {}
+                    return (
+                      <div key={l.id} className="layer-pen-row">
+                        <label className="check layer-toggle" title={l.servo != null ? `Stylo baissé à S${l.servo}` : undefined}>
+                          <input
+                            type="checkbox"
+                            checked={layerVisible[l.id] !== false}
+                            onChange={(e) => setLayerVisible(l.id, e.target.checked)}
+                          />
+                          <span>{l.name}</span>
+                        </label>
+                        <input
+                          type="color"
+                          value={pen.color || l.color || LAYER_COLORS[i % LAYER_COLORS.length]}
+                          onChange={(e) => setLayerPen(l.id, { ...pen, color: e.target.value })}
+                          aria-label={`Encre du calque ${l.name}`}
+                          title="Couleur de l'encre dans l'aperçu (STY-2)"
+                        />
+                        <input
+                          type="number"
+                          className="pen-width"
+                          min={0}
+                          max={5}
+                          step={0.05}
+                          value={pen.width ?? ''}
+                          placeholder={fr(preview.penWidth)}
+                          onChange={(e) =>
+                            setLayerPen(l.id, { ...pen, width: e.target.valueAsNumber > 0 ? e.target.valueAsNumber : null })
+                          }
+                          aria-label={`Pointe du calque ${l.name}, mm`}
+                          title="Largeur de la pointe, mm ; vide : la largeur de l'aperçu"
+                        />
+                      </div>
+                    )
+                  })}
                 </>
               )}
             </>
@@ -1052,7 +1115,7 @@ export default function App() {
               {shotResult ? (
                 <Preview
                   result={shotResult}
-                  options={{ ...preview, imageOnly: viewStep === 'image' }}
+                  options={previewOptions}
                   timing={timing}
                   view={compareView}
                   onView={setCompareView}
@@ -1248,6 +1311,7 @@ export default function App() {
               onOpenSketch={openSketch}
               onNewSketch={createSketch}
               onExample={openExample}
+              onRandom={() => void openRandom()}
             />
           )}
         </main>
@@ -1318,12 +1382,7 @@ export default function App() {
                       onSeparate={separateColors}
                       selected={selectedLayer}
                       onSelect={setSelectedLayer}
-                      hidden={Object.fromEntries(
-                        Object.entries(preview.visible).map(([id, on]) => [Number(id), on === false]),
-                      )}
-                      onToggleVisible={(id) =>
-                        setPreview((p) => ({ ...p, visible: { ...p.visible, [id]: p.visible[id] === false } }))
-                      }
+                      onToggleVisible={(id) => setLayerVisible(id, layerVisible[id] === false)}
                       onCompare={compareTechniques}
                     />
                   </section>
