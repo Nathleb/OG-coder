@@ -147,6 +147,7 @@ export interface Couche {
   pen: number // 0: the layers of the effect
   seed: number
   visible: boolean
+  locked?: boolean // CMP-5: a new draw at random keeps it
   modifiers: Step[]
 }
 
@@ -359,6 +360,9 @@ export const api = {
   effects: () => call<EffectCatalogue>('/api/effects'),
   /** CMP-5: a composition drawn at random from the effects and modifiers. */
   randomComposition: (seed: number) => call<CompositionExample>(`/api/compositions/random?seed=${seed}`),
+  /** CMP-5: the couches drawn again, the locked ones kept; or only their settings. */
+  rerollComposition: (seed: number, couches: Couche[], settingsOnly: boolean) =>
+    post<Couche[]>('/api/compositions/reroll', { seed, couches, settings_only: settingsOnly }),
   projects: () => call<ProjectInfo[]>('/api/projects'),
   /** Creates a project (name, made unique by the server) or saves an existing one (slug). */
   saveProject: (

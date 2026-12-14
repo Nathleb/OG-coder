@@ -3888,3 +3888,38 @@ button.icon.dice:hover:not(:disabled) {
   padding: 1px 6px;
   border: 1px dashed var(--ink);
 }
+
+/* CMP-5: draw the chance again, from the toolbar */
+.reroll {
+  display: inline-flex;
+  align-items: center;
+}
+
+.reroll .text-button {
+  gap: 6px;
+}
+
+.reroll-menu {
+  min-width: 250px;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+}
+
+.reroll-menu .menu-item {
+  gap: 4px;
+}
+
+.reroll-menu .menu-item kbd {
+  margin-left: auto;
+}
+
+/* a locked couche: the chance keeps it */
+.outline-row .icon.lock {
+  opacity: 0.35;
+}
+
+.outline-row .icon.lock.on,
+.outline-row:hover .icon.lock {
+  opacity: 1;
+}

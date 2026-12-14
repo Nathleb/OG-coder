@@ -19,6 +19,8 @@ const SHORTCUTS: [string[], string][] = [
   [['F'], 'Aperçu en plein écran, et retour (Échap aussi)'],
   [['D'], 'Afficher ou replier les détails sous l’aperçu'],
   [['E'], "Sketch : ouvrir ou fermer l'éditeur de code"],
+  [['R'], 'Sketch : relancer le hasard (les couches non verrouillées, ou la graine)'],
+  [['Maj', 'R'], 'Composition : relancer seulement les réglages des couches non verrouillées'],
   [['Ctrl', 'Entrée'], "Dans l'éditeur : enregistrer et exécuter le sketch"],
   [['H'], "Afficher ou replier l'aide sous chaque réglage"],
   [['Échap'], 'Fermer une fenêtre, quitter le plein écran'],

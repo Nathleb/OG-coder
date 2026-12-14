@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 
 from .calibration import PressureTest, pressure_test_gcode
 from .cleanup import CleanupResult, Step, place, placement_info, simplify_many
-from .compose import EXAMPLES, SKETCH_PREFIX, Example, random_example
+from .compose import EXAMPLES, SKETCH_PREFIX, Couche, Example, random_example, reroll
 from .documents import Document, LayerSettings, Source, draft_settings, load_with_limit
 from .effects import EffectSpec, effect_specs
 from .gcode import GcodeIssue, validate_gcode, write_gcode
@@ -74,6 +74,12 @@ class ProcessRequest(Settings):
     job: str = ""
     # a quick preview: an image document is computed on a smaller image (draft_settings)
     draft: bool = False
+
+
+class RerollRequest(BaseModel):
+    seed: int = Field(0, ge=0, le=2**31 - 1)
+    couches: list[Couche]
+    settings_only: bool = False
 
 
 class LayerGeometry(BaseModel):
@@ -543,6 +549,12 @@ def create_app(
     def random_composition(seed: int = Query(0, ge=0, le=2**31 - 1)) -> Example:
         """CMP-5: a composition drawn at random; the same seed gives the same one."""
         return random_example(seed)
+
+    @app.post("/api/compositions/reroll")
+    def reroll_composition(req: RerollRequest) -> list[Couche]:
+        """CMP-5: the couches drawn again at random, the locked ones kept; with
+        `settings_only`, the others keep their effects and draw their settings again."""
+        return reroll(req.couches, req.seed, req.settings_only)
 
     @app.get("/api/effects")
     def list_effects() -> EffectCatalogue:

@@ -49,6 +49,7 @@ class Couche(BaseModel):
     pen: int = Field(0, ge=0, le=MAX_PEN, description="0: the layers of the effect")
     seed: int = Field(0, ge=0, le=99_999)
     visible: bool = True
+    locked: bool = False  # CMP-5: a new draw at random keeps it as it is
     modifiers: list[Step] = Field(default_factory=list)
 
 
@@ -323,43 +324,88 @@ def _random_step(item_id: str, params: list[ParamSpec], rng: np.random.Generator
     return Step(id=item_id, params=chosen)
 
 
+def _random_couche(k: int, count: int, rng: np.random.Generator) -> Couche:
+    """The couche at position k (0 on top) of a composition of `count` drawn at random."""
+    from .effects import EFFECTS
+
+    pool = [e for e in EFFECTS.values() if e.id not in _NOT_RANDOM]
+    masks = [e for e in pool if e.id in _MASKS]
+    clips = [e for e in pool if e.id in _CLIPS]
+    bottom = k == count - 1  # the list goes from the top couche down
+    mode = "draw" if bottom else str(rng.choice(_MODES, p=[0.3, 0.3, 0.25, 0.15]))
+    choices = pool if mode == "draw" else clips if mode == "clip" else masks
+    effect = choices[int(rng.integers(len(choices)))]
+    mods = [
+        m for m in MODIFIERS.values() if not (effect.id in _FIGURES and m.id in _WHOLE_SHEET_MODS)
+    ]
+    picked = rng.choice(len(mods), size=int(rng.choice([0, 1, 1, 2])), replace=False)
+    modifiers = [_random_step(mods[i].id, mods[i].params, rng) for i in picked]  # drawn first
+    return Couche(
+        uid=f"h{k + 1}",
+        effect=_random_step(effect.id, effect.params, rng),
+        mode=mode,
+        gap=float(rng.choice([0.0, 1.0, 2.0])),
+        pen=int(rng.integers(1, 4)) if count > 1 and rng.random() < 0.6 else 0,
+        modifiers=modifiers,
+    )
+
+
+def _couche_name(c: Couche) -> str:
+    from .effects import EFFECTS
+
+    effect = EFFECTS[c.effect.id].name if c.effect.id in EFFECTS else c.effect.id
+    return effect + "".join(f" + {MODIFIERS[m.id].name}" for m in c.modifiers if m.id in MODIFIERS)
+
+
+def _new_settings(c: Couche, rng: np.random.Generator) -> Couche:
+    """The same effect and modifiers with their settings drawn again and a new seed; a
+    setting that is not drawn (a text) keeps its value."""
+    from .effects import EFFECTS
+
+    def again(step: Step, params: list[ParamSpec] | None) -> Step:
+        drawn = _random_step(step.id, params, rng).params if params else {}
+        return Step(id=step.id, params={**step.params, **drawn})
+
+    spec = EFFECTS.get(c.effect.id)
+    return c.model_copy(
+        update={
+            "effect": again(c.effect, spec.params if spec else None),
+            "modifiers": [
+                again(m, MODIFIERS[m.id].params if m.id in MODIFIERS else None) for m in c.modifiers
+            ],
+            "seed": int(rng.integers(0, 99_999)),
+        }
+    )
+
+
+def reroll(couches: list[Couche], seed: int, settings_only: bool) -> list[Couche]:
+    """CMP-5: the composition drawn again at random, its locked couches kept as they are.
+    With `settings_only`, each other couche keeps its effect, mode and modifiers and draws
+    their settings again; otherwise it is drawn anew in its place (and with no couche
+    locked, the whole composition is, its number of couches too)."""
+    if not settings_only and not any(c.locked for c in couches):
+        return random_example(seed).couches
+    rng = np.random.default_rng([seed, 4022])
+    out = []
+    for k, c in enumerate(couches):
+        if c.locked:
+            out.append(c)
+        elif settings_only:
+            out.append(_new_settings(c, rng))
+        else:
+            out.append(_random_couche(k, len(couches), rng).model_copy(update={"uid": c.uid}))
+    return out
+
+
 def random_example(seed: int) -> Example:
     """A composition drawn at random from the effects and modifiers (CMP-5): one to three
     couches, the lower ones drawn, the upper ones drawn, covering, keeping or cutting the
     ones below, each with up to two modifiers, its settings drawn near their defaults. The
     same seed gives the same composition."""
-    from .effects import EFFECTS
-
     rng = np.random.default_rng([seed, 4021])
-    pool = [e for e in EFFECTS.values() if e.id not in _NOT_RANDOM]
-    masks = [e for e in pool if e.id in _MASKS]
-    clips = [e for e in pool if e.id in _CLIPS]
     count = int(rng.choice([1, 2, 2, 3]))
-    couches: list[Couche] = []
-    names: list[str] = []
-    for k in range(count):
-        bottom = k == count - 1  # the list goes from the top couche down
-        mode = "draw" if bottom else str(rng.choice(_MODES, p=[0.3, 0.3, 0.25, 0.15]))
-        choices = pool if mode == "draw" else clips if mode == "clip" else masks
-        effect = choices[int(rng.integers(len(choices)))]
-        mods = [
-            m
-            for m in MODIFIERS.values()
-            if not (effect.id in _FIGURES and m.id in _WHOLE_SHEET_MODS)
-        ]
-        picked = rng.choice(len(mods), size=int(rng.choice([0, 1, 1, 2])), replace=False)
-        modifiers = [_random_step(mods[i].id, mods[i].params, rng) for i in picked]
-        couches.append(
-            Couche(
-                uid=f"h{k + 1}",
-                effect=_random_step(effect.id, effect.params, rng),
-                mode=mode,
-                gap=float(rng.choice([0.0, 1.0, 2.0])),
-                pen=int(rng.integers(1, 4)) if count > 1 and rng.random() < 0.6 else 0,
-                modifiers=modifiers,
-            )
-        )
-        names.append(effect.name + "".join(f" + {MODIFIERS[m.id].name}" for m in modifiers))
+    couches = [_random_couche(k, count, rng) for k in range(count)]
+    names = [_couche_name(c) for c in couches]
     return Example(
         name=f"Hasard n° {seed}",
         description=" · ".join(names),

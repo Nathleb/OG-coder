@@ -662,6 +662,41 @@ export default function App() {
     ])
   }
 
+  // CMP-5, GNR-3: chance drawn again. A composition draws its couches again, the locked ones
+  // kept (or only their settings); a sketch alone takes a new seed. Ctrl+Z goes back.
+  const reroll = async (settingsOnly: boolean) => {
+    if (!isSketch) return
+    if (composition === null) {
+      setSketch((p) => ({ ...p, seed: randomSeed() }))
+      return
+    }
+    try {
+      setComposition(await api.rerollComposition(randomSeed(), composition, settingsOnly))
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+  /** Nine draws side by side in the variants grid; a click adopts one. */
+  const rerollBoard = async (settingsOnly: boolean) => {
+    if (!isSketch) return
+    try {
+      const seeds = Array.from({ length: 9 }, () => randomSeed())
+      const board: Variant[] =
+        composition === null
+          ? seeds.map((seed) => ({ label: `Graine ${seed}`, look: { ...snapshot, sketch: { ...sketch, seed } } }))
+          : (await Promise.all(seeds.map((seed) => api.rerollComposition(seed, composition, settingsOnly)))).map(
+              (couches, i) => ({
+                label: `Tirage ${i + 1}`,
+                look: { ...snapshot, composition: couches },
+                note: settingsOnly ? 'réglages tirés au hasard' : 'couches tirées au hasard',
+              }),
+            )
+      setVariants(board)
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+
   const adoptVariant = (v: Variant) => {
     takeLook(v.look, `Variante adoptée : ${v.label}${v.note ? ` · ${v.note}` : ''}`, v.preset)
     setVariants(null)
@@ -853,6 +888,7 @@ export default function App() {
     fullscreen: () => {
       if (fullscreen || showsPreview) setFullscreen(!fullscreen)
     },
+    reroll: (settingsOnly) => void reroll(settingsOnly),
     escape: () => {
       setShortcutsOpen(false)
       setMachineOpen(false)
@@ -1086,6 +1122,64 @@ export default function App() {
           >
             <Icon name="compare" />
           </button>
+        )}
+        {isSketch && (
+          <span className="reroll">
+            <button
+              className="text-button"
+              onClick={() => void reroll(false)}
+              title={
+                composition === null
+                  ? 'Relancer le hasard (R) : une nouvelle graine'
+                  : 'Relancer le hasard (R) : de nouvelles couches à la place des couches non verrouillées. Ctrl+Z revient en arrière'
+              }
+            >
+              <Icon name="dice" /> Relancer
+            </button>
+            <Popover
+              button={<Icon name="chevronDown" size={12} />}
+              title="Autres façons de relancer le hasard"
+              buttonClassName="icon"
+              align="right"
+              className="reroll-menu"
+            >
+              {(close) => (
+                <>
+                  {composition !== null && (
+                    <button
+                      className="menu-item"
+                      onClick={() => {
+                        close()
+                        void reroll(true)
+                      }}
+                    >
+                      Relancer les réglages seulement <kbd>Maj</kbd> <kbd>R</kbd>
+                    </button>
+                  )}
+                  <button
+                    className="menu-item"
+                    onClick={() => {
+                      close()
+                      void rerollBoard(false)
+                    }}
+                  >
+                    Planche de 9 tirages
+                  </button>
+                  {composition !== null && (
+                    <button
+                      className="menu-item"
+                      onClick={() => {
+                        close()
+                        void rerollBoard(true)
+                      }}
+                    >
+                      Planche de 9 réglages
+                    </button>
+                  )}
+                </>
+              )}
+            </Popover>
+          </span>
         )}
         <Popover
           button={<Icon name="grid" />}

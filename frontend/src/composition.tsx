@@ -100,12 +100,11 @@ export function CompositionEditor(props: {
   const modifiers = catalogue?.modifiers ?? []
   const set = (next: Couche[]) => props.onChange(next)
   const [drawing, setDrawing] = useState(false)
-  /** CMP-5: replace the couches by a composition drawn at random (Ctrl+Z goes back). */
+  /** CMP-5: draw the couches again at random, the locked ones kept (Ctrl+Z goes back). */
   const drawRandom = async () => {
     setDrawing(true)
     try {
-      const ex = await api.randomComposition(randomSeed())
-      const next = ex.couches.map((c) => ({ ...c }))
+      const next = await api.rerollComposition(randomSeed(), couches, false)
       set(next)
       if (next[0]) props.onSelect(next[0].uid)
     } catch {
@@ -197,6 +196,19 @@ export function CompositionEditor(props: {
         >
           <Icon name={c.visible ? 'eye' : 'eyeOff'} />
         </button>
+        <button
+          type="button"
+          className={`icon lock${c.locked ? ' on' : ''}`}
+          onClick={(e) => {
+            e.stopPropagation()
+            set(couches.map((x, k) => (k === i ? { ...x, locked: !x.locked } : x)))
+          }}
+          title={c.locked ? 'Verrouillée : le hasard la garde telle quelle. Cliquer pour la déverrouiller' : 'Verrouiller : le hasard la gardera telle quelle'}
+          aria-label={c.locked ? 'Déverrouiller la couche' : 'Verrouiller la couche'}
+          aria-pressed={Boolean(c.locked)}
+        >
+          <Icon name={c.locked ? 'lock' : 'unlock'} />
+        </button>
         <Thumb thumb={effectThumb(c.effect.id, pics)} className="mini" />
         <span className="row-text">
           <span className="row-name">{nameOf(c.effect.id)}</span>
@@ -272,7 +284,7 @@ export function CompositionEditor(props: {
           onClick={() => {
             if (!drawing) void drawRandom()
           }}
-          label="Composition au hasard : remplace les couches par des effets et des modificateurs tirés au hasard (Ctrl+Z revient en arrière)"
+          label="Relancer le hasard (R) : retire les couches non verrouillées, effets, modificateurs et réglages (Ctrl+Z revient en arrière)"
         />
       </div>
       <p className="help">
