@@ -6,7 +6,7 @@ import math
 
 from pydantic import BaseModel
 
-from .cleanup import CleanupParams, Frame, merge_lines, place
+from .cleanup import CleanupParams, Frame, cut_to_frame, merge_lines, place
 from .model import Drawing, line_length
 
 GROUP_TOLERANCES = [0.0, 0.1, 0.2, 0.3, 0.5, 0.75, 1.0, 1.5, 2.0]
@@ -40,7 +40,7 @@ def suggest(
     and minimum length only; the other steps barely change the count, and the
     statistics give the exact count once the pair is applied.
     """
-    drawing, _ = place(drawing, params, sheet, frame)
+    drawing, _ = place(cut_to_frame(drawing, frame)[0], params, sheet, frame)
     original = sum(line_length(ln) for ln in drawing.all_lines())
     candidates: list[LiftCandidate] = []
     for tol in GROUP_TOLERANCES:

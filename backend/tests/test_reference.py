@@ -6,10 +6,12 @@ Regenerate the expected file on purpose with: OG_CODER_UPDATE_REFERENCE=1 uv run
 import os
 from pathlib import Path
 
+import numpy as np
+
 from og_coder.cleanup import CleanupParams, run_cleanup
 from og_coder.gcode import validate_gcode, write_gcode
 from og_coder.importers import import_svg
-from og_coder.model import line_length
+from og_coder.model import Drawing, Layer, line_length
 from og_coder.profiles import DEFAULT_PROFILE as PROFILE
 
 DATA = Path(__file__).parent / "data"
@@ -50,4 +52,23 @@ def test_rotated_fit_stays_inside_the_sheet_and_validates():
         tol = 1e-6
         assert x0 >= margin - tol and y0 >= margin - tol
         assert x1 <= PROFILE.width - margin + tol and y1 <= PROFILE.height - margin + tol
+        assert validate_gcode(write_gcode(result.drawing.layers, PROFILE), PROFILE) == []
+
+
+def test_fit_keeps_lines_past_the_frame_out_of_the_margins():
+    """PLA-3, PLA-4: a sketch that draws past its own sheet is cut at that frame, so fitting
+    puts every line inside the margins, and the G-code passes."""
+    w, h = PROFILE.width, PROFILE.height
+    lines = [
+        np.array([x - 100 - 60j, x + 100 + h * 1j + 60j]) for x in np.linspace(-50, w + 50, 25)
+    ]
+    drawing = Drawing([Layer(1, "sketch", lines)])
+    margin = 20
+    for rotation in (0, 30):
+        params = CleanupParams(fit=True, margin=margin, rotation=rotation)
+        result = run_cleanup(drawing, params, (w, h), frame=(0.0, 0.0, w, h))
+        x0, y0, x1, y1 = result.drawing.bounds() or (0, 0, 0, 0)
+        tol = 1e-6
+        assert x0 >= margin - tol and y0 >= margin - tol
+        assert x1 <= w - margin + tol and y1 <= h - margin + tol
         assert validate_gcode(write_gcode(result.drawing.layers, PROFILE), PROFILE) == []
