@@ -19,24 +19,25 @@ const ANCHORS: { id: Align; label: string }[] = [
   { id: 'br', label: 'En bas à droite' },
 ]
 
-/** The out-of-sheet count and its fix, shared by the Mise en page and Export steps. */
+/** PLA-3: the lines that went past the sheet, cut at its edge, and how to bring the drawing
+ * back; shared by the Mise en page and Export steps. */
 export function OutOfSheet(props: {
   result: ProcessResult
   margin: number
   onShift: (dx: number, dy: number) => void
   onFit: () => void
 }) {
-  const out = props.result.after.total.out_of_sheet
+  const out = props.result.before.total.out_of_sheet // before the cut at the edge
   const bounds = props.result.bounds
   if (!out || !bounds) return null
   const shift = shiftInside(bounds, props.result.sheet, props.margin)
   return (
-    <div className="out-of-sheet" role="alert">
+    <div className="out-of-sheet" role="status">
       <p>
         <strong>
-          {fr(out, 0)} tracé{out > 1 ? 's' : ''} hors de la feuille
+          {fr(out, 0)} tracé{out > 1 ? 's' : ''} dépasse{out > 1 ? 'nt' : ''} de la feuille
         </strong>{' '}
-        : l'export du G-code est bloqué tant qu'un tracé en sort.
+        : coupé{out > 1 ? 's' : ''} à son bord, ce qui dépasse n'est ni affiché ni tracé (vue « Hors feuille »).
       </p>
       {shift ? (
         <button className="primary" onClick={() => props.onShift(shift[0], shift[1])}>

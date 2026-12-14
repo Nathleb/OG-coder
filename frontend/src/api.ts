@@ -273,7 +273,6 @@ export interface OpenedProject {
 
 export interface Preset {
   name: string
-  builtin: boolean
   cleanup: CleanupParams
   image: ImageParams
   layers: LayerSettings[]

@@ -689,7 +689,7 @@ export default function App() {
 
   const savePreset = async (name: string) => {
     try {
-      setPresets(await api.savePreset({ name, builtin: false, cleanup, image, layers }))
+      setPresets(await api.savePreset({ name, cleanup, image, layers }))
       setChosenPreset(name)
       notify(`Préréglage « ${name} » enregistré`)
     } catch (e) {
