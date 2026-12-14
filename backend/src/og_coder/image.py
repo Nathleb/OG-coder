@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 from PIL import Image, ImageFilter, ImageOps
@@ -134,3 +135,12 @@ def to_png(gray: np.ndarray, inside: np.ndarray | None = None) -> bytes:
         img.putalpha(Image.fromarray(inside.astype(np.uint8) * 255, mode="L"))
     img.save(out, "PNG")
     return out.getvalue()
+
+
+_BLUR_POOL = ThreadPoolExecutor(4, thread_name_prefix="blur")
+
+
+def blur_many(arrays: list[np.ndarray], sigma: float) -> list[np.ndarray]:
+    """Gaussian blur of several arrays at once: scipy lets go of the interpreter while it
+    filters, so the arrays blur on as many cores."""
+    return list(_BLUR_POOL.map(lambda a: ndimage.gaussian_filter(a, sigma), arrays))
