@@ -1,7 +1,8 @@
 """Grey fields over the sheet, shared by the effects that follow a grey.
 
 A field is `shade(x, y)`: numpy arrays of positions in mm in, a grey out, 0 black to 1
-white, like an image. The source is the image given to the sketch or a computed pattern.
+white, like an image. The source is the image (the document's, or the one given to the
+sketch) or a computed pattern.
 Effects declare `FIELD_PARAMS` and read their field with `field_from(sheet, p, seed)`.
 """
 
@@ -20,7 +21,7 @@ if TYPE_CHECKING:
 Shade = Callable[[np.ndarray, np.ndarray], np.ndarray]
 
 SOURCES = [
-    "Image jointe",
+    "Image",
     "Bruit fractal",
     "Nuages tordus",
     "Anneaux",
@@ -41,8 +42,8 @@ def field_params(default: int = 2, scale: float = 70.0) -> list[ParamSpec]:
             "Gris suivi",
             default,
             choices=SOURCES,
-            help="Ce qui donne le gris : l'image jointe au sketch (sans image : des nuages), "
-            "ou un motif calculé.",
+            help="Ce qui donne le gris : l'image (celle du document, ou celle jointe au "
+            "sketch ; sans image : des nuages), ou un motif calculé.",
         ),
         param("field_scale", "Échelle du gris", scale, 5, 500, 5, "mm", "Taille des motifs."),
         param("field_contrast", "Contraste du gris", 1.0, 0.1, 5, 0.1),

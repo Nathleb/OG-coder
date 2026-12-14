@@ -21,7 +21,6 @@ import {
   type NotebookEntry,
   type GeneratorSpec,
   type ImageParams,
-  type LayerSettings,
   type Pen,
   type Preset,
   type ProjectInfo,
@@ -35,8 +34,8 @@ import {
   type ProcessResult,
 } from './api'
 import { Check, Chip, NumberField } from './fields'
-import { defaults, newLayer } from './layerDefaults'
-import { LayersEditor } from './layers'
+import { CompositionEditor } from './composition'
+import { defaults, drawsImage, imageCouche, imageCouches, newTrace, nextPen } from './couches'
 import { NotebookPanel } from './notebook'
 import { SketchPanel } from './sketches'
 import { sketchTitle } from './text'
@@ -83,7 +82,6 @@ export default function App() {
   const [cleanup, setCleanup] = useState<CleanupParams>(DEFAULT_CLEANUP)
   const [image, setImage] = useState<ImageParams>(DEFAULT_IMAGE)
   const [generators, setGenerators] = useState<GeneratorSpec[]>([])
-  const [layers, setLayers] = useState<LayerSettings[]>([newLayer(1, undefined)])
   const [result, setResult] = useState<ProcessResult | null>(null)
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState<Progress | null>(null)
@@ -128,9 +126,9 @@ export default function App() {
   )
   const [sketch, setSketch] = useState<Record<string, ParamValue>>({ seed: 1 }) // GNR-3
   const [composition, setComposition] = useState<Couche[] | null>(null) // CMP-1
-  const [pens, setPens] = useState<Record<string, Pen>>({}) // STY-2: pens of a sketch, SVG or G-code
-  // the selected item of the outlines, kept across recomputes and steps
-  const [selectedLayer, setSelectedLayer] = useState(0)
+  // STY-2, APE-3: the pen and the visibility of each output layer, by id
+  const [pens, setPens] = useState<Record<string, Pen>>({})
+  // the selected couche of the outline, kept across recomputes and steps
   const [selectedCouche, setSelectedCouche] = useState<string | null>(null)
   const [chosenPreset, setChosenPreset] = useState('')
   const [catalogue, setCatalogue] = useState<EffectCatalogue | null>(null) // CMP-2, CMP-3
@@ -181,13 +179,12 @@ export default function App() {
   }, [])
 
   const snapshot = useMemo(
-    () => ({ cleanup, image, layers, sketch, composition, pens }),
-    [cleanup, image, layers, sketch, composition, pens],
+    () => ({ cleanup, image, sketch, composition, pens }),
+    [cleanup, image, sketch, composition, pens],
   )
   const restore = useCallback((snap: Omit<typeof snapshot, 'pens'> & { pens?: Record<string, Pen> }) => {
     setCleanup(snap.cleanup)
     setImage(snap.image)
-    setLayers(snap.layers)
     setSketch(snap.sketch)
     setComposition(snap.composition)
     if (snap.pens) setPens(snap.pens)
@@ -256,10 +253,7 @@ export default function App() {
     sketches.list().then(setSketchFiles).catch(() => setSketchFiles([]))
     api
       .generators()
-      .then((g) => {
-        setGenerators(g)
-        if (g[0]) setLayers([newLayer(1, g[0])])
-      })
+      .then(setGenerators)
       .catch((e: Error) => setError(e.message))
   }, [])
 
@@ -283,34 +277,24 @@ export default function App() {
   const shotResult = shot?.results[shotKey] ?? null
   const comparing = Boolean(shot && compare)
   const settings: Settings = useMemo(
-    () => ({ profile_id: profileId, cleanup, image, layers, sketch, composition, pens }),
-    [profileId, cleanup, image, layers, sketch, composition, pens],
+    () => ({ profile_id: profileId, cleanup, image, sketch, composition, pens }),
+    [profileId, cleanup, image, sketch, composition, pens],
   )
   // what the computation reads: the pens and the preview's hidden layers change no line
-  const computeKey = JSON.stringify({
-    ...settings,
-    layers: settings.layers.map((l) => ({ ...l, pen: undefined, hidden: undefined })),
-    pens: undefined,
-  })
+  const computeKey = JSON.stringify({ ...settings, pens: undefined })
   // stable while only a pen or a visibility changes, so that recomputes nothing
   const computeSettings = useMemo(() => JSON.parse(computeKey) as Settings, [computeKey])
-  const isImage = doc?.kind === 'image'
-  // STY-2, APE-3: an image layer carries its pen and its visibility, so they follow it when it
-  // moves; the layers of a sketch, an SVG or a G-code have theirs by id
-  const layerPens: Record<number, Pen> = isImage
-    ? Object.fromEntries(layers.map((l, i) => [i + 1, l.pen ?? {}]))
-    : Object.fromEntries(Object.entries(pens).map(([id, pen]) => [Number(id), pen]))
-  const layerVisible: Record<number, boolean> = isImage
-    ? Object.fromEntries(layers.map((l, i) => [i + 1, !l.hidden]))
-    : preview.visible
-  const setLayerPen = (id: number, pen: Pen) => {
-    if (isImage) setLayers((ls) => ls.map((l, k) => (k === id - 1 ? { ...l, pen } : l)))
-    else setPens((ps) => ({ ...ps, [id]: pen }))
-  }
-  const setLayerVisible = (id: number, on: boolean) => {
-    if (isImage) setLayers((ls) => ls.map((l, k) => (k === id - 1 ? { ...l, hidden: !on } : l)))
-    else setPreview((p) => ({ ...p, visible: { ...p.visible, [id]: on } }))
-  }
+  // STY-2, APE-3: each output layer has its pen and its visibility by id, saved with the
+  // project; a couche keeps its output layer when it moves
+  const layerPens: Record<number, Pen> = Object.fromEntries(
+    Object.entries(pens).map(([id, pen]) => [Number(id), pen]),
+  )
+  const layerVisible: Record<number, boolean> = Object.fromEntries(
+    Object.entries(pens).map(([id, pen]) => [Number(id), !pen.hidden]),
+  )
+  const setLayerPen = (id: number, pen: Pen) => setPens((ps) => ({ ...ps, [id]: pen }))
+  const setLayerVisible = (id: number, on: boolean) =>
+    setPens((ps) => ({ ...ps, [id]: { ...ps[id], hidden: !on } }))
   const previewOptions = { ...preview, visible: layerVisible, pens: layerPens, imageOnly: viewStep === 'image' }
   const sketchVersion = sketchInfo?.version
   const fileStem = project?.name ?? (doc ? stemOf(doc.name) : 'dessin') // EXP-4: PNG file name
@@ -346,7 +330,7 @@ export default function App() {
   // ARC-7: the settings of the image and its techniques, and those the user validated: an
   // image is computed at full size only once validated (or at the Export step); until then a
   // change shows the quick preview, on a smaller image
-  const sourceKey = doc ? `${doc.doc_id}:${JSON.stringify([computeSettings.image, computeSettings.layers])}` : ''
+  const sourceKey = doc ? `${doc.doc_id}:${JSON.stringify([computeSettings.image, computeSettings.composition])}` : ''
   const [validated, setValidated] = useState('')
   const validate = useCallback(() => setValidated(sourceKey), [sourceKey])
   // the export draws the full size: its step shows it
@@ -499,10 +483,11 @@ export default function App() {
         setVariants(null)
         setSimulate(false)
         setSketch({ seed: 1 })
-        setComposition(startWith)
+        // CMP-7: an image opens with a Gris tracé couche of its image
+        const couches = startWith ?? (res.kind === 'image' ? imageCouches(generators) : null)
+        setComposition(couches)
         setPens({})
-        setSelectedLayer(0)
-        setSelectedCouche(startWith?.[0]?.uid ?? null)
+        setSelectedCouche(couches?.[0]?.uid ?? null)
         setChosenPreset('')
         setSketchInfo(null)
         resetHistory()
@@ -517,7 +502,7 @@ export default function App() {
         setError((e as Error).message)
       }
     },
-    [profile, resetHistory, goTo, persist],
+    [profile, resetHistory, goTo, persist, generators],
   )
 
   const openProject = useCallback(
@@ -532,12 +517,12 @@ export default function App() {
         if (st.profile_id && profiles.some((p) => p.id === st.profile_id)) setProfileId(st.profile_id)
         setCleanup(st.cleanup)
         setImage(st.image)
-        setLayers(st.layers)
         setSketch(st.sketch ?? { seed: 1 })
-        setComposition(st.composition ?? null)
+        const couches =
+          st.composition ?? (opened.document.kind === 'image' ? imageCouches(generators) : null)
+        setComposition(couches)
         setPens(st.pens ?? {})
-        setSelectedLayer(0)
-        setSelectedCouche(st.composition?.[0]?.uid ?? null)
+        setSelectedCouche(couches?.[0]?.uid ?? null)
         setChosenPreset('')
         setSketchInfo(null)
         setPreview((p) => ({ ...p, visible: {} }))
@@ -557,7 +542,7 @@ export default function App() {
         else setError((e as Error).message)
       }
     },
-    [profiles, resetHistory, goTo, persist],
+    [profiles, resetHistory, goTo, persist, generators],
   )
 
   // the last open project comes back on reload, once the profiles are known
@@ -643,10 +628,17 @@ export default function App() {
     }
   }
 
-  const applySettings = (s: { cleanup: CleanupParams; image: ImageParams; layers: LayerSettings[] }) => {
+  /** PRJ-4: the settings of an export of the notebook; its couches and pens when it was an
+   * export of the same kind of document (an image's couches, a sketch's). */
+  const applyEntry = (e: NotebookEntry) => {
+    const s = e.settings
     setCleanup(s.cleanup)
     setImage(s.image)
-    setLayers(s.layers)
+    const kind = /\.py$/i.test(e.document) ? 'sketch' : /\.(svg|gcode|nc|ngc|gc|tap|txt)$/i.test(e.document) ? 'vector' : 'image'
+    if (doc && s.composition && kind === doc.kind) {
+      setComposition(s.composition)
+      setPens(s.pens ?? {})
+    }
   }
 
   /** Puts a whole look in place, with a toast that can put the previous one back. */
@@ -714,7 +706,7 @@ export default function App() {
 
   const savePreset = async (name: string) => {
     try {
-      setPresets(await api.savePreset({ name, cleanup, image, layers }))
+      setPresets(await api.savePreset({ name, cleanup, image, composition: composition ?? [], pens }))
       setChosenPreset(name)
       notify(`Préréglage « ${name} » enregistré`)
     } catch (e) {
@@ -728,45 +720,46 @@ export default function App() {
     setChosenPreset('')
   }
 
-  // the variants grid with every technique in place of one (or added) on the current image
-  const compareTechniques = (layer: number, technique: number | null) => {
-    const look = { cleanup, image, layers, sketch, composition }
+  // the variants grid with every technique in place of one (or added) in a couche of the image
+  const compareTechniques = (uid: string, technique: number | null) => {
     setVariants(
       generators.map((g) => ({
         label: g.name,
         look: {
-          ...look,
-          layers: layers.map((l, i) =>
-            i !== layer
-              ? l
-              : {
-                  ...l,
-                  generators:
-                    technique === null
-                      ? [...l.generators, defaults(g)]
-                      : l.generators.map((c, k) => (k === technique ? defaults(g) : c)),
-                },
-          ),
+          ...snapshot,
+          composition: (composition ?? []).map((c) => {
+            if (c.uid !== uid || !c.trace) return c
+            const list = c.trace.generators
+            const next =
+              technique === null ? [...list, defaults(g)] : list.map((x, k) => (k === technique ? defaults(g) : x))
+            return { ...c, trace: { ...c.trace, generators: next } }
+          }),
         },
       })),
     )
   }
 
-  // GEN-12: one layer per dominant colour, with the techniques of the first layer
+  // GEN-12: the couches of the image become one Gris tracé couche per dominant colour, with
+  // the techniques of the first, each on its own output layer in its colour; effects stay
   const separateColors = async (count: number) => {
     if (!doc) return
     try {
       const colors = await api.palette(doc.doc_id, image, count)
-      const techniques = layers[0]?.generators ?? (generators[0] ? [defaults(generators[0])] : [])
-      setLayers(
-        colors.map((color, i) => ({
-          name: `Couleur ${i + 1}`,
+      const couches = composition ?? []
+      const first = couches.find(drawsImage)?.trace ?? newTrace(generators, true)
+      const others = couches.filter((c) => !drawsImage(c))
+      const pen = nextPen(others)
+      const separated = colors.map((color, i) =>
+        imageCouche(`couleur-${i + 1}-${Date.now().toString(36)}`, `Couleur ${i + 1}`, pen + i, {
+          ...first,
           darker_than: 100,
           lighter_than: 0,
           color,
-          generators: techniques,
-        })),
+        }),
       )
+      setComposition([...separated, ...others])
+      setPens((ps) => ({ ...ps, ...Object.fromEntries(colors.map((color, i) => [pen + i, { ...ps[pen + i], color }])) }))
+      if (separated[0]) setSelectedCouche(separated[0].uid)
     } catch (e) {
       setError((e as Error).message)
     }
@@ -1175,7 +1168,7 @@ export default function App() {
               generators={generators}
               sketchParams={isSketch ? (sketchInfo?.params ?? []) : null}
               hasImage={doc!.kind === 'image' || Boolean(sketchInfo?.has_image)}
-              hasLayers={doc!.kind === 'image'}
+              isImage={doc!.kind === 'image'}
               preferGroup={current === 'image' ? 'Image' : current === 'cleanup' ? 'Nettoyage' : current === 'sketch' ? 'Sketch' : ''}
               onShow={(v) => {
                 close()
@@ -1445,7 +1438,7 @@ export default function App() {
                   selected={selectedCouche}
                   onSelect={setSelectedCouche}
                   imageUrl={result?.image?.original_url ?? null}
-                  pens={
+                  penList={
                     result && result.layers.length > 0 ? (
                       <LayerPens
                         layers={result.layers}
@@ -1466,6 +1459,9 @@ export default function App() {
                       cropping={cropping}
                     />
                   }
+                  generators={generators}
+                  pens={pens}
+                  onPen={setLayerPen}
                 />
               )}
 
@@ -1493,15 +1489,20 @@ export default function App() {
                     onDelete={(name) => void deletePreset(name)}
                   />
                   <section>
-                    <LayersEditor
-                      layers={layers}
-                      onChange={setLayers}
+                    <CompositionEditor
+                      couches={composition ?? []}
+                      onChange={(c) => setComposition(c ?? [])}
+                      catalogue={catalogue}
+                      self={null}
+                      sketchFiles={sketchFiles}
+                      selected={selectedCouche}
+                      onSelect={setSelectedCouche}
                       generators={generators}
                       mmPerPx={mmPerPx}
+                      hasImage
+                      pens={pens}
+                      onPen={setLayerPen}
                       onSeparate={separateColors}
-                      selected={selectedLayer}
-                      onSelect={setSelectedLayer}
-                      onToggleVisible={(id) => setLayerVisible(id, layerVisible[id] === false)}
                       onCompare={compareTechniques}
                     />
                   </section>
@@ -1568,7 +1569,7 @@ export default function App() {
                     <NotebookPanel
                       entries={entries}
                       onEntries={setEntries}
-                      onApply={(e) => applySettings(e.settings)}
+                      onApply={applyEntry}
                       onError={setError}
                     />
                   </section>

@@ -5,8 +5,10 @@ import io
 import numpy as np
 from PIL import Image
 
-from og_coder.documents import Document, GeneratorChoice, LayerSettings
+from og_coder.compose import image_couche
+from og_coder.documents import Document, GeneratorChoice
 from og_coder.image import ImageParams, load_image
+from og_coder.traces import Trace
 
 
 def red_disk_blue_square() -> Document:
@@ -19,7 +21,7 @@ def red_disk_blue_square() -> Document:
     return Document("test.png", "image", buf.getvalue(), image=load_image(buf.getvalue()))
 
 
-def test_one_layer_per_dominant_colour_each_on_its_own_pixels():
+def test_one_couche_per_dominant_colour_each_on_its_own_pixels():
     doc = red_disk_blue_square()
     params = ImageParams(resolution=400)
     colors = doc.palette(params, 2)
@@ -28,11 +30,11 @@ def test_one_layer_per_dominant_colour_each_on_its_own_pixels():
     assert len(reds) == 1 and len(blues) == 1
 
     hatch = GeneratorChoice(id="hatching", params={"follow": False, "spacing": 4})
-    layers = [
-        LayerSettings(name="Rouge", color=reds[0], generators=[hatch]),
-        LayerSettings(name="Bleu", color=blues[0], generators=[hatch]),
+    couches = [
+        image_couche("r", "Rouge", 1, Trace(color=reds[0], generators=[hatch])),
+        image_couche("b", "Bleu", 2, Trace(color=blues[0], generators=[hatch])),
     ]
-    drawing = doc.source(params, layers, (400.0, 200.0)).drawing  # 1 mm per px
+    drawing = doc.source(params, (400.0, 200.0), composition=couches).drawing  # 1 mm per px
     red, blue = (np.concatenate(la.lines) for la in drawing.layers)
     assert drawing.layers[0].color == reds[0]
     assert red.real.max() < 165 and blue.real.min() > 245

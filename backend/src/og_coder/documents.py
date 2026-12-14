@@ -1,10 +1,11 @@
 """Imported documents and the steps before cleanup, cached by step (ARC-2).
 
-A vector document (SVG, G-code) is already a drawing. An image document goes
-through preprocessing, then a generator; each step is cached on its own
-settings, so a change of placement or cleanup reruns neither. A sketch document
-runs a Python file, read again at each computation so an edited file applies
-(GNR-2), with an optional image (GNR-4).
+A vector document (SVG, G-code) is already a drawing. An image document goes through
+preprocessing, then its couches (CMP-7): each Gris tracé couche of the image runs its
+techniques on the grey image, in its zone, each technique's lines cached on its own
+settings, so a change of placement or cleanup reruns none. A sketch document runs a Python
+file, read again at each computation so an edited file applies (GNR-2), with an optional
+image (GNR-4). Both stack couches of effects (CMP-1).
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NamedTuple
 
 import numpy as np
 from PIL import Image
@@ -24,11 +25,22 @@ from pydantic import BaseModel, Field
 
 from .cleanup import CleanupParams, CleanupResult, Frame, placement, run_cleanup
 from .colors import dominant_colors, nearest_color, to_lab
-from .compose import SELF, SKETCH_PREFIX, Couche, Drawn, compose, couche_rng
-from .effects import EFFECTS, Effect
-from .generators import ParamSpec, ParamValue, clamp_values, zone_mask
+from .compose import (
+    FIELD,
+    SELF,
+    SKETCH_PREFIX,
+    Couche,
+    Drawn,
+    compose,
+    couche_rng,
+    draws_image,
+    image_couche,
+)
+from .effects import EFFECTS, FIELD_STEP, Effect, Keep, draw_field
+from .generators import GeneratorChoice, ParamSpec, ParamValue, clamp_values
 from .image import ImageParams, fill_transparent, frame, opaque, preprocess, to_jpeg, to_png
-from .model import Drawing, Layer, Line
+from .lineops import grid_region
+from .model import Drawing, Line
 from .progress import Tick, interruptible, no_tick, time_limit
 from .sketch import (
     SEED_PARAM,
@@ -42,38 +54,53 @@ from .sketch import (
     sketch_values,
 )
 from .techniques import GENERATORS
+from .traces import Trace
 
-CACHE_SIZE = 16  # generator results: several layers and techniques at once
+CACHE_SIZE = 16  # generator results: several couches and techniques at once
 
-
-class GeneratorChoice(BaseModel):
-    id: str = "centerline"
-    params: dict[str, ParamValue] = Field(default_factory=dict)
+__all__ = ["GeneratorChoice", "Pen"]  # also used by the projects and the scripts
 
 
 class Pen(BaseModel):
-    """STY-2: the pen of a layer, as the preview draws it: ink colour and tip width. Not
-    used by the computation; unset, the preview picks a colour and the width of its view."""
+    """STY-2: the pen of a layer, as the preview draws it: ink colour and tip width, and
+    whether the preview shows it (APE-3). Not used by the computation; unset, the preview
+    picks a colour and the width of its view."""
 
     color: str | None = Field(None, pattern=r"^#[0-9a-fA-F]{6}$")
     width: float | None = Field(None, gt=0, le=20, description="tip width, mm")
-
-
-class LayerSettings(BaseModel):
-    """A layer of an image document: a zone of grey and its techniques (GEN-3, GEN-4)."""
-
-    name: str = "Calque 1"
-    darker_than: float = Field(100.0, ge=0, le=100, description="GEN-4: A, %")
-    lighter_than: float = Field(0.0, ge=0, le=100, description="GEN-4: B, %")
-    color: str | None = Field(
-        None,
-        pattern=r"^#[0-9a-fA-F]{6}$",
-        description="GEN-12: the layer keeps the pixels nearer this colour than the other "
-        "layers' colours and the paper",
-    )
-    generators: list[GeneratorChoice] = Field(default_factory=lambda: [GeneratorChoice()])
-    pen: Pen | None = None  # STY-2, follows the layer when it moves
     hidden: bool = Field(False, description="APE-3: left out of the preview, not the export")
+
+
+def image_couches(composition: list[Couche] | None) -> list[Couche]:
+    """CMP-7: the couches of an image; without any yet, one Gris tracé couche of its image."""
+    if composition is not None:
+        return composition
+    return [image_couche("image", "Calque 1", 1)]
+
+
+def _colors(couches: list[Couche]) -> list[str]:
+    """GEN-12: the colours of the couches, each keeping the pixels nearest its own."""
+    return list(
+        dict.fromkeys(
+            c.trace.color.lower()
+            for c in couches
+            if c.effect.id == FIELD and c.trace is not None and c.trace.color
+        )
+    )
+
+
+class Shading(NamedTuple):
+    """How a Gris tracé couche of the image reads it: inside a margin, mm, its grey's
+    contrast and inversion (CMP-6)."""
+
+    margin: float
+    contrast: float
+    invert: bool
+
+
+def _shading(couche: Couche) -> Shading:
+    p = clamp_values(EFFECTS[FIELD].params, couche.effect.params)
+    return Shading(float(p["margin"]), float(p["field_contrast"]), bool(p["field_invert"]))
 
 
 @dataclass
@@ -92,30 +119,30 @@ DRAFT_RESOLUTION = 600  # px, long side of the image of a quick preview
 _PX_SCALE = {"px": 1.0, "px²": 2.0, "/100 px": -1.0}  # the power of k
 
 
-def _px_settings(layers: list[LayerSettings]) -> list[tuple[GeneratorChoice, ParamSpec, float]]:
-    """The settings in pixels of these layers' techniques, with their values."""
+def _px_settings(choices: list[GeneratorChoice]) -> list[tuple[GeneratorChoice, ParamSpec, float]]:
+    """The settings in pixels of these techniques, with their values."""
     out = []
-    for layer in layers:
-        for choice in layer.generators:
-            gen = GENERATORS.get(choice.id)
-            for spec in gen.spec.params if gen else []:
-                value = choice.params.get(spec.name, spec.default)
-                if spec.unit in _PX_SCALE and type(value) in (int, float):
-                    out.append((choice, spec, float(value)))
+    for choice in choices:
+        gen = GENERATORS.get(choice.id)
+        for spec in gen.spec.params if gen else []:
+            value = choice.params.get(spec.name, spec.default)
+            if spec.unit in _PX_SCALE and type(value) in (int, float):
+                out.append((choice, spec, float(value)))
     return out
 
 
-def draft_settings(
-    image: ImageParams, layers: list[LayerSettings]
-) -> tuple[ImageParams, list[LayerSettings]]:
-    """The settings of a quick preview: the image at DRAFT_RESOLUTION, and every setting in
-    pixels scaled with it, so the drawing keeps its density in mm, with less detail. The
-    image stays larger when a setting would leave its bounds (a radius of one pixel)."""
+def draft_settings(image: ImageParams, couches: list[Couche]) -> tuple[ImageParams, list[Couche]]:
+    """The settings of a quick preview (ARC-7): the image at DRAFT_RESOLUTION, and every
+    setting in pixels of the couches that draw the image scaled with it, so the drawing keeps
+    its density in mm, with less detail. The image stays larger when a setting would leave
+    its bounds (a radius of one pixel)."""
     k = DRAFT_RESOLUTION / image.resolution
-    gens = [GENERATORS.get(c.id) for la in layers for c in la.generators]
+    traced = {id(c) for c in couches if draws_image(c) and c.trace is not None}
+    choices = [g for c in couches if id(c) in traced and c.trace for g in c.trace.generators]
+    gens = [GENERATORS.get(c.id) for c in choices]
     if any(g is not None and not g.draft for g in gens):
-        return image, layers
-    found = _px_settings(layers)
+        return image, couches
+    found = _px_settings(choices)
     for _, spec, value in found:
         power = _PX_SCALE[spec.unit]
         if power > 0 and spec.min and value > 0:
@@ -123,22 +150,28 @@ def draft_settings(
         if power < 0 and spec.max and value > 0:
             k = max(k, value / spec.max)
     if k >= 0.9:  # not worth it
-        return image, layers
+        return image, couches
     scaled: dict[int, dict[str, ParamValue]] = {}
     for choice, spec, value in found:
         v = value * k ** _PX_SCALE[spec.unit]
         params = scaled.setdefault(id(choice), dict(choice.params))
         params[spec.name] = max(1, round(v)) if spec.type == "int" else v
     out = [
-        layer.model_copy(
+        c.model_copy(
             update={
-                "generators": [
-                    c.model_copy(update={"params": scaled.get(id(c), c.params)})
-                    for c in layer.generators
-                ]
+                "trace": c.trace.model_copy(
+                    update={
+                        "generators": [
+                            g.model_copy(update={"params": scaled.get(id(g), g.params)})
+                            for g in c.trace.generators
+                        ]
+                    }
+                )
             }
         )
-        for layer in layers
+        if id(c) in traced and c.trace is not None
+        else c
+        for c in couches
     ]
     resolution = max(200, round(image.resolution * k))
     return image.model_copy(update={"resolution": resolution, "blur": image.blur * k}), out
@@ -218,6 +251,32 @@ SketchCode = Callable[[str], bytes]  # file name of a sketch of the folder -> it
 
 def _no_sketches(name: str) -> bytes:
     raise KeyError(name)
+
+
+def _seed(values: dict[str, ParamValue] | None) -> int:
+    return int((values or {}).get(SEED_PARAM, 1))
+
+
+@dataclass
+class _Ctx:
+    """What the couches of one computation share: the sheet they draw on, in mm, and the
+    image on it."""
+
+    sheet: tuple[float, float]
+    image: ImageParams
+    gray: np.ndarray | None  # the grey image
+    rect: Frame | None  # where it lies on the sheet
+    image_key: str | None
+    seed: int  # the seed of the sketch, or of the image (1)
+    sketch_code: SketchCode
+    colors: list[str]  # GEN-12: the colours of the couches
+    paper: float  # the size on paper of one mm of the sheet, placement included
+    mm_per_px: float = 1.0  # an image's pixel on the sheet
+    sketch: tuple[str, LoadedSketch] | None = None  # the open sketch and its version
+    values: dict[str, ParamValue] = field(default_factory=dict)  # its settings
+
+    def new_sheet(self) -> Sheet:
+        return Sheet(self.sheet[0], self.sheet[1], self.gray, self.rect)
 
 
 @dataclass
@@ -310,6 +369,7 @@ class Document:
         tick: Tick,
         composition: list[Couche] | None = None,
         sketch_code: SketchCode = _no_sketches,
+        cleanup: CleanupParams | None = None,
     ) -> Source:
         version, loaded = self.sketch()
         image_key, gray, rect = None, None, None
@@ -320,77 +380,162 @@ class Document:
             k = min(sheet[0] / w, sheet[1] / h)  # the image fills the sheet, centred
             x0, y0 = (sheet[0] - w * k) / 2, (sheet[1] - h * k) / 2
             rect = (x0, y0, x0 + w * k, y0 + h * k)
-
-        def new_sheet() -> Sheet:
-            return Sheet(sheet[0], sheet[1], gray, rect)
+        page = (0.0, 0.0, *sheet)
 
         if composition is None:
             key = _key(version, values, list(sheet), image_key)
             drawing = self._sketch.peek(key)
             if drawing is None:
                 tick(f"Sketch : {self.name}", None)
-                drawing = _run(loaded, values, new_sheet(), self.name)
+                drawing = _run(loaded, values, Sheet(sheet[0], sheet[1], gray, rect), self.name)
                 self._sketch.put(key, drawing)
             assert isinstance(drawing, Drawing)
-            return Source(drawing, (0.0, 0.0, *sheet), image_key, rect)
+            return Source(drawing, page, image_key, rect)
 
-        seed = int(values.get(SEED_PARAM, 1))
+        ctx = _Ctx(
+            sheet=sheet,
+            image=image,
+            gray=gray,
+            rect=rect,
+            image_key=image_key,
+            seed=_seed(values),
+            sketch_code=sketch_code,
+            colors=_colors(composition),
+            paper=placement(page, cleanup, sheet).scale if cleanup else 1.0,
+            sketch=(version, loaded),
+            values=values,
+        )
+        drawing = compose(composition, sheet, lambda c, i: self._couche(c, i, ctx, tick), tick)
+        return Source(drawing, page, image_key, rect)
 
-        def draw(couche: Couche, index: int) -> Drawn:
-            eff = couche.effect
-            if eff.id == SELF:
-                # the open sketch keeps its own settings and the seed of the sketch
-                params: dict[str, ParamValue] = sketch_values(loaded, values)
-                own = np.random.default_rng(seed)
-                code_key = version
-                run = lambda: self._draw_sketch(loaded, params, own, new_sheet(), self.name)  # noqa: E731
-            elif eff.id.startswith(SKETCH_PREFIX):
-                name = eff.id[len(SKETCH_PREFIX) :]
-                try:
-                    code = sketch_code(name)
-                except KeyError as exc:
-                    raise SketchError(f"couche {index + 1} : sketch introuvable, {name}") from exc
-                code_key = code_version(code)
-                other = self._sketch.fetch(
-                    "sketch-" + code_key,
-                    lambda: load_with_limit(code.decode("utf-8", "replace"), name),
-                )
-                assert isinstance(other, LoadedSketch)
-                rng = couche_rng(seed, couche)
-                params = sketch_values(other, eff.params)
-                run = lambda: self._draw_sketch(other, params, rng, new_sheet(), name)  # noqa: E731
-            else:
-                effect = EFFECTS.get(eff.id)
-                if effect is None:
-                    raise SketchError(f"couche {index + 1} : effet inconnu, {eff.id}")
-                code_key = "builtin"
-                params = clamp_values(effect.params, eff.params)
-                rng = couche_rng(seed, couche)
-                run = lambda: self._draw_effect(effect, params, rng, new_sheet())  # noqa: E731
-            key = _key(
-                "couche",
-                eff.id,
-                code_key,
-                params,
-                seed,
-                couche.seed,
-                couche.uid,
-                list(sheet),
-                image_key,
+    def _couche(self, couche: Couche, index: int, ctx: _Ctx, tick: Tick) -> Drawn:
+        """What one couche draws, cached on everything it is drawn from."""
+        eff = couche.effect
+        if self.kind == "image" and draws_image(couche):
+            return self._image_trace(couche, index, ctx, tick)
+        extra: object = None
+        params: dict[str, ParamValue]
+        run: Callable[[], Drawn]
+        if eff.id == SELF and ctx.sketch is not None:
+            # the open sketch keeps its own settings and the seed of the sketch
+            code_key, loaded = ctx.sketch
+            params = sketch_values(loaded, ctx.values)
+            own = np.random.default_rng(ctx.seed)
+            run = lambda: self._draw_sketch(loaded, params, own, ctx.new_sheet(), self.name)  # noqa: E731
+        elif eff.id.startswith(SKETCH_PREFIX):
+            name = eff.id[len(SKETCH_PREFIX) :]
+            try:
+                code = ctx.sketch_code(name)
+            except KeyError as exc:
+                raise SketchError(f"couche {index + 1} : sketch introuvable, {name}") from exc
+            code_key = code_version(code)
+            other = self._sketch.fetch(
+                "sketch-" + code_key,
+                lambda: load_with_limit(code.decode("utf-8", "replace"), name),
             )
-            cached = self._sketch.peek(key)
-            if cached is None:
-                tick(f"Couche {index + 1}", None)
-                try:
-                    cached = _limited(run)
-                except SketchError as exc:
-                    raise SketchError(f"couche {index + 1} : {exc}") from exc
-                self._sketch.put(key, cached)
-            assert isinstance(cached, Drawn)
-            return cached
+            assert isinstance(other, LoadedSketch)
+            rng = couche_rng(ctx.seed, couche)
+            params = sketch_values(other, eff.params)
+            run = lambda: self._draw_sketch(other, params, rng, ctx.new_sheet(), name)  # noqa: E731
+        else:
+            effect = EFFECTS.get(eff.id)
+            if effect is None:
+                raise SketchError(f"couche {index + 1} : effet inconnu, {eff.id}")
+            code_key = "builtin"
+            params = clamp_values(effect.params, eff.params)
+            rng = couche_rng(ctx.seed, couche)
+            if eff.id == FIELD:
+                trace = couche.trace or Trace()
+                keep = self._keep(ctx, trace.color)
+                extra = self._trace_key(trace, ctx, FIELD_STEP * ctx.paper)
+                run = lambda: self._draw_trace(effect, params, rng, ctx, trace, keep)  # noqa: E731
+            else:
+                run = lambda: self._draw_effect(effect, params, rng, ctx.new_sheet())  # noqa: E731
+        key = _key(
+            "couche",
+            eff.id,
+            code_key,
+            params,
+            ctx.seed,
+            couche.seed,
+            couche.uid,
+            list(ctx.sheet),
+            ctx.image_key,
+            extra,
+        )
+        cached = self._sketch.peek(key)
+        if cached is None:
+            tick(f"Couche {index + 1}", None)
+            try:
+                cached = _limited(run)
+            except SketchError as exc:
+                raise SketchError(f"couche {index + 1} : {exc}") from exc
+            self._sketch.put(key, cached)
+        assert isinstance(cached, Drawn)
+        return cached
 
-        drawing = compose(composition, sheet, draw, tick)
-        return Source(drawing, (0.0, 0.0, *sheet), image_key, rect)
+    @staticmethod
+    def _trace_key(trace: Trace, ctx: _Ctx, mm_per_px: float) -> object:
+        """What the lines of a Gris tracé couche depend on, beyond its effect's settings."""
+        techniques = [
+            [c.id, GENERATORS[c.id].values(c.params, round(mm_per_px, 9))]
+            if c.id in GENERATORS
+            else c.id
+            for c in trace.generators
+        ]
+        color = trace.color.lower() if trace.color else None
+        return [trace.darker_than, trace.lighter_than, color, ctx.colors, techniques]
+
+    def _draw_trace(
+        self,
+        effect: Effect,
+        values: dict[str, ParamValue],
+        rng: np.random.Generator,
+        ctx: _Ctx,
+        trace: Trace,
+        keep: Keep | None,
+    ) -> Drawn:
+        """CMP-6: a Gris tracé couche on a grid of the sheet (a computed grey, or the image of
+        a sketch)."""
+        sheet = ctx.new_sheet()
+        try:
+            draw_field(sheet, values, rng, trace, keep, ctx.paper)
+        except Exception as exc:
+            raise SketchError(f"{effect.name} : {type(exc).__name__}: {exc}") from exc
+        return Drawn(
+            dict(sheet._layers),
+            dict(sheet._names),
+            sheet.region,
+            sheet.solid,
+            dict(sheet._pens),
+            trace.color,
+        )
+
+    def _keep(self, ctx: _Ctx, color: str | None) -> Keep | None:
+        """The points of the sheet a Gris tracé couche keeps by the image: those nearest its
+        colour (GEN-12) and opaque (ENT-1). Off the image, a colour keeps nothing."""
+        if self.image is None or ctx.rect is None:
+            return None
+        mask = self.inside(ctx.image)
+        if color:
+            labels = self._color_labels(ctx.image, ctx.colors)
+            mine = labels == ctx.colors.index(color.lower())
+            mask = mine if mask is None else mine & mask
+        if mask is None:
+            return None
+        kept, off = mask, not color
+        x0, y0, x1, y1 = ctx.rect
+        h, w = kept.shape
+
+        def keep(xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
+            col = np.floor((xs - x0) / (x1 - x0) * w).astype(np.int64)
+            row = np.floor((ys - y0) / (y1 - y0) * h).astype(np.int64)
+            on = (col >= 0) & (col < w) & (row >= 0) & (row < h)
+            out = np.full(np.shape(xs), off, dtype=bool)
+            out[on] = kept[row[on], col[on]]
+            return out
+
+        return keep
 
     @staticmethod
     def _draw_sketch(
@@ -474,7 +619,6 @@ class Document:
     def source(
         self,
         image: ImageParams,
-        layers: list[LayerSettings],
         sheet: tuple[float, float],
         tick: Tick = no_tick,
         sketch: dict[str, ParamValue] | None = None,
@@ -487,48 +631,122 @@ class Document:
         if self.drawing is not None:
             return Source(self.drawing, None)
         if self.kind == "sketch":
-            return self._sketch_source(image, sketch or {}, sheet, tick, composition, sketch_code)
+            return self._sketch_source(
+                image, sketch or {}, sheet, tick, composition, sketch_code, cleanup
+            )
         tick("Pré-traitement de l'image", None)
         image_key, gray = self.gray(image)
-        # pixels to mm: the image fills the sheet before placement
+        # pixels to mm: the image fills the sheet before placement, and its couches draw on it
         h, w = gray.shape
         mm_per_px = min(sheet[0] / w, sheet[1] / h)
-        image_frame = (0.0, 0.0, w * mm_per_px, h * mm_per_px)
-        on_paper = mm_per_px * (placement(image_frame, cleanup, sheet).scale if cleanup else 1.0)
-        colors = list(dict.fromkeys(la.color.lower() for la in layers if la.color))
-        out = []
-        for index, layer in enumerate(layers, start=1):
-            lines: list[Line] = []
-            for choice in layer.generators:
-                lines += self._generate(image, gray, layer, colors, choice, tick, on_paper)
-            out.append(Layer(index, layer.name, [ln * mm_per_px for ln in lines], layer.color))
-        return Source(Drawing(out), image_frame, image_key)
+        size = (w * mm_per_px, h * mm_per_px)
+        image_frame = (0.0, 0.0, *size)
+        couches = image_couches(composition)
+        ctx = _Ctx(
+            sheet=size,
+            image=image,
+            gray=gray,
+            rect=image_frame,
+            image_key=image_key,
+            seed=_seed(sketch),
+            sketch_code=sketch_code,
+            colors=_colors(couches),
+            paper=placement(image_frame, cleanup, sheet).scale if cleanup else 1.0,
+            mm_per_px=mm_per_px,
+        )
+        drawing = compose(couches, size, lambda c, i: self._couche(c, i, ctx, tick), tick)
+        return Source(drawing, image_frame, image_key)
+
+    def _image_trace(self, couche: Couche, index: int, ctx: _Ctx, tick: Tick) -> Drawn:
+        """CMP-7: a Gris tracé couche of the image of an image document, drawn on its pixels;
+        each technique's lines are cached on their own, so placement and cleanup rerun none."""
+        trace = couche.trace or Trace()
+        shading = _shading(couche)
+        gray = self._shaded(ctx, shading)
+        on_paper = ctx.mm_per_px * ctx.paper
+        label = couche.name or f"Couche {index + 1}"
+        lines: list[Line] = []
+        for choice in trace.generators:
+            lines += self._generate(ctx, gray, trace, choice, shading, on_paper, label, tick)
+        k = ctx.mm_per_px
+        mask: list[np.ndarray] = []
+
+        def region(z: np.ndarray) -> np.ndarray:  # the zone, worked out when a mode asks
+            if not mask:
+                mask.append(self._mask(ctx, gray, trace, shading.margin))
+            return grid_region(mask[0], k)(z)
+
+        names = {1: couche.name} if couche.name else {}
+        return Drawn({1: [ln * k for ln in lines]}, names, region, color=trace.color)
+
+    def _shaded(self, ctx: _Ctx, shading: Shading) -> np.ndarray:
+        """The grey image with a couche's contrast and inversion; as it is without them."""
+        assert ctx.gray is not None
+        gray = ctx.gray
+        if shading.contrast == 1.0 and not shading.invert:
+            return gray
+
+        def make() -> np.ndarray:
+            g = np.clip(0.5 + (gray - 0.5) * shading.contrast, 0.0, 1.0)
+            return np.asarray(1.0 - g if shading.invert else g, dtype=np.float32)
+
+        key = f"shaded-{ctx.image_key}-{shading.contrast}-{shading.invert}"
+        value = self._gray.fetch(key, make)
+        assert isinstance(value, np.ndarray)
+        return value
+
+    def _mask(self, ctx: _Ctx, gray: np.ndarray, trace: Trace, margin: float) -> np.ndarray:
+        """The pixels of the image a couche draws: its zone of grey (GEN-4), its colour
+        (GEN-12), opaque (ENT-1), inside its margin."""
+        mask = trace.zone(gray)
+        if trace.color:
+            labels = self._color_labels(ctx.image, ctx.colors)
+            mask &= labels == ctx.colors.index(trace.color.lower())
+        inside = self.inside(ctx.image)
+        if inside is not None:
+            mask &= inside
+        if margin > 0:
+            h, w = mask.shape
+            k = ctx.mm_per_px
+            xs, ys = (np.arange(w) + 0.5) * k, (np.arange(h) + 0.5) * k
+            cols = (xs >= margin) & (xs <= w * k - margin)
+            rows = (ys >= margin) & (ys <= h * k - margin)
+            mask &= rows[:, None] & cols[None, :]
+        return mask
 
     @staticmethod
     def _lines_key(
         image: ImageParams,
-        layer: LayerSettings,
+        trace: Trace,
         colors: list[str],
         choice: GeneratorChoice,
         mm_per_px: float,
+        shading: Shading,
     ) -> tuple[str, dict[str, ParamValue]]:
         """The cache key of a technique's lines, and its values."""
         gen = GENERATORS[choice.id]
         values = gen.values(choice.params, round(mm_per_px, 9))
-        zone = [layer.darker_than, layer.lighter_than]
-        color = layer.color.lower() if layer.color else None
-        extra = {"generator": choice.id, "zone": zone, "color": color, "colors": colors}
+        zone = [trace.darker_than, trace.lighter_than]
+        color = trace.color.lower() if trace.color else None
+        extra = {
+            "generator": choice.id,
+            "zone": zone,
+            "color": color,
+            "colors": colors,
+            "margin": shading.margin,
+            "shade": [shading.contrast, shading.invert],
+        }
         return _key(image, values, extra), values
 
     def computed(
         self,
         image: ImageParams,
-        layers: list[LayerSettings],
+        composition: list[Couche] | None,
         sheet: tuple[float, float],
         cleanup: CleanupParams | None = None,
     ) -> bool:
-        """Whether every technique of an image document already has its lines in the cache,
-        so that computing it again costs nothing."""
+        """Whether every technique of the couches that draw an image document's image already
+        has its lines in the cache, so that computing it again costs nothing."""
         gray = self._gray.peek(_key(image))
         if not isinstance(gray, np.ndarray):
             return False
@@ -536,44 +754,39 @@ class Document:
         mm_per_px = min(sheet[0] / w, sheet[1] / h)
         image_frame = (0.0, 0.0, w * mm_per_px, h * mm_per_px)
         on_paper = mm_per_px * (placement(image_frame, cleanup, sheet).scale if cleanup else 1.0)
-        colors = list(dict.fromkeys(la.color.lower() for la in layers if la.color))
-        for layer in layers:
-            for choice in layer.generators:
+        couches = image_couches(composition)
+        colors = _colors(couches)
+        for couche in couches:
+            if not (couche.visible and draws_image(couche)):
+                continue
+            trace = couche.trace or Trace()
+            for choice in trace.generators:
                 if choice.id not in GENERATORS:
                     return False
-                key, _ = self._lines_key(image, layer, colors, choice, on_paper)
+                key, _ = self._lines_key(image, trace, colors, choice, on_paper, _shading(couche))
                 if self._lines.peek(key) is None:
                     return False
         return True
 
     def _generate(
         self,
-        image: ImageParams,
+        ctx: _Ctx,
         gray: np.ndarray,
-        layer: LayerSettings,
-        colors: list[str],
+        trace: Trace,
         choice: GeneratorChoice,
+        shading: Shading,
+        on_paper: float,
+        label: str,
         tick: Tick,
-        mm_per_px: float = 1.0,
     ) -> list[Line]:
         gen = GENERATORS.get(choice.id)
         if gen is None:
             raise KeyError(f"Générateur inconnu : {choice.id}")
-        key, values = self._lines_key(image, layer, colors, choice, mm_per_px)
-        zone = (layer.darker_than, layer.lighter_than)
-        color = layer.color.lower() if layer.color else None
+        key, values = self._lines_key(ctx.image, trace, ctx.colors, choice, on_paper, shading)
         cached = self._lines.peek(key)
         if cached is None:
-            tick(f"{layer.name} : {gen.spec.name}", None)
-            mask = (
-                zone_mask(gray, *zone) if zone != (100.0, 0.0) else np.ones(gray.shape, dtype=bool)
-            )
-            if color is not None:
-                mask &= self._color_labels(image, colors) == colors.index(color)
-            inside = self.inside(image)
-            if inside is not None:
-                mask &= inside
-            cached = gen.run(gray, mask, values)
+            tick(f"{label} : {gen.spec.name}", None)
+            cached = gen.run(gray, self._mask(ctx, gray, trace, shading.margin), values)
             self._lines.put(key, cached)
         assert isinstance(cached, list)
         return cached

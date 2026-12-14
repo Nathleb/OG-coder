@@ -19,12 +19,14 @@ from pydantic import BaseModel
 from .generators import ParamSpec, ParamValue
 from .glyphs import FONT_LABELS, font_name, glyph, text_line, wrap
 from .grids import GRIDS, draw_grid
-from .lineops import Raster, clip, contours, hatch
+from .lineops import Raster, clip, contours, grid_region, hatch
 from .model import Line
 from .shading import field_from, field_params, sampled
 from .simulations import gray_scott, grow, orbit, orbit_density, pack_circles
 from .sketch import STYLES, Sheet, param, shader_style
 from .slices import CUTS, draw_slices
+from .techniques import GENERATORS
+from .traces import Trace, style_technique
 
 P = dict[str, Any]
 Draw = Callable[[Sheet, P, np.random.Generator], None]
@@ -929,12 +931,46 @@ def _subdivision(sheet: Sheet, p: P, rng: np.random.Generator) -> None:
                 inset += s
 
 
-def _field(sheet: Sheet, p: P, rng: np.random.Generator) -> None:
+Keep = Callable[[np.ndarray, np.ndarray], np.ndarray]  # points in mm -> kept, bool
+FIELD_STEP = 0.5  # mm, the cell of the grid a computed grey is drawn on
+
+
+def draw_field(
+    sheet: Sheet,
+    p: P,
+    rng: np.random.Generator,
+    trace: Trace,
+    keep: Keep | None = None,
+    paper: float = 1.0,
+) -> None:
+    """CMP-6: a grey sampled on a grid of the sheet, inside its margin, drawn in the zone of
+    `trace` by its techniques; that zone is the couche's region for the masks. `keep(x, y)`
+    says which points the image keeps (a colour of it, its opaque part); `paper` is the size
+    on paper of one mm of the sheet, for the techniques with settings in mm."""
     x0, y0, x1, y1 = _frame(sheet, float(p["margin"]))
     shade = field_from(sheet, p, _seed(rng))
-    step = 0.5
+    step = FIELD_STEP
     xs, ys = np.meshgrid(np.arange(x0, x1, step) + step / 2, np.arange(y0, y1, step) + step / 2)
-    _render(sheet, shade(xs, ys), step, (x0, y0), p, outline=True)
+    values = np.asarray(shade(xs, ys), dtype=np.float64)
+    gray = np.nan_to_num(np.clip(values, 0.0, 1.0), nan=1.0).astype(np.float32)
+    mask = trace.zone(gray)
+    if keep is not None:
+        mask &= keep(xs, ys)
+    for choice in trace.generators:
+        gen = GENERATORS.get(choice.id)
+        if gen is None:
+            raise ValueError(f"Technique inconnue : {choice.id}")
+        for ln in gen.run(gray, mask, gen.values(choice.params, step * paper)):
+            sheet.line(x0 + ln.real * step + 1j * (y0 + ln.imag * step))
+    sheet.set_region(grid_region(mask, step, (x0, y0)))
+
+
+# what the Gris tracé effect draws when nothing says otherwise (sheet.effect, thumbnails)
+FIELD_TRACE = Trace(generators=[style_technique(6, 1.0)])
+
+
+def _field(sheet: Sheet, p: P, rng: np.random.Generator) -> None:
+    draw_field(sheet, p, rng, FIELD_TRACE)
 
 
 # --- the catalogue ---------------------------------------------------------------------------
@@ -1417,9 +1453,10 @@ EFFECTS: dict[str, Effect] = {
             "field",
             "Gris tracé",
             "Champs",
-            "Un gris (l'image, du bruit, des anneaux, des cellules...) tracé par une technique : "
-            "hachures, flux, pointillisme, courbes de niveau...",
-            [*FIELD, *_style_params(6, with_outline=True), _margin()],
+            "Un gris (l'image, du bruit, des anneaux, des cellules...) tracé dans une zone par "
+            "une ou plusieurs techniques des tracés : hachures, flux, pointillisme, courbes de "
+            "niveau... Sa surface, pour les masques, est sa zone.",
+            [*FIELD, _margin()],
             _field,
         ),
     ]

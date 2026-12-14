@@ -93,12 +93,12 @@ def test_levels_give_one_curve_per_level_on_a_gradient():
     assert len(lines) == 5
 
 
-def test_settings_saved_with_one_generator_become_one_layer():
-    from og_coder.projects import Settings
+def test_image_settings_saved_with_one_generator_become_one_couche():
+    from og_coder.projects import image_composition
 
     old = {"generator": {"id": "contours", "params": {"threshold": 40}}}
-    layers = Settings.model_validate(old).layers
-    assert len(layers) == 1 and layers[0].generators[0].id == "contours"
+    couches = image_composition(old)["composition"]
+    assert len(couches) == 1 and couches[0]["trace"]["generators"][0]["id"] == "contours"
 
 
 def _ink_by_quarter(lines: list) -> np.ndarray:

@@ -15,7 +15,7 @@ from typing import Literal
 import contourpy
 import numpy as np
 from numba import njit
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from skan import Skeleton, summarize
 from skimage import morphology
 
@@ -37,6 +37,13 @@ class ParamSpec(BaseModel):
     help: str = ""
     # an int parameter may name its values: choices[0] is min, choices[1] is min + 1, ...
     choices: list[str] | None = None
+
+
+class GeneratorChoice(BaseModel):
+    """A technique of the Tracés step and its settings (GEN-3)."""
+
+    id: str = "centerline"
+    params: dict[str, ParamValue] = Field(default_factory=dict)
 
 
 class GeneratorSpec(BaseModel):

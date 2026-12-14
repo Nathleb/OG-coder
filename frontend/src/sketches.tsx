@@ -1,7 +1,7 @@
 // The Sketch step: the open sketch (name, code, seed), its couches, and the image attached
 // to it. The settings of the sketch are built from its declared parameters.
 import type { ReactNode } from 'react'
-import type { Couche, EffectCatalogue, ParamValue, SketchFile, SketchInfo } from './api'
+import type { Couche, EffectCatalogue, GeneratorSpec, ParamValue, Pen, SketchFile, SketchInfo } from './api'
 import { CompositionEditor } from './composition'
 import { SeedField } from './fields'
 import { Icon } from './ui'
@@ -25,7 +25,10 @@ export function SketchPanel(props: {
   onSelect: (uid: string) => void
   imageUrl: string | null // the attached image, as the preview has it
   imageSettings: ReactNode // the settings of the attached image
-  pens: ReactNode // STY-2: the layers of the drawing with their ink and pen width
+  generators: GeneratorSpec[] // the techniques of a Gris tracé couche
+  pens: Record<string, Pen>
+  onPen: (id: number, pen: Pen) => void
+  penList: ReactNode // STY-2: the layers of the drawing with their ink and pen width
 }) {
   const { info, values } = props
   const seed = Number(values.seed ?? 1)
@@ -62,20 +65,21 @@ export function SketchPanel(props: {
           couches={props.composition}
           onChange={props.onComposition}
           catalogue={props.catalogue}
-          selfFile={props.file}
-          selfName={props.title}
-          selfParams={info?.params ?? []}
-          selfValues={values}
-          onSelfChange={props.onChange}
+          self={{ file: props.file, name: props.title, params: info?.params ?? [], values, onChange: props.onChange }}
           sketchFiles={props.sketchFiles}
           selected={props.selected}
           onSelect={props.onSelect}
+          generators={props.generators}
+          mmPerPx={null}
+          hasImage={Boolean(info?.has_image)}
+          pens={props.pens}
+          onPen={props.onPen}
         />
       </section>
-      {props.pens && (
+      {props.penList && (
         <section>
           <h2>Calques et stylos</h2>
-          {props.pens}
+          {props.penList}
           <p className="help">
             L'encre et la largeur de la pointe de chaque calque, pour juger le rendu dans l'aperçu ; vide : la largeur
             de l'aperçu. Le calque où trace une couche se choisit dans son réglage Stylo.

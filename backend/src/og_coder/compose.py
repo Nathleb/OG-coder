@@ -1,14 +1,16 @@
-"""Composition of the workshop (CMP-1 to CMP-4): couches stacked like layers in a paint
-program. Each couche is an effect (the open sketch, another sketch of the folder, or a
-built-in effect) with its settings, its modifiers, a pen layer and a mode:
+"""Composition of the workshop (CMP-1 to CMP-7): couches stacked like layers in a paint
+program, in a sketch or an image. Each couche is an effect (the open sketch, another sketch
+of the folder, or a built-in effect) with its settings, its modifiers, a pen layer and a mode:
 
 - draw: its lines are added;
 - cover: added, and the lines of the couches below are erased under its silhouette;
 - clip: not drawn; the couches below keep only what lies inside its silhouette;
 - cut: not drawn; the couches below lose what lies inside its silhouette.
 
-The list goes from the top couche to the bottom one, as in a layers panel. Ready-made
-compositions are in `EXAMPLES`; `random_example` draws one at random.
+The list goes from the top couche to the bottom one, as in a layers panel. A Gris tracé
+couche (CMP-6, the effect `field`) also has a `Trace`: the zone of its grey and the
+techniques of the Tracés step that draw it; the drawing of an image is made of them (CMP-7).
+Ready-made compositions are in `EXAMPLES`; `random_example` draws one at random.
 """
 
 from __future__ import annotations
@@ -17,21 +19,24 @@ import math
 import zlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from .generators import ParamSpec, ParamValue, clamp_values
 from .lineops import clip, region_raster, silhouette
 from .model import Drawing, Layer, LayerPen, Line
 from .modifiers import MODIFIERS, ModContext, region_kept
 from .progress import Tick
+from .traces import FIELD_STYLE, Trace, style_technique
 
 SELF = "self"  # the effect of a couche that runs the open sketch
 SKETCH_PREFIX = "sketch:"  # followed by the file name of a sketch of the folder
+FIELD = "field"  # the effect of a Gris tracé couche (CMP-6)
+IMAGE_SOURCE = 1  # its grey source that is the image: the document's, or the sketch's
 SILHOUETTE_MM = 0.25  # cell of the rasters of the masks
-MAX_PEN = 12
+MAX_PEN = 24
 
 
 class Step(BaseModel):
@@ -43,6 +48,7 @@ class Step(BaseModel):
 
 class Couche(BaseModel):
     uid: str = "1"  # stable id, part of the couche's seed so that reordering keeps drawings
+    name: str = ""  # its output layer's name when set
     effect: Step = Field(default_factory=lambda: Step(id=SELF))
     mode: Literal["draw", "cover", "clip", "cut"] = "draw"
     gap: float = Field(1.0, ge=-30, le=60, description="silhouette widened by this, mm")
@@ -51,6 +57,43 @@ class Couche(BaseModel):
     visible: bool = True
     locked: bool = False  # CMP-5: a new draw at random keeps it as it is
     modifiers: list[Step] = Field(default_factory=list)
+    trace: Trace | None = None  # CMP-6: a Gris tracé couche's zone and techniques
+
+    @model_validator(mode="before")
+    @classmethod
+    def _field_style(cls, data: Any) -> Any:
+        """A Gris tracé couche saved with a style and a density gets the technique that
+        draws like them (CMP-6)."""
+        if not isinstance(data, dict) or data.get("trace") is not None:
+            return data
+        effect = data.get("effect")
+        step = effect.model_dump() if isinstance(effect, Step) else effect
+        if not isinstance(step, dict) or step.get("id") != FIELD:
+            return data
+        params = dict(step.get("params") or {})
+        try:
+            style = int(float(params.pop("style", FIELD_STYLE)))
+            density = float(params.pop("density", 1.0))
+        except (TypeError, ValueError):
+            style, density = FIELD_STYLE, 1.0
+        trace = Trace(generators=[style_technique(style, density)])
+        return {**data, "effect": {"id": FIELD, "params": params}, "trace": trace}
+
+
+def draws_image(couche: Couche) -> bool:
+    """A Gris tracé couche of the image (CMP-7), as an image document draws it."""
+    return couche.effect.id == FIELD and couche.effect.params.get("field") == IMAGE_SOURCE
+
+
+def image_couche(uid: str, name: str, pen: int, trace: Trace | None = None) -> Couche:
+    """A Gris tracé couche of the image, over the whole image (CMP-7)."""
+    return Couche(
+        uid=uid,
+        name=name,
+        effect=Step(id=FIELD, params={"field": IMAGE_SOURCE, "margin": 0}),
+        pen=pen,
+        trace=trace or Trace(),
+    )
 
 
 @dataclass
@@ -62,6 +105,7 @@ class Drawn:
     region: Callable[[np.ndarray], np.ndarray] | None
     solid: bool = True  # closed lines cover their inside; text covers only its strokes
     pens: dict[int, LayerPen] = field(default_factory=dict)  # servo and feed of its layers
+    color: str | None = None  # GEN-12: the colour of the image its lines follow
 
 
 def couche_rng(seed: int, couche: Couche) -> np.random.Generator:
@@ -79,6 +123,7 @@ def compose(
     below: dict[int, list[Line]] = {}
     names: dict[int, str] = {}
     pens: dict[int, LayerPen] = {}
+    colors: dict[int, str] = {}
     shown = [(i, c) for i, c in enumerate(couches) if c.visible]
     for done, (index, couche) in enumerate(reversed(shown)):
         tick(f"Couche {index + 1}", done / max(len(shown), 1))
@@ -96,14 +141,17 @@ def compose(
         if couche.pen:
             merged = [ln for lines in layers.values() for ln in lines]
             layers = {couche.pen: merged}
-            names.setdefault(couche.pen, f"Calque {couche.pen}")
+            names.setdefault(couche.pen, couche.name or f"Calque {couche.pen}")
         else:
             # the effect's layers keep their names and pen settings; a forced pen drops them
             for k in layers:
                 if k not in names:
-                    names[k] = drawn.names.get(k, f"Calque {k}")
+                    names[k] = couche.name or drawn.names.get(k, f"Calque {k}")
                     if k in drawn.pens:
                         pens[k] = drawn.pens[k]
+        if drawn.color:
+            for k in layers:
+                colors.setdefault(k, drawn.color)
         if couche.mode != "draw" and below:
             mine = [ln for lines in layers.values() for ln in lines]
             if drawn.region is not None and region_kept(mods):
@@ -121,7 +169,8 @@ def compose(
         if below[k]:
             pen = pens.get(k, LayerPen())
             name = names.get(k, f"Calque {k}")
-            out.append(Layer(k, name, below[k], servo=pen.servo, feed=pen.feed))
+            color = colors.get(k)
+            out.append(Layer(k, name, below[k], color, servo=pen.servo, feed=pen.feed))
     return Drawing(out)
 
 
