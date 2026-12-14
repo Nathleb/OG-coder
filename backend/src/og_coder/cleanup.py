@@ -1,10 +1,12 @@
 """Cleanup (NET-2, NET-3, NET-4, NET-7) and optimisation (OPT-1, OPT-2, OPT-3).
 
 Steps run in this order on every layer:
-placement (fit, scale, offset) -> group (NET-7) -> smooth and simplify (NET-3) -> overlaps (NET-4)
+cut at the document's frame (PLA-3) -> placement (fit, scale, offset) -> cut at the sheet's
+edge (PLA-3) -> group (NET-7) -> smooth and simplify (NET-3) -> overlaps (NET-4)
 -> minimum length (NET-2) -> merge (OPT-1) -> sort and reloop (OPT-2, OPT-3).
 
-Placement runs first so that every length below is a length on the paper.
+Placement runs first so that every length below is a length on the paper; the frame cut
+comes before it, so that fitting puts what the frame shows inside the margins.
 The minimum length filter runs after the steps that can shorten a line, so no
 output line is shorter than it.
 """
@@ -66,6 +68,7 @@ class CleanupResult:
     removed: Drawing  # lines and pieces deleted by NET-2 and NET-4, for display
     transform: Transform  # placement applied to the input
     steps: list[Step]  # APE-7: output of each step, in order, ending with "result"
+    placed: Drawing  # the input cut at its frame and placed, before the cut at the sheet
 
 
 Frame = tuple[float, float, float, float]  # x0, y0, x1, y1 in mm
@@ -457,43 +460,54 @@ def _joins(
     return out, [ln for ln, j in zip(out, joined, strict=True) if j]
 
 
-def _outside(lines: list[Line], sheet: tuple[float, float]) -> np.ndarray:
-    """For each line, whether a point of it lies off the sheet."""
+def _outside(lines: list[Line], rect: Frame) -> np.ndarray:
+    """For each line, whether a point of it lies off the rectangle."""
     if not lines:
         return np.zeros(0, dtype=bool)
     counts = np.array([len(ln) for ln in lines])
     pts = np.concatenate(lines)
+    x0, y0, x1, y1 = rect
     off = (
-        (pts.real < -SHEET_EPS)
-        | (pts.imag < -SHEET_EPS)
-        | (pts.real > sheet[0] + SHEET_EPS)
-        | (pts.imag > sheet[1] + SHEET_EPS)
+        (pts.real < x0 - SHEET_EPS)
+        | (pts.imag < y0 - SHEET_EPS)
+        | (pts.real > x1 + SHEET_EPS)
+        | (pts.imag > y1 + SHEET_EPS)
     )
     starts = np.concatenate([[0], np.cumsum(counts)[:-1]])
     return np.add.reduceat(off, starts) > 0
 
 
-def clip_to_sheet(lines: list[Line], sheet: tuple[float, float]) -> tuple[list[Line], list[Line]]:
-    """PLA-3: the lines cut at the edge of the sheet: what lies on it, and what was cut off.
-    A line inside the sheet is left as it is."""
-    off = _outside(lines, sheet)
+def clip_to_rect(lines: list[Line], rect: Frame) -> tuple[list[Line], list[Line]]:
+    """The lines cut at the edge of a rectangle: what lies in it, and what was cut off.
+    A line inside the rectangle is left as it is."""
+    off = _outside(lines, rect)
     if not off.any():
         return lines, []
     kept = [ln for ln, o in zip(lines, off, strict=True) if not o]
     cut = [ln for ln, o in zip(lines, off, strict=True) if o]
-    dots = [ln for ln in cut if len(ln) < 2]  # a dot off the sheet is cut whole
+    dots = [ln for ln in cut if len(ln) < 2]  # a dot off the rectangle is cut whole
     real = [ln for ln in cut if len(ln) >= 2]
     removed: list[Line] = list(dots)
     if real:
         pts = np.concatenate(real)
         index = np.repeat(np.arange(len(real)), [len(ln) for ln in real])
         geoms = shapely.linestrings(pts.real, pts.imag, indices=index)
-        box = shapely.box(0.0, 0.0, sheet[0], sheet[1])
-        for inside in shapely.clip_by_rect(geoms, 0.0, 0.0, sheet[0], sheet[1]):
+        for inside in shapely.clip_by_rect(geoms, *rect):
             kept += [_to_line(g) for g in shapely.get_parts(inside) if _drawn(g)]
-        for outside in shapely.difference(geoms, box):
+        for outside in shapely.difference(geoms, shapely.box(*rect)):
             removed += [_to_line(g) for g in shapely.get_parts(outside) if _drawn(g)]
     return kept, removed
+
+
+def cut_to_frame(drawing: Drawing, frame: Frame | None) -> tuple[Drawing, list[list[Line]]]:
+    """PLA-3: the lines cut at the edge of their document's frame (a sketch's sheet, an
+    image), so that the drawing is what its frame shows; and, per layer, what was cut off.
+    Without a frame the drawing is its own bounds: nothing is cut."""
+    if frame is None:
+        return drawing, [[] for _ in drawing.layers]
+    parts = [clip_to_rect(la.lines, frame) for la in drawing.layers]
+    kept = [replace(la, lines=p[0]) for la, p in zip(drawing.layers, parts, strict=True)]
+    return Drawing(kept), [p[1] for p in parts]
 
 
 def _drawn(g: BaseGeometry) -> bool:
@@ -505,16 +519,9 @@ def clean_lines(
     params: CleanupParams,
     record: _Recorder | None = None,
     tick: Tick = no_tick,
-    sheet: tuple[float, float] | None = None,
 ) -> tuple[list[Line], list[Line]]:
-    """Steps PLA-3, NET-7 to OPT-1 on one layer. Returns kept and removed lines. With a
-    `sheet`, the lines are first cut at its edge."""
+    """Steps NET-7 to OPT-1 on one layer. Returns kept and removed lines."""
     rec = record or _Recorder()
-    rec("input", "Entrée", lines)
-    cut_off: list[Line] = []
-    if sheet is not None:
-        lines, cut_off = clip_to_sheet(lines, sheet)
-        rec("sheet", "Hors feuille", lines, removed=cut_off)
     if params.group_tolerance > 0:
         tick("Regroupement", None)
         lines, joined = _joins(lines, params.group_tolerance)
@@ -546,15 +553,29 @@ def run_cleanup(
     frame: Frame | None = None,
     tick: Tick = no_tick,
 ) -> CleanupResult:
+    """PLA-3: the lines are cut at their frame before placement, so that fitting puts what
+    the frame shows inside the margins, then at the sheet's edge; NET-7 to OPT-1 follow."""
     height = sheet[1]
-    drawing, transform = place(drawing, params, sheet, frame)
+    framed, frame_cut = cut_to_frame(drawing, frame)
+    placed, transform = place(framed, params, sheet, frame)
+
+    def move(lines: list[Line]) -> list[Line]:
+        return [ln * transform.k + transform.t for ln in lines]
+
+    page = (0.0, 0.0, *sheet)
     pen = complex(0, height)  # machine origin, bottom-left of the sheet
     out_layers, removed_layers = [], []
     record = _Recorder()
     # the step exists for every layer or none, so that the steps line up across layers
-    off_sheet = any(_outside(layer.lines, sheet).any() for layer in drawing.layers)
-    for layer in drawing.layers:
-        kept, removed = clean_lines(layer.lines, params, record, tick, sheet if off_sheet else None)
+    off_sheet = any(frame_cut) or any(_outside(la.lines, page).any() for la in placed.layers)
+    for source, layer, cut in zip(drawing.layers, placed.layers, frame_cut, strict=True):
+        lines = layer.lines
+        record("input", "Entrée", move(source.lines) if cut else lines)
+        if off_sheet:
+            lines, sheet_cut = clip_to_rect(lines, page)
+            # what lies off the frame or the sheet is shown by this step only
+            record("sheet", "Hors feuille", lines, removed=move(cut) + sheet_cut)
+        kept, removed = clean_lines(lines, params, record, tick)
         if params.sort:
             tick("Ordre des tracés", None)
             kept, pen = sort_lines(kept, pen, params.reloop)
@@ -565,5 +586,9 @@ def run_cleanup(
         for step_id, label in (("input", "Entrée"), ("result", "Résultat")):
             record.steps[step_id] = Step(step_id, label)
     return CleanupResult(
-        Drawing(out_layers), Drawing(removed_layers), transform, list(record.steps.values())
+        Drawing(out_layers),
+        Drawing(removed_layers),
+        transform,
+        list(record.steps.values()),
+        placed,
     )

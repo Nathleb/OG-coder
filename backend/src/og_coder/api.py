@@ -21,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .calibration import PressureTest, pressure_test_gcode
-from .cleanup import CleanupResult, Step, place, placement_info, simplify_many
+from .cleanup import CleanupResult, Step, placement_info, simplify_many
 from .compose import EXAMPLES, SKETCH_PREFIX, Couche, Example, random_example, reroll
 from .documents import Document, LayerSettings, Source, draft_settings, load_with_limit
 from .effects import EffectSpec, effect_specs
@@ -771,9 +771,10 @@ def create_app(
         draft = drafted(req)[0] is not req.image  # decided before the computation fills the cache
         src, result = clean(req, profile, tick)
         tick("Statistiques", None)
-        # "before" is the placed input, on the same scale as "after", so lengths compare
-        placed, _ = place(src.drawing, req.cleanup, sheet, src.frame)
-        bounds = placed.bounds()  # the whole drawing, before the cut at the sheet's edge
+        # "before" is the input cut at its frame and placed, on the same scale as "after",
+        # so lengths compare; what it has past the sheet is what the sheet's edge cuts (PLA-3)
+        placed = result.placed
+        bounds = placed.bounds()  # the drawing, before the cut at the sheet's edge
         view = None
         image_rect = src.image_rect or src.frame
         if src.image_key and image_rect:
