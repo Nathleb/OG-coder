@@ -18,6 +18,7 @@ from scipy.spatial import cKDTree
 
 from .model import Line, line_lengths
 
+SEARCH_PIECE = 2.0  # mm: the longest piece of segment one box covers in the search
 Edge = tuple[int, int]  # (piece, direction): 0 from its start, 1 from its end
 
 
@@ -54,15 +55,26 @@ def _hits(lines: list[Line], tolerance: float) -> tuple[np.ndarray, np.ndarray, 
     first = first[candidate[owner]]
     a, b = pts[first], pts[first + 1]
     owner = owner[candidate[owner]]
+    # a long slanted segment (a hatch) has a box over much paper: searched in short pieces
+    parts = np.maximum(1, np.ceil(np.abs(b - a) / SEARCH_PIECE)).astype(np.int64)
+    seg = np.repeat(np.arange(len(a)), parts)
+    k = np.arange(len(seg)) - np.repeat(np.cumsum(parts) - parts, parts)
+    p0 = a[seg] + (b[seg] - a[seg]) * (k / parts[seg])
+    p1 = a[seg] + (b[seg] - a[seg]) * ((k + 1) / parts[seg])
     boxes = shapely.box(
-        np.minimum(a.real, b.real),
-        np.minimum(a.imag, b.imag),
-        np.maximum(a.real, b.real),
-        np.maximum(a.imag, b.imag),
+        np.minimum(p0.real, p1.real),
+        np.minimum(p0.imag, p1.imag),
+        np.maximum(p0.real, p1.real),
+        np.maximum(p0.imag, p1.imag),
     )
     asking = np.unique(e[other])  # the ends near another line's box
-    e, s = shapely.STRtree(boxes).query(end_points[asking], predicate="dwithin", distance=tolerance)
-    e = asking[e]
+    e, piece = shapely.STRtree(boxes).query(
+        end_points[asking], predicate="dwithin", distance=tolerance
+    )
+    e, s = asking[e], seg[piece]
+    if len(e):  # an end near two pieces of one segment counts once
+        pair = np.unique(e.astype(np.int64) * len(a) + s)
+        e, s = pair // len(a), pair % len(a)
     other = owner[s] != e // 2
     e, s = e[other], s[other]
     d = b[s] - a[s]
