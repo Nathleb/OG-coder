@@ -150,7 +150,7 @@ export default function App() {
   const [toast, setToast] = useState<ToastMessage | null>(null)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [fullscreen, setFullscreen] = useFullscreen()
-  const { choice: themeChoice, theme, choose: chooseTheme } = useTheme()
+  const { paper, theme, choose: choosePaper } = useTheme()
   const [moveMode, setMoveMode] = useState(false)
   const [simulate, setSimulate] = useState(false)
   const previewHandle = useRef<PreviewHandle>(null)
@@ -1233,8 +1233,8 @@ export default function App() {
         machineName={profile?.name ?? '…'}
         onMachine={() => setMachineOpen(true)}
         onHelp={() => setShortcutsOpen(true)}
-        theme={themeChoice}
-        onTheme={chooseTheme}
+        paper={paper}
+        onPaper={choosePaper}
       />
 
       <input

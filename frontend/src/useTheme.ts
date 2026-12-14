@@ -1,43 +1,40 @@
-// Light or dark theme: follows the system (auto) or the user's choice, kept in localStorage.
-// The page sets data-theme on <html> before the first paint (index.html); the tokens of
-// index.css switch on it.
+// The paper the interface is drawn on, kept in localStorage. Each paper has its inks (the
+// tokens of index.css switch on data-paper); a dark paper also sets data-theme="dark", which
+// inverts the thumbnails and darkens the code editor. The page sets both before the first
+// paint (index.html), so a dark paper never flashes light.
 import { useCallback, useEffect, useState } from 'react'
 
-export type ThemeChoice = 'auto' | 'light' | 'dark'
-const KEY = 'og-theme'
-const DARK = '(prefers-color-scheme: dark)'
+export type Paper = 'bristol' | 'kraft' | 'canson' | 'saumon' | 'prusse' | 'sapin'
 
-function resolve(choice: ThemeChoice): 'light' | 'dark' {
-  if (choice !== 'auto') return choice
-  return window.matchMedia(DARK).matches ? 'dark' : 'light'
-}
+export const PAPERS: { id: Paper; label: string; swatch: string; dark: boolean }[] = [
+  { id: 'bristol', label: 'Bristol', swatch: '#f4f1e8', dark: false },
+  { id: 'kraft', label: 'Kraft', swatch: '#c9a57a', dark: false },
+  { id: 'canson', label: 'Gris Canson', swatch: '#d8d6cf', dark: false },
+  { id: 'saumon', label: 'Saumon', swatch: '#e8a58e', dark: false },
+  { id: 'prusse', label: 'Bleu de Prusse', swatch: '#1e2b47', dark: true },
+  { id: 'sapin', label: 'Vert sapin', swatch: '#22433a', dark: true },
+]
 
-function stored(): ThemeChoice {
+const KEY = 'og-paper'
+
+function stored(): Paper {
   const v = localStorage.getItem(KEY)
-  return v === 'light' || v === 'dark' ? v : 'auto'
+  return PAPERS.find((p) => p.id === v)?.id ?? 'kraft'
 }
 
 export function useTheme() {
-  const [choice, setChoice] = useState<ThemeChoice>(stored)
-  const [theme, setTheme] = useState<'light' | 'dark'>(() => resolve(stored()))
+  const [paper, setPaper] = useState<Paper>(stored)
+  const theme: 'light' | 'dark' = PAPERS.find((p) => p.id === paper)?.dark ? 'dark' : 'light'
 
   useEffect(() => {
-    const apply = () => {
-      const t = resolve(choice)
-      document.documentElement.dataset.theme = t
-      setTheme(t)
-    }
-    apply()
-    if (choice !== 'auto') return
-    const media = window.matchMedia(DARK)
-    media.addEventListener('change', apply)
-    return () => media.removeEventListener('change', apply)
-  }, [choice])
+    document.documentElement.dataset.paper = paper
+    document.documentElement.dataset.theme = theme
+  }, [paper, theme])
 
-  const choose = useCallback((next: ThemeChoice) => {
+  const choose = useCallback((next: Paper) => {
     localStorage.setItem(KEY, next)
-    setChoice(next)
+    setPaper(next)
   }, [])
 
-  return { choice, theme, choose }
+  return { paper, theme, choose }
 }

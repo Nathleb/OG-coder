@@ -6,11 +6,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>OG-coder</title>
     <script>
-      // the theme before the first paint, so a dark page never flashes white (useTheme.ts)
+      // the paper before the first paint, so a dark paper never flashes light (useTheme.ts)
       try {
-        const v = localStorage.getItem('og-theme')
-        const dark = v === 'dark' || (v !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)
-        document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+        const papers = ['bristol', 'kraft', 'canson', 'saumon', 'prusse', 'sapin']
+        const v = localStorage.getItem('og-paper')
+        const paper = papers.includes(v) ? v : 'kraft'
+        document.documentElement.dataset.paper = paper
+        document.documentElement.dataset.theme = paper === 'prusse' || paper === 'sapin' ? 'dark' : 'light'
       } catch {}
     </script>
   </head>
