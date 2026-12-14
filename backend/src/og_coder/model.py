@@ -58,3 +58,16 @@ def line_length(line: Line) -> float:
     if len(line) < 2:
         return 0.0
     return float(np.abs(np.diff(line)).sum())
+
+
+def line_lengths(lines: list[Line]) -> np.ndarray:
+    """The length of every line, at once: one by one is slow on tens of thousands."""
+    if not lines:
+        return np.zeros(0)
+    counts = np.array([len(ln) for ln in lines])
+    starts = np.concatenate([[0], np.cumsum(counts)[:-1]])
+    steps = np.append(np.abs(np.diff(np.concatenate(lines))), 0.0)
+    steps[starts[1:] - 1] = 0.0  # the jumps from one line to the next
+    out = np.add.reduceat(steps, starts)
+    out[counts < 2] = 0.0
+    return out

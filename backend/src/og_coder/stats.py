@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import numpy as np
 from pydantic import BaseModel
 
-from .model import Drawing, Line, line_length
+from .model import Drawing, line_lengths
 from .profiles import MachineProfile
 
 SMALL_LINE_MM = 2.0
@@ -30,15 +31,6 @@ class Stats(BaseModel):
     lengths: list[float]  # every line length in mm, for the histogram (NET-6)
 
 
-def _outside(line: Line, width: float, height: float, eps: float = 1e-3) -> bool:
-    return bool(
-        (line.real < -eps).any()
-        or (line.real > width + eps).any()
-        or (line.imag < -eps).any()
-        or (line.imag > height + eps).any()
-    )
-
-
 def compute_stats(drawing: Drawing, profile: MachineProfile) -> Stats:
     width, height = profile.width, profile.height
     pen = complex(0, height)  # machine origin
@@ -49,15 +41,28 @@ def compute_stats(drawing: Drawing, profile: MachineProfile) -> Stats:
         lines = [ln for ln in layer.lines if len(ln) >= 2]
         draw = travel = 0.0
         small = outside = segments = 0
-        for ln in lines:
-            length = line_length(ln)
-            lengths.append(round(length, 3))
-            draw += length
-            travel += abs(ln[0] - pen)
-            pen = ln[-1]
-            small += length < SMALL_LINE_MM
-            outside += _outside(ln, width, height)
-            segments += len(ln) - 1
+        if lines:
+            # every line at once: tens of thousands of lines would take a second one by one
+            counts = np.array([len(ln) for ln in lines])
+            starts = np.concatenate([[0], np.cumsum(counts)[:-1]])
+            pts = np.concatenate(lines)
+            per_line = line_lengths(lines)
+            eps = 1e-3
+            off = (
+                (pts.real < -eps)
+                | (pts.real > width + eps)
+                | (pts.imag < -eps)
+                | (pts.imag > height + eps)
+            )
+            firsts = pts[starts]
+            jumps = np.abs(firsts - np.concatenate([[pen], pts[starts[1:] - 1]]))
+            lengths += np.round(per_line, 3).tolist()
+            draw = float(per_line.sum())
+            travel = float(jumps.sum())
+            pen = lines[-1][-1]
+            small = int((per_line < SMALL_LINE_MM).sum())
+            outside = int(np.add.reduceat(off, starts).astype(bool).sum())
+            segments = int(counts.sum() - len(lines))
         feed = profile.feed if layer.feed is None else layer.feed
         duration = draw / feed * 60 + travel / profile.travel_speed * 60 + len(lines) * 2 * dwell
         layer_stats.append(

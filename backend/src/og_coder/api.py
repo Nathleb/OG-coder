@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .calibration import PressureTest, pressure_test_gcode
-from .cleanup import CleanupResult, Step, place, placement_info, simplify
+from .cleanup import CleanupResult, Step, place, placement_info, simplify_many
 from .compose import EXAMPLES, SKETCH_PREFIX, Example, random_example
 from .documents import Document, Source, load_with_limit
 from .effects import EffectSpec, effect_specs
@@ -29,7 +29,7 @@ from .generators import GeneratorSpec, ParamSpec
 from .image import IMAGE_SUFFIXES, ImageParams, frame, load_image, load_transparent, to_jpeg
 from .importers import import_gcode, import_svg
 from .lift_target import LiftTargetResult, suggest
-from .model import Drawing, Layer, Line, line_length
+from .model import Drawing, Layer, Line, line_lengths
 from .modifiers import modifier_specs
 from .notebook import Notebook, NotebookEntry
 from .profiles import MachineProfile, ProfileStore
@@ -212,32 +212,46 @@ class ExportCheck(BaseModel):
     total: int
 
 
+def _flat(lines: list[Line]) -> list[list[float]]:
+    """Each line as [x0, y0, x1, y1, ...] to 0.001 mm, all lines rounded at once."""
+    kept = [ln for ln in lines if len(ln) >= 2]
+    if not kept:
+        return []
+    pts = np.concatenate(kept)
+    xy = np.round(np.column_stack([pts.real, pts.imag]), 3).ravel()
+    cuts = 2 * np.cumsum([len(ln) for ln in kept])[:-1]
+    return [part.tolist() for part in np.split(xy, cuts)]
+
+
 def _geometry(layers: list[Layer]) -> list[LayerGeometry]:
+    # built without validation: the lines are hundreds of thousands of floats made here
     return [
-        LayerGeometry(
+        LayerGeometry.model_construct(
             id=la.id,
             name=la.name,
             color=la.color,
             servo=la.servo,
             feed=la.feed,
-            lines=[
-                np.round(np.column_stack([ln.real, ln.imag]).ravel(), 3).tolist()
-                for ln in la.lines
-                if len(ln) >= 2
-            ],
+            lines=_flat(la.lines),
         )
         for la in layers
     ]
 
 
+def _json(model: BaseModel) -> Response:
+    """The model as JSON, serialised once, without FastAPI validating it again: a dense
+    drawing's response holds a million numbers."""
+    return Response(model.model_dump_json(), media_type="application/json")
+
+
 def _step_summary(step: Step) -> StepSummary:
-    lengths = [line_length(ln) for lines in step.lines for ln in lines if len(ln) >= 2]
+    lengths = line_lengths([ln for lines in step.lines for ln in lines if len(ln) >= 2])
     return StepSummary(
         id=step.id,
         label=step.label,
         traces=len(lengths),
-        small=sum(v < SMALL_LINE_MM for v in lengths),
-        draw_length=sum(lengths),
+        small=int((lengths < SMALL_LINE_MM).sum()),
+        draw_length=float(lengths.sum()),
         removed=sum(len(r) for r in step.removed),
         joined=sum(len(j) for j in step.joined),
     )
@@ -696,13 +710,13 @@ def create_app(
     def delete_preset(name: str) -> list[Preset]:
         return presets.delete(name)
 
-    @app.post("/api/process")
-    def process(req: ProcessRequest) -> ProcessResult:
+    @app.post("/api/process", response_model=ProcessResult)
+    def process(req: ProcessRequest) -> Response:
         session(req.doc_id)
         key = f"{req.job}:{req.doc_id}" if req.job else req.doc_id
         job = jobs.start(key)  # cancels the previous computation of this document
         try:
-            return _process(req, job.tick)
+            return _json(_process(req, job.tick))
         except STOPPED as exc:
             raise HTTPException(409, "Calcul annulé.") from exc
         finally:
@@ -749,8 +763,8 @@ def create_app(
             step=shown.id,
         )
 
-    @app.post("/api/variant")
-    def variant(req: ProcessRequest, grid: str = "") -> VariantResult:
+    @app.post("/api/variant", response_model=VariantResult)
+    def variant(req: ProcessRequest, grid: str = "") -> Response:
         """APE-8: one cell of the variants grid. The grid asks for its cells one by one;
         a new grid cancels the cell of an older one still running. `grid` names the grid,
         so that closing it cancels its own cell and never a newer grid's."""
@@ -761,13 +775,15 @@ def create_app(
             profile = profiles.get(req.profile_id)
             drawing = clean(req, profile, job.tick)[1].drawing
             thin = [
-                replace(la, lines=[simplify(ln, VARIANT_TOLERANCE) for ln in la.lines])
+                replace(la, lines=simplify_many(la.lines, VARIANT_TOLERANCE))
                 for la in drawing.layers
             ]
-            return VariantResult(
-                sheet=(profile.width, profile.height),
-                layers=_geometry(thin),
-                total=compute_stats(drawing, profile).total,
+            return _json(
+                VariantResult(
+                    sheet=(profile.width, profile.height),
+                    layers=_geometry(thin),
+                    total=compute_stats(drawing, profile).total,
+                )
             )
         except STOPPED as exc:
             raise HTTPException(409, "Calcul annulé.") from exc
