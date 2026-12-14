@@ -289,23 +289,40 @@ def simplify(line: Line, tolerance: float) -> Line:
     return xy[:, 0] + 1j * xy[:, 1] if len(xy) >= 2 else line
 
 
+SIMPLIFY_CHUNK = 256  # points: Douglas-Peucker grows as the square of a winding line's size
+
+
 def simplify_many(lines: list[Line], tolerance: float) -> list[Line]:
-    """`simplify` on every line, in one vectorised GEOS call: the same lines, many times
-    faster on tens of thousands of them."""
+    """`simplify` on every line, in one vectorised GEOS call. A long line is simplified in
+    pieces of SIMPLIFY_CHUNK points sharing their ends: on a spiral or a scribble the
+    algorithm would otherwise take quadratic time. Every point stays within `tolerance`."""
     todo = [i for i, ln in enumerate(lines) if len(ln) >= 3]
     if tolerance <= 0 or not todo:
         return lines
-    pts = np.concatenate([lines[i] for i in todo])
-    index = np.repeat(np.arange(len(todo)), [len(lines[i]) for i in todo])
+    pieces: list[Line] = []
+    owner_of: list[int] = []  # the line of each piece
+    for i in todo:
+        ln = lines[i]
+        starts = range(0, max(len(ln) - 1, 1), SIMPLIFY_CHUNK)
+        for k in starts:
+            pieces.append(ln[k : k + SIMPLIFY_CHUNK + 1])
+            owner_of.append(i)
+    pts = np.concatenate(pieces)
+    index = np.repeat(np.arange(len(pieces)), [len(pc) for pc in pieces])
     geoms = shapely.simplify(
         shapely.linestrings(pts.real, pts.imag, indices=index), tolerance, preserve_topology=False
     )
     xy, owner = shapely.get_coordinates(geoms, return_index=True)
-    cuts = np.searchsorted(owner, np.arange(1, len(todo)))
+    cuts = np.searchsorted(owner, np.arange(1, len(pieces)))
+    parts: dict[int, list[Line]] = {}
+    for i, part in zip(owner_of, np.split(xy[:, 0] + 1j * xy[:, 1], cuts), strict=True):
+        got = parts.setdefault(i, [])
+        got.append(part if not got else part[1:])  # the shared end once
     out = list(lines)
-    for i, part in zip(todo, np.split(xy[:, 0] + 1j * xy[:, 1], cuts), strict=True):
-        if len(part) >= 2:
-            out[i] = part
+    for i, got in parts.items():
+        joined = np.concatenate(got)
+        if len(joined) >= 2:
+            out[i] = joined
     return out
 
 
