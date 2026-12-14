@@ -55,6 +55,9 @@ class Generator:
     # its settings in mm (a pen width) need the size of a pixel on paper: its values then
     # hold it under MM_PER_PX, placement included, and a placement change recomputes it
     mm: bool = False
+    # a quick preview on a smaller image keeps its look (draft_settings): false when the
+    # technique counts in pixels in ways its settings do not say
+    draft: bool = True
 
     def generate(
         self,

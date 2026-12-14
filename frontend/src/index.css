@@ -3883,3 +3883,13 @@ button.icon.dice:hover:not(:disabled) {
   border-color: var(--ink);
   font-weight: 600;
 }
+
+/* a result computed on a smaller image while the full one runs */
+.draft-mark {
+  font-family: var(--mono);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  padding: 1px 6px;
+  border: 1px dashed var(--ink);
+}

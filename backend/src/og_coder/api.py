@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 from .calibration import PressureTest, pressure_test_gcode
 from .cleanup import CleanupResult, Step, place, placement_info, simplify_many
 from .compose import EXAMPLES, SKETCH_PREFIX, Example, random_example
-from .documents import Document, Source, load_with_limit
+from .documents import Document, LayerSettings, Source, draft_settings, load_with_limit
 from .effects import EffectSpec, effect_specs
 from .gcode import GcodeIssue, validate_gcode, write_gcode
 from .generators import GeneratorSpec, ParamSpec
@@ -71,6 +71,8 @@ class ProcessRequest(Settings):
     # a second computation of the same document at once (the snapshot of APE-5) runs as its
     # own job, so the two do not cancel each other
     job: str = ""
+    # a quick preview: an image document is computed on a smaller image (draft_settings)
+    draft: bool = False
 
 
 class LayerGeometry(BaseModel):
@@ -121,6 +123,7 @@ class ProcessResult(BaseModel):
     joined: list[LayerGeometry]  # lines the shown step made by joining others
     steps: list[StepSummary]
     step: str  # the step shown
+    draft: bool = False  # computed on a smaller image, a quick preview
 
 
 class VariantResult(BaseModel):
@@ -334,10 +337,12 @@ def create_app(
         return sessions[doc_id]
 
     def source(req: ProcessRequest, profile: MachineProfile, tick: Tick = no_tick) -> Source:
+        doc = session(req.doc_id)
+        image, layers = drafted(req)
         try:
-            return session(req.doc_id).source(
-                req.image,
-                req.layers,
+            return doc.source(
+                image,
+                layers,
                 (profile.width, profile.height),
                 tick,
                 req.sketch,
@@ -349,6 +354,14 @@ def create_app(
             raise HTTPException(422, str(exc)) from exc
         except SketchError as exc:
             raise HTTPException(422, f"Sketch : {exc}") from exc
+
+    def drafted(req: ProcessRequest) -> tuple[ImageParams, list[LayerSettings]]:
+        """The image settings and layers to compute: smaller for a quick preview, never for
+        an export or its estimates (ARC-7)."""
+        final = isinstance(req, ExportRequest | LiftTargetRequest)
+        if req.draft and not final and session(req.doc_id).kind == "image":
+            return draft_settings(req.image, req.layers)
+        return req.image, req.layers
 
     def clean(
         req: ProcessRequest, profile: MachineProfile, tick: Tick = no_tick
@@ -761,6 +774,7 @@ def create_app(
             joined=_geometry(joined),
             steps=[_step_summary(st) for st in result.steps],
             step=shown.id,
+            draft=drafted(req)[0] is not req.image,
         )
 
     @app.post("/api/variant", response_model=VariantResult)
@@ -769,6 +783,7 @@ def create_app(
         a new grid cancels the cell of an older one still running. `grid` names the grid,
         so that closing it cancels its own cell and never a newer grid's."""
         session(req.doc_id)
+        req = req.model_copy(update={"draft": True})  # a thumbnail: a quick preview is enough
         key = "variants:" + req.doc_id
         job = jobs.start(key, grid)
         try:

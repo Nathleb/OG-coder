@@ -401,4 +401,5 @@ DARKEST = Generator(
         ],
     ),
     _darkest,
+    draft=False,
 )

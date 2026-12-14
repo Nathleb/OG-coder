@@ -245,6 +245,7 @@ export interface ProcessResult {
   joined: LayerGeometry[] // lines the shown step made by joining others
   steps: StepSummary[]
   step: string // the step shown
+  draft?: boolean // computed on a smaller image: a quick preview, the full one follows
 }
 
 /** APE-8: a small preview of the document under other settings. */
@@ -401,8 +402,8 @@ export const api = {
     })
   },
   /** `job`: a second computation of the document at once (the snapshot), not cancelling the first. */
-  process: (docId: string, settings: Settings, step: string | null, signal?: AbortSignal, job = '') =>
-    post<ProcessResult>('/api/process', { doc_id: docId, ...settings, step, job }, signal),
+  process: (docId: string, settings: Settings, step: string | null, signal?: AbortSignal, job = '', draft = false) =>
+    post<ProcessResult>('/api/process', { doc_id: docId, ...settings, step, job, draft }, signal),
   exportCheck: (docId: string, settings: Settings, split: boolean, signal?: AbortSignal) =>
     post<ExportCheck>('/api/export/check', { doc_id: docId, ...settings, split_layers: split }, signal),
   /** ENT-5: the imported image turned and mirrored, not cropped, to crop it on. */
