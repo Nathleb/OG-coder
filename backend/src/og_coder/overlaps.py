@@ -83,12 +83,22 @@ def _covered(
 
 @njit(cache=True)
 def _cells(
-    x0: float, y0: float, x1: float, y1: float, gx: float, gy: float, cell: float, nx: int, ny: int
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    pad: float,
+    gx: float,
+    gy: float,
+    cell: float,
+    nx: int,
+    ny: int,
 ) -> tuple[int, int, int, int]:
-    i0 = min(max(int((min(x0, x1) - gx) / cell), 0), nx - 1)
-    i1 = min(max(int((max(x0, x1) - gx) / cell), 0), nx - 1)
-    j0 = min(max(int((min(y0, y1) - gy) / cell), 0), ny - 1)
-    j1 = min(max(int((max(y0, y1) - gy) / cell), 0), ny - 1)
+    """The range of grid cells under the box of (x0, y0) and (x1, y1), grown by `pad`."""
+    i0 = min(max(int((min(x0, x1) - pad - gx) / cell), 0), nx - 1)
+    i1 = min(max(int((max(x0, x1) + pad - gx) / cell), 0), nx - 1)
+    j0 = min(max(int((min(y0, y1) - pad - gy) / cell), 0), ny - 1)
+    j1 = min(max(int((max(y0, y1) + pad - gy) / cell), 0), ny - 1)
     return i0, i1, j0, j1
 
 
@@ -171,10 +181,11 @@ def _retraced(
                     nc += 1
         else:
             i0, i1, j0, j1 = _cells(
-                ax - RETRACE,
-                ay - RETRACE,
-                ax + dx + RETRACE,
-                ay + dy + RETRACE,
+                ax,
+                ay,
+                ax + dx,
+                ay + dy,
+                RETRACE,
                 bx0,
                 by0,
                 cell,
@@ -205,7 +216,7 @@ def _retraced(
                             clo, chi = _grow(clo, nc), _grow(chi, nc)
                             clo[nc], chi[nc] = lo, hi
                             nc += 1
-            i0, i1, j0, j1 = _cells(ax, ay, ax + dx, ay + dy, bx0, by0, cell, nx, ny)
+            i0, i1, j0, j1 = _cells(ax, ay, ax + dx, ay + dy, 0.0, bx0, by0, cell, nx, ny)
             for ci in range(i0, i1 + 1):
                 for cj in range(j0, j1 + 1):
                     c = cj * nx + ci
@@ -303,10 +314,11 @@ def _kernel(
             for q in range(parts):
                 t0, t1 = q / parts, (q + 1) / parts
                 i0, i1, j0, j1 = _cells(
-                    ax + dx * t0 - tol,
-                    ay + dy * t0 - tol,
-                    ax + dx * t1 + tol,
-                    ay + dy * t1 + tol,
+                    ax + dx * t0,
+                    ay + dy * t0,
+                    ax + dx * t1,
+                    ay + dy * t1,
+                    tol,
                     gx,
                     gy,
                     cell,
@@ -401,6 +413,7 @@ def _kernel(
                     say[s] + dy * t0,
                     sax[s] + dx * t1,
                     say[s] + dy * t1,
+                    0.0,
                     gx,
                     gy,
                     cell,
@@ -433,12 +446,13 @@ def remove_overlaps(lines: list[Line], tolerance: float) -> tuple[list[Line], li
     cell = max(4 * tolerance, 1.0, np.sqrt(w * h / MAX_CELLS))
     nx, ny = int(w / cell) + 1, int(h / cell) + 1
     ox, oy, start, owner, kind = _kernel(xs, ys, offsets, tolerance, gx, gy, cell, nx, ny)
+    pts = ox + 1j * oy
+    bounds = start.tolist()
     kept: list[Line] = []
     removed: list[Line] = []
     for p, (i, k) in enumerate(zip(owner.tolist(), kind.tolist(), strict=True)):
         if k == WHOLE:
             kept.append(lines[i])
-            continue
-        piece = ox[start[p] : start[p + 1]] + 1j * oy[start[p] : start[p + 1]]
-        (kept if k == KEPT else removed).append(piece)
+        else:
+            (kept if k == KEPT else removed).append(pts[bounds[p] : bounds[p + 1]])
     return kept, removed
