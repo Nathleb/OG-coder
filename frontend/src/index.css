@@ -3881,12 +3881,23 @@ button.icon.dice:hover:not(:disabled) {
 
 /* a result computed on a smaller image while the full one runs */
 .draft-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   font-family: var(--mono);
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.08em;
-  padding: 1px 6px;
+  padding: 1px 1px 1px 6px;
   border: 1px dashed var(--ink);
+}
+
+.draft-mark button {
+  min-height: 22px;
+  padding: 1px 8px;
+  font-family: inherit;
+  font-size: 11px;
+  letter-spacing: 0.04em;
 }
 
 /* CMP-5: draw the chance again, from the toolbar */

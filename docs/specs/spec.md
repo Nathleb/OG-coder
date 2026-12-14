@@ -238,7 +238,7 @@ Le frontend envoie les réglages ; le backend renvoie des tracés en millimètre
 - **ARC-4** Une commande démarre le serveur et ouvre l'interface dans le navigateur.
 - **ARC-5** Dépôt organisé en backend/, frontend/, sketches/ et docs/specs/.
 - **ARC-6** Environnement : développement et exécution sous WSL (Ubuntu). Le serveur écoute sur localhost et s'ouvre dans le navigateur Windows. Les fichiers Windows sont lus via /mnt/c. vpype est une dépendance Python du backend ; l'app n'appelle aucun outil externe.
-- **ARC-7** Aperçu rapide : quand le calcul complet d'une image a pris plus d'un instant, un changement de réglage montre d'abord le dessin calculé sur une image réduite, ses réglages en pixels réduits d'autant (même densité en mm, moins de détail), marqué « Aperçu rapide », puis le calcul complet le remplace. Les vignettes des variantes (APE-8) sont des aperçus rapides. Une technique dont l'aperçu réduit trahirait le rendu est toujours calculée en entier ; l'export n'utilise jamais l'aperçu.
+- **ARC-7** Aperçu rapide : un changement de réglage d'une image ou de ses techniques montre le dessin calculé sur une image réduite, ses réglages en pixels réduits d'autant (même densité en mm, moins de détail), marqué « Aperçu rapide ». Le calcul en taille réelle se lance quand on le demande (« Calculer en taille réelle », touche V) et à l'étape Export ; la mise en page et le nettoyage d'un dessin déjà calculé en taille réelle le restent. Un résultat déjà calculé en taille réelle revient sans aperçu. Les vignettes des variantes (APE-8) sont des aperçus rapides. Une technique dont l'aperçu réduit trahirait le rendu, ou une image déjà petite, est toujours calculée en entier ; l'export n'utilise jamais l'aperçu.
 
 ## Qualité et tests
 

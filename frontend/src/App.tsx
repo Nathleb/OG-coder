@@ -69,8 +69,6 @@ const CodeEditor = lazy(() => import('./codeEditor').then((m) => ({ default: m.C
 const ACCEPT = '.svg,.gcode,.nc,.ngc,.gc,.tap,.txt,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff'
 const LAST_PROJECT = 'og-last-project' // the project reopened on reload
 const SAVE_PAUSE_MS = 1000 // settings save after this pause
-// a full computation slower than this gets a quick preview first, on a smaller image
-const DRAFT_AFTER_MS = 700
 
 const stemOf = (name: string) => name.replace(/\.[^.]+$/, '')
 const NEW_SKETCH: Record<SketchKind, string> = { blank: 'sketch', shader: 'shader', composition: 'composition' }
@@ -203,8 +201,6 @@ export default function App() {
   const [check, setCheck] = useState<{ key: string; value: ExportCheck } | null>(null)
   const carnetRef = useRef<HTMLElement>(null)
   const abort = useRef<AbortController | null>(null)
-  // the last full computation: its settings and how long it took (a new image counts as slow)
-  const lastFull = useRef({ doc: '', key: '', ms: Infinity })
   const fileInput = useRef<HTMLInputElement>(null)
 
   useEffect(() => localStorage.setItem('og-help', showHelp ? '1' : '0'), [showHelp])
@@ -327,9 +323,18 @@ export default function App() {
     document.title = project ? `${project.name} · OG-coder` : 'OG-coder'
   }, [project])
 
+  // ARC-7: the settings of the image and its techniques, and those the user validated: an
+  // image is computed at full size only once validated (or at the Export step); until then a
+  // change shows the quick preview, on a smaller image
+  const sourceKey = doc ? `${doc.doc_id}:${JSON.stringify([computeSettings.image, computeSettings.layers])}` : ''
+  const [validated, setValidated] = useState('')
+  const validate = useCallback(() => setValidated(sourceKey), [sourceKey])
+  // the export draws the full size: its step shows it
+  const full = doc?.kind !== 'image' || validated === sourceKey || step === 'export'
+
   // Every change of a setting recomputes the cleanup, debounced, cancelling the previous call.
-  // When the last full computation of an image was slow, a quick preview on a smaller image
-  // comes first (draft), then the full one; a change of view alone needs none.
+  // The server answers a quick preview with the full result when it already has it, or when
+  // the image is too small for a preview to be worth it.
   useEffect(() => {
     if (!doc || !profileId) return
     const timer = setTimeout(() => {
@@ -338,34 +343,8 @@ export default function App() {
       abort.current = ctrl
       setBusy(true)
       const step = viewStep === 'image' ? null : viewStep
-      const last = lastFull.current
-      // only a change of the image or its techniques reruns them: placement and cleanup
-      // start from their cached lines, a quick preview would only show the drawing twice
-      const sourceKey = JSON.stringify([computeSettings.image, computeSettings.layers])
-      const changed = last.doc !== doc.doc_id || last.key !== sourceKey
-      const slow = last.doc !== doc.doc_id || last.ms > DRAFT_AFTER_MS
-      // the server answers a quick preview with the full result when it already has it
-      const quick: Promise<ProcessResult | null> =
-        doc.kind === 'image' && changed && slow
-          ? api.process(doc.doc_id, computeSettings, step, ctrl.signal, '', true).then((r) => {
-              if (!r.draft) return r
-              if (abort.current === ctrl) setResult(r)
-              return null
-            })
-          : Promise.resolve(null)
-      quick
-        .then((full) => {
-          if (full) {
-            // its time is not known: the next change still gets a quick preview
-            lastFull.current = { doc: doc.doc_id, key: sourceKey, ms: Infinity }
-            return full
-          }
-          const t0 = performance.now()
-          return api.process(doc.doc_id, computeSettings, step, ctrl.signal).then((r) => {
-            if (changed) lastFull.current = { doc: doc.doc_id, key: sourceKey, ms: performance.now() - t0 }
-            return r
-          })
-        })
+      api
+        .process(doc.doc_id, computeSettings, step, ctrl.signal, '', !full)
         .then((r) => {
           setResult(r)
           setError(null)
@@ -383,7 +362,7 @@ export default function App() {
     }, 200)
     return () => clearTimeout(timer)
     // sketchVersion: an edited sketch file recomputes (GNR-2); a pen change recomputes nothing
-  }, [doc, profileId, computeSettings, sketchVersion, viewStep])
+  }, [doc, profileId, computeSettings, sketchVersion, viewStep, full])
 
   // GNR-2: follow the sketch file; a new version reloads its parameters and recomputes
   useEffect(() => {
@@ -889,6 +868,9 @@ export default function App() {
       if (fullscreen || showsPreview) setFullscreen(!fullscreen)
     },
     reroll: (settingsOnly) => void reroll(settingsOnly),
+    validate: () => {
+      if (!full) validate()
+    },
     escape: () => {
       setShortcutsOpen(false)
       setMachineOpen(false)
@@ -1658,6 +1640,7 @@ export default function App() {
                 <StatusBar
                   result={result}
                   stale={busy}
+                  onValidate={validate}
                   open={detailsOpen}
                   onToggle={() => setDetailsOpen(!detailsOpen)}
                   alert={smallAlert}

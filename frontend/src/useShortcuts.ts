@@ -12,6 +12,7 @@ export interface ShortcutActions {
   details: () => void
   escape: () => void
   reroll: (settingsOnly: boolean) => void // CMP-5: R, Maj+R
+  validate: () => void // ARC-7: V, the image at full size
 }
 
 function typing(target: EventTarget | null): boolean {
@@ -49,6 +50,7 @@ export function useShortcuts(actions: ShortcutActions) {
       if (e.key === 'f' || e.key === 'F') return a.fullscreen()
       if (e.key === 'e' || e.key === 'E') return a.code()
       if (e.key === 'd' || e.key === 'D') return a.details()
+      if (e.key === 'v' || e.key === 'V') return a.validate()
       if (e.key === 'r') return a.reroll(false)
       if (e.key === 'R') return a.reroll(true)
       if (e.key === '?') return a.sheet()
