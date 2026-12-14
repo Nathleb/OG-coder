@@ -2,12 +2,19 @@
    zones of the app (top bar, sidebar, preview, bottom panel) and the components. */
 
 /* The plotter look: the interface is drawn on a coloured paper with one pen. Each paper
-   sets --paper, --ink and --pen (the second pen, for what acts); every other colour is mixed
-   from them. Lines are 1 px, corners square, shadows are offset prints, fills are hatched. */
+   sets --paper and --ink, every other colour is mixed from them (the alert, warning and ok
+   colours apart). Lines are 1 px, corners square, shadows are offset prints, fills are
+   hatched or solid ink. The default paper is the bleu de Prusse with a white gel pen. */
 :root {
+  --paper: #1e2b47;
+  --ink: #efe9dc;
+  --alert: #ff9a8a;
+  --warn: #f6c56a;
+  --ok: #8fdcae;
+}
+:root[data-paper='kraft'] {
   --paper: #c9a57a;
   --ink: #1b1712;
-  --pen: #1a3a8c;
   --alert: #8f1d14;
   --warn: #8a4b00;
   --ok: #1d5e36;
@@ -15,7 +22,6 @@
 :root[data-paper='bristol'] {
   --paper: #f4f1e8;
   --ink: #1b1a17;
-  --pen: #1d3fd6;
   --alert: #b3261e;
   --warn: #9a5400;
   --ok: #1f7a46;
@@ -23,7 +29,6 @@
 :root[data-paper='canson'] {
   --paper: #d8d6cf;
   --ink: #1b1a17;
-  --pen: #a82c19;
   --alert: #9e1f16;
   --warn: #8a4b00;
   --ok: #1d6a3d;
@@ -31,7 +36,6 @@
 :root[data-paper='saumon'] {
   --paper: #e8a58e;
   --ink: #1b1712;
-  --pen: #1a3a8c;
   --alert: #7d140c;
   --warn: #6e3a00;
   --ok: #18512e;
@@ -39,7 +43,6 @@
 :root[data-paper='prusse'] {
   --paper: #1e2b47;
   --ink: #efe9dc;
-  --pen: #f0b43c;
   --alert: #ff9a8a;
   --warn: #f6c56a;
   --ok: #8fdcae;
@@ -47,7 +50,6 @@
 :root[data-paper='sapin'] {
   --paper: #22433a;
   --ink: #eee9db;
-  --pen: #f3a07f;
   --alert: #ffb0a2;
   --warn: #f6c56a;
   --ok: #a7e3bd;
@@ -63,16 +65,17 @@
   --faint: color-mix(in srgb, var(--ink) 50%, var(--paper));
   --border: color-mix(in srgb, var(--ink) 32%, var(--paper));
   --border-strong: var(--ink);
-  --accent: var(--pen);
-  --accent-hover: color-mix(in srgb, var(--pen) 85%, var(--ink));
+  /* one pen: what acts is drawn in the same ink, made stronger, never in another colour */
+  --accent: var(--ink);
+  --accent-hover: var(--ink);
   --accent-text: var(--paper);
-  --accent-soft: color-mix(in srgb, var(--pen) 13%, transparent);
-  --accent-ring: color-mix(in srgb, var(--pen) 40%, transparent);
+  --accent-soft: color-mix(in srgb, var(--ink) 12%, transparent);
+  --accent-ring: color-mix(in srgb, var(--ink) 40%, transparent);
   --alert-bg: color-mix(in srgb, var(--alert) 14%, var(--paper));
   --ok-bg: color-mix(in srgb, var(--ok) 14%, var(--paper));
   --canvas-bg: color-mix(in srgb, var(--paper) 88%, var(--ink));
   --bar-before: color-mix(in srgb, var(--ink) 28%, var(--paper));
-  --bar-after: var(--pen);
+  --bar-after: var(--ink);
   /* 45° hatching: the shadows of panels and the fills of the plotter */
   --hatch: repeating-linear-gradient(45deg, var(--ink) 0 1px, transparent 1px 5px);
   --hatch-cross: var(--hatch), repeating-linear-gradient(-45deg, var(--ink) 0 1px, transparent 1px 5px);
@@ -80,7 +83,7 @@
   --code-string: #0f6a40;
   --code-number: #8a4b00;
   --code-comment: color-mix(in srgb, var(--ink) 55%, var(--paper));
-  --code-function: var(--pen);
+  --code-function: var(--ink);
   --code-def: var(--ink);
   --code-punct: color-mix(in srgb, var(--ink) 70%, var(--paper));
   --code-property: #0b5f73;
@@ -228,9 +231,9 @@ button.primary {
 }
 
 button.primary:hover:not(:disabled) {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-text);
+  background: var(--ink);
+  box-shadow: 3px 3px 0 color-mix(in srgb, var(--ink) 35%, transparent);
+  transform: translate(-1px, -1px);
 }
 
 button.danger {

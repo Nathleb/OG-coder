@@ -10,7 +10,7 @@
       try {
         const papers = ['bristol', 'kraft', 'canson', 'saumon', 'prusse', 'sapin']
         const v = localStorage.getItem('og-paper')
-        const paper = papers.includes(v) ? v : 'kraft'
+        const paper = papers.includes(v) ? v : 'prusse'
         document.documentElement.dataset.paper = paper
         document.documentElement.dataset.theme = paper === 'prusse' || paper === 'sapin' ? 'dark' : 'light'
       } catch {}

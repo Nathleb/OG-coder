@@ -19,7 +19,7 @@ const KEY = 'og-paper'
 
 function stored(): Paper {
   const v = localStorage.getItem(KEY)
-  return PAPERS.find((p) => p.id === v)?.id ?? 'kraft'
+  return PAPERS.find((p) => p.id === v)?.id ?? 'prusse'
 }
 
 export function useTheme() {
