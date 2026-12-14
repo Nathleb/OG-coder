@@ -10,33 +10,44 @@ import numpy as np
 from numba import njit, prange
 
 
-@njit(cache=True, parallel=True)
+@njit(cache=True, inline="always")
+def _gray_scott_cell(a, b, a2, b2, feed, kill, i, im, ip, j, jm, jp):  # type: ignore[no-untyped-def]
+    aij = a[i, j]
+    bij = b[i, j]
+    la = (
+        -aij
+        + np.float32(0.2) * (a[im, j] + a[ip, j] + a[i, jm] + a[i, jp])
+        + np.float32(0.05) * (a[im, jm] + a[im, jp] + a[ip, jm] + a[ip, jp])
+    )
+    lb = (
+        -bij
+        + np.float32(0.2) * (b[im, j] + b[ip, j] + b[i, jm] + b[i, jp])
+        + np.float32(0.05) * (b[im, jm] + b[im, jp] + b[ip, jm] + b[ip, jp])
+    )
+    abb = aij * bij * bij
+    f = feed[i, j]
+    na = aij + la - abb + f * (np.float32(1.0) - aij)
+    nb = bij + np.float32(0.5) * lb + abb - (kill[i, j] + f) * bij
+    a2[i, j] = min(np.float32(1.0), max(np.float32(0.0), na))
+    # no slow subnormals: what is nearly gone is gone
+    b2[i, j] = min(np.float32(1.0), nb) if nb > np.float32(1e-20) else np.float32(0.0)
+
+
+@njit(cache=True, parallel=True, fastmath=True)
 def _gray_scott_step(
     a: np.ndarray, b: np.ndarray, a2: np.ndarray, b2: np.ndarray, feed: np.ndarray, kill: np.ndarray
 ) -> None:
+    """One step over float32 grids. Inside a row the neighbours need no bound check, so the
+    compiler turns the loop into vector instructions; the first and last column reflect."""
     h, w = a.shape
     for i in prange(h):
         im = max(i - 1, 0)
         ip = min(i + 1, h - 1)
-        for j in range(w):
-            jm = max(j - 1, 0)
-            jp = min(j + 1, w - 1)
-            la = (
-                -a[i, j]
-                + 0.2 * (a[im, j] + a[ip, j] + a[i, jm] + a[i, jp])
-                + 0.05 * (a[im, jm] + a[im, jp] + a[ip, jm] + a[ip, jp])
-            )
-            lb = (
-                -b[i, j]
-                + 0.2 * (b[im, j] + b[ip, j] + b[i, jm] + b[i, jp])
-                + 0.05 * (b[im, jm] + b[im, jp] + b[ip, jm] + b[ip, jp])
-            )
-            abb = a[i, j] * b[i, j] * b[i, j]
-            f = feed[i, j]
-            na = a[i, j] + la - abb + f * (1.0 - a[i, j])
-            nb = b[i, j] + 0.5 * lb + abb - (kill[i, j] + f) * b[i, j]
-            a2[i, j] = min(1.0, max(0.0, na))
-            b2[i, j] = min(1.0, nb) if nb > 1e-20 else 0.0  # no slow subnormals
+        _gray_scott_cell(a, b, a2, b2, feed, kill, i, im, ip, 0, 0, min(1, w - 1))
+        for j in range(1, w - 1):
+            _gray_scott_cell(a, b, a2, b2, feed, kill, i, im, ip, j, j - 1, j + 1)
+        if w > 1:
+            _gray_scott_cell(a, b, a2, b2, feed, kill, i, im, ip, w - 1, w - 2, w - 1)
 
 
 def gray_scott(
@@ -49,8 +60,11 @@ def gray_scott(
     """`steps` steps of the Gray-Scott reaction-diffusion (after K. Sims): A feeds, B eats A
     and dies. 3x3 Laplacian, diffusion 1 and 0.5, borders reflected. Feed and kill are one
     value, or one per cell, so that the pattern changes across the grid."""
-    feed = np.ascontiguousarray(np.broadcast_to(np.asarray(feed, np.float64), a.shape))
-    kill = np.ascontiguousarray(np.broadcast_to(np.asarray(kill, np.float64), a.shape))
+    # float32 halves the memory each step reads, the bound of this kernel
+    a = np.ascontiguousarray(a, np.float32)
+    b = np.ascontiguousarray(b, np.float32)
+    feed = np.ascontiguousarray(np.broadcast_to(np.asarray(feed, np.float32), a.shape))
+    kill = np.ascontiguousarray(np.broadcast_to(np.asarray(kill, np.float32), a.shape))
     a2, b2 = np.empty_like(a), np.empty_like(b)
     if _gray_scott_run(a, b, a2, b2, feed, kill, steps):
         return a2, b2

@@ -58,6 +58,11 @@ export function StatusBar(props: {
       ) : (
         <span className="muted">{props.stale ? 'Calcul en cours…' : 'Pas encore de dessin'}</span>
       )}
+      {result?.draft && (
+        <span className="draft-mark" title="Calculé sur une image réduite pour aller vite ; le calcul complet suit">
+          Aperçu rapide
+        </span>
+      )}
       <span className="spacer" />
       <button
         className="ghost status-toggle"

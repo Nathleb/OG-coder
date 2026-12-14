@@ -63,7 +63,7 @@ def _halftone(gray: np.ndarray, zone: np.ndarray, v: dict[str, ParamValue]) -> l
         shift = cell / 2 if v["staggered"] and k % 2 else 0.0
         pts = centre + (cols + shift) * u + y * u * 1j
         t = _sample(tone, pts, 1.0)
-        z = _sample(zone.astype(np.float64), pts, 0.0) > 0.5
+        z = _sample(zone, pts, 0.0) > 0.5
         dark = np.clip(1 - t, 0, 1) ** gamma
         count = np.rint(dark * rings).astype(int)
         drawn = z & (t <= lightest) & (count > 0)
@@ -188,7 +188,7 @@ def _scribble(gray: np.ndarray, zone: np.ndarray, v: dict[str, ParamValue]) -> l
             continue
         t = np.arange(0.0, s[-1], step)
         base = np.interp(t, s, piece.real) + 1j * np.interp(t, s, piece.imag)
-        dark = 1 - _sample(gray.astype(np.float64), base, 1.0)
+        dark = 1 - _sample(gray, base, 1.0)
         # the loop size wanders a little, so the scribble does not look mechanical
         wobble = ndimage.gaussian_filter1d(rng.standard_normal(len(t)), 8 * 16, mode="wrap")
         wobble = 1 + 0.35 * wobble / (np.abs(wobble).max() + 1e-9)

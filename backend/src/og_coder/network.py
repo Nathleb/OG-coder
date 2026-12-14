@@ -18,6 +18,7 @@ from scipy.spatial import cKDTree
 
 from .model import Line, line_lengths
 
+SEARCH_PIECE = 2.0  # mm: the longest piece of segment one box covers in the search
 Edge = tuple[int, int]  # (piece, direction): 0 from its start, 1 from its end
 
 
@@ -36,17 +37,44 @@ def _hits(lines: list[Line], tolerance: float) -> tuple[np.ndarray, np.ndarray, 
     steps[last] = 0.0
     walked = np.concatenate([[0.0], np.cumsum(steps)])[:-1]
     walked -= np.repeat(walked[offsets[:-1]], counts)  # along each line from its start
-    a, b = pts[first], pts[first + 1]
-    boxes = shapely.box(
-        np.minimum(a.real, b.real),
-        np.minimum(a.imag, b.imag),
-        np.maximum(a.real, b.real),
-        np.maximum(a.imag, b.imag),
-    )
     ends = np.array([[ln[0], ln[-1]] for ln in lines]).ravel()
-    e, s = shapely.STRtree(boxes).query(
-        shapely.points(ends.real, ends.imag), predicate="dwithin", distance=tolerance
+    end_points = shapely.points(ends.real, ends.imag)
+    # first the lines' own boxes: most lines (circles of a halftone, dots) are near no other
+    # end, and their segments need no search
+    starts = offsets[:-1]
+    line_boxes = shapely.box(
+        np.minimum.reduceat(pts.real, starts),
+        np.minimum.reduceat(pts.imag, starts),
+        np.maximum.reduceat(pts.real, starts),
+        np.maximum.reduceat(pts.imag, starts),
     )
+    e, li = shapely.STRtree(line_boxes).query(end_points, predicate="dwithin", distance=tolerance)
+    other = li != e // 2
+    candidate = np.zeros(len(lines), dtype=bool)
+    candidate[li[other]] = True
+    first = first[candidate[owner]]
+    a, b = pts[first], pts[first + 1]
+    owner = owner[candidate[owner]]
+    # a long slanted segment (a hatch) has a box over much paper: searched in short pieces
+    parts = np.maximum(1, np.ceil(np.abs(b - a) / SEARCH_PIECE)).astype(np.int64)
+    seg = np.repeat(np.arange(len(a)), parts)
+    k = np.arange(len(seg)) - np.repeat(np.cumsum(parts) - parts, parts)
+    p0 = a[seg] + (b[seg] - a[seg]) * (k / parts[seg])
+    p1 = a[seg] + (b[seg] - a[seg]) * ((k + 1) / parts[seg])
+    boxes = shapely.box(
+        np.minimum(p0.real, p1.real),
+        np.minimum(p0.imag, p1.imag),
+        np.maximum(p0.real, p1.real),
+        np.maximum(p0.imag, p1.imag),
+    )
+    asking = np.unique(e[other])  # the ends near another line's box
+    e, piece = shapely.STRtree(boxes).query(
+        end_points[asking], predicate="dwithin", distance=tolerance
+    )
+    e, s = asking[e], seg[piece]
+    if len(e):  # an end near two pieces of one segment counts once
+        pair = np.unique(e.astype(np.int64) * len(a) + s)
+        e, s = pair // len(a), pair % len(a)
     other = owner[s] != e // 2
     e, s = e[other], s[other]
     d = b[s] - a[s]
@@ -84,11 +112,15 @@ def _split(line: Line, at: list[float]) -> list[Line]:
     return [p for p in pieces if len(p) >= 2]
 
 
-def _pieces(lines: list[Line], tolerance: float) -> tuple[list[Line], list[int]]:
+def _pieces(
+    lines: list[Line],
+    tolerance: float,
+    hits: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
+) -> tuple[list[Line], list[int]]:
     """The lines cut where another line's end lands in their middle, and the ends moved onto
-    them; each piece with the line it comes from."""
+    them; each piece with the line it comes from. `hits` are the lines' `_hits`, if known."""
     ends = np.array([[ln[0], ln[-1]] for ln in lines]).ravel()
-    hit_end, hit_line, along = _hits(lines, tolerance)
+    hit_end, hit_line, along = hits if hits is not None else _hits(lines, tolerance)
     at: dict[int, list[float]] = defaultdict(list)
     # an end that meets another line's end is joined there, not moved into a middle
     xy = np.column_stack([ends.real, ends.imag])
@@ -246,17 +278,27 @@ def _concat(parts: list[Line]) -> Line:
     return np.concatenate(out)
 
 
+def _moving(lines: list[Line]) -> np.ndarray:
+    """For each line, whether it goes anywhere (a dot stays on one point)."""
+    counts = np.array([len(ln) for ln in lines])
+    pts = np.concatenate(lines)
+    starts = np.repeat(pts[np.concatenate([[0], np.cumsum(counts)[:-1]])], counts)
+    owner = np.repeat(np.arange(len(lines)), counts)
+    return np.bincount(owner, weights=pts != starts, minlength=len(lines)) > 0
+
+
 def merge_network(lines: list[Line], tolerance: float) -> tuple[list[Line], list[bool]]:
     """The lines merged through the networks they make, and for each whether it was joined."""
     keep = [ln for ln in lines if len(ln) >= 1]
     if tolerance <= 0 or len(keep) < 2:
         return keep, [False] * len(keep)
-    dots = [ln for ln in keep if len(ln) < 2 or not np.any(np.diff(ln))]
-    real = [ln for ln in keep if len(ln) >= 2 and np.any(np.diff(ln))]
+    moving = _moving(keep)
+    dots = [ln for ln, m in zip(keep, moving, strict=True) if not m]
+    real = [ln for ln, m in zip(keep, moving, strict=True) if m]
     if len(real) < 2:
         return keep, [False] * len(keep)
     # only the lines that touch another one go into a network
-    hit_end, hit_line, _ = _hits(real, tolerance)
+    hit_end, hit_line, along = _hits(real, tolerance)
     touching = np.zeros(len(real), dtype=bool)
     touching[hit_end // 2] = True
     touching[hit_line] = True
@@ -265,7 +307,10 @@ def merge_network(lines: list[Line], tolerance: float) -> tuple[list[Line], list
     out: list[Line] = list(alone)
     joined = [False] * len(alone)
     if linked:
-        pieces, _ = _pieces(linked, tolerance)
+        # the hits, renumbered among the linked lines (every hit is between two of them)
+        new = np.cumsum(touching) - 1
+        hits = (2 * new[hit_end // 2] + hit_end % 2, new[hit_line], along)
+        pieces, _ = _pieces(linked, tolerance, hits)
         for trail in _trails(pieces, tolerance):
             parts = [pieces[k] if back == 0 else pieces[k][::-1] for k, back in trail]
             out.append(_concat(parts))

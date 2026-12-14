@@ -26,6 +26,7 @@ from .generators import (
     ParamValue,
     runs,
 )
+from .image import blur_many
 from .model import Line
 from .stipple import STIPPLE, TSP
 from .textures import HALFTONE, MESH, RELIEF, SCRIBBLE, SHAPES_ON_POINTS
@@ -39,27 +40,34 @@ FLAT = 0.05  # tensor strength, as a share of the strongest, below which the flo
 TEST_GAP = 0.5  # lines may close in to half their spacing before they stop (Jobard, Lefer)
 
 
+def _resize(a: np.ndarray, shape: tuple[int, int], order: int) -> np.ndarray:
+    """`a` resampled to exactly `shape`."""
+    h, w = shape
+    out = ndimage.zoom(a, (h / a.shape[0], w / a.shape[1]), order=order, mode="nearest")[:h, :w]
+    return np.pad(out, ((0, h - out.shape[0]), (0, w - out.shape[1])), mode="edge")
+
+
 def _orientation(
     gray: np.ndarray, edges: float, noise: float, seed: int, sigma: float
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Unit vectors (ux, uy) of the flow: along the shapes where the image has edges, along a
     smooth noise field elsewhere. Orientations are blended as doubled angles, so a direction
-    and its opposite count the same."""
+    and its opposite count the same. The field is smooth at the scale of `sigma`: it is
+    computed on the image reduced to about sigma / 2 px a pixel, then enlarged."""
     h, w = gray.shape
-    g = ndimage.gaussian_filter(gray.astype(np.float64), sigma)
+    g = ndimage.gaussian_filter(gray.astype(np.float32), sigma)
+    q = max(1, int(sigma // 2))
+    small = g[::q, ::q]
+    sh, sw = small.shape
     # smooth noise: a coarse random grid, upscaled
     rng = np.random.default_rng(seed)
     coarse = rng.standard_normal((8, 8))
-    field = ndimage.zoom(coarse, (h / 8, w / 8), order=3, mode="reflect")[:h, :w]
-    field = np.pad(field, ((0, h - field.shape[0]), (0, w - field.shape[1])), mode="edge")
-    psi = noise * np.pi * np.clip(field / 2, -1, 1)
+    psi = noise * np.pi * np.clip(_resize(coarse, (sh, sw), 3) / 2, -1, 1)
     if edges <= 0:  # the noise alone: the structure tensor would weigh nothing
         fx, fy = np.cos(2 * psi), np.sin(2 * psi)
     else:
-        gy, gx = ndimage.sobel(g, 0), ndimage.sobel(g, 1)
-        jxx = ndimage.gaussian_filter(gx * gx, 2 * sigma)
-        jyy = ndimage.gaussian_filter(gy * gy, 2 * sigma)
-        jxy = ndimage.gaussian_filter(gx * gy, 2 * sigma)
+        gy, gx = ndimage.sobel(small, 0), ndimage.sobel(small, 1)
+        jxx, jyy, jxy = blur_many([gx * gx, gy * gy, gx * gy], 2 * sigma / q)
         # doubled angle of the gradient; the flow is at right angles, hence the minus sign
         ex, ey = -(jxx - jyy), -2 * jxy
         mag = np.hypot(ex, ey)
@@ -69,8 +77,10 @@ def _orientation(
         safe = np.where(mag > 0, mag, 1.0)
         fx = strength * ex / safe + (1 - strength) * np.cos(2 * psi)
         fy = strength * ey / safe + (1 - strength) * np.sin(2 * psi)
+    if q > 1:  # doubled-angle vectors blend linearly
+        fx, fy = _resize(fx, (h, w), 1), _resize(fy, (h, w), 1)
     angle = 0.5 * np.arctan2(fy, fx)
-    return np.cos(angle), np.sin(angle), g
+    return np.cos(angle), np.sin(angle), g.astype(np.float64)
 
 
 @njit(cache=True)

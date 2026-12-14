@@ -15,6 +15,7 @@ from numba import njit
 from scipy import ndimage
 
 from .generators import Generator, GeneratorSpec, ParamSpec, ParamValue
+from .image import blur_many
 from .model import Line
 from .stipple import SEED
 
@@ -195,17 +196,20 @@ def _sketch_kernel(
 
 def _edge_tangent(gray: np.ndarray, sigma: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Unit tangent of the edges (structure tensor) and how clear the edge is, 0 to 1."""
-    g = ndimage.gaussian_filter(gray.astype(np.float64), sigma)
+    g = ndimage.gaussian_filter(gray.astype(np.float32), sigma)  # float32: half the memory
     gy, gx = ndimage.sobel(g, 0), ndimage.sobel(g, 1)
-    jxx = ndimage.gaussian_filter(gx * gx, 2 * sigma)
-    jyy = ndimage.gaussian_filter(gy * gy, 2 * sigma)
-    jxy = ndimage.gaussian_filter(gx * gy, 2 * sigma)
+    jxx, jyy, jxy = blur_many([gx * gx, gy * gy, gx * gy], 2 * sigma)
     tangent = 0.5 * np.arctan2(2 * jxy, jxx - jyy) + np.pi / 2  # across the gradient
     spread = np.hypot(jxx - jyy, 2 * jxy)
     coherence = spread / np.maximum(jxx + jyy, 1e-12)
     # weak gradients are noise: their direction counts for little
     strength = np.clip(np.sqrt(jxx + jyy) / (np.percentile(np.sqrt(jxx + jyy), 95) + 1e-12), 0, 1)
-    return np.cos(tangent), np.sin(tangent), np.clip(coherence * strength, 0.0, 1.0)
+    fit = np.clip(coherence * strength, 0.0, 1.0)
+    return (
+        np.cos(tangent).astype(np.float64),
+        np.sin(tangent).astype(np.float64),
+        fit.astype(np.float64),
+    )
 
 
 def catmull_rom(points: np.ndarray, per_segment: int) -> np.ndarray:
@@ -401,4 +405,5 @@ DARKEST = Generator(
         ],
     ),
     _darkest,
+    draft=False,
 )

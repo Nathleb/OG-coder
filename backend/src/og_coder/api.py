@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import hashlib
 import io
 import re
 import uuid
@@ -22,7 +23,7 @@ from pydantic import BaseModel, Field
 from .calibration import PressureTest, pressure_test_gcode
 from .cleanup import CleanupResult, Step, place, placement_info, simplify_many
 from .compose import EXAMPLES, SKETCH_PREFIX, Example, random_example
-from .documents import Document, Source, load_with_limit
+from .documents import Document, LayerSettings, Source, draft_settings, load_with_limit
 from .effects import EffectSpec, effect_specs
 from .gcode import GcodeIssue, validate_gcode, write_gcode
 from .generators import GeneratorSpec, ParamSpec
@@ -71,6 +72,8 @@ class ProcessRequest(Settings):
     # a second computation of the same document at once (the snapshot of APE-5) runs as its
     # own job, so the two do not cancel each other
     job: str = ""
+    # a quick preview: an image document is computed on a smaller image (draft_settings)
+    draft: bool = False
 
 
 class LayerGeometry(BaseModel):
@@ -121,6 +124,7 @@ class ProcessResult(BaseModel):
     joined: list[LayerGeometry]  # lines the shown step made by joining others
     steps: list[StepSummary]
     step: str  # the step shown
+    draft: bool = False  # computed on a smaller image, a quick preview
 
 
 class VariantResult(BaseModel):
@@ -326,6 +330,9 @@ def create_app(
     sketches = sketch_store or SketchStore()
     thumbs = sketch_thumbs or SketchThumbs()
     sessions: dict[str, Document] = {}
+    # the same file opened again (a reload, a project reopened) finds its document and its
+    # caches: nothing is recomputed. Sketches follow a file that changes: always new.
+    by_content: dict[tuple[str, str, str], str] = {}
     jobs = Jobs()
 
     def session(doc_id: str) -> Document:
@@ -334,10 +341,12 @@ def create_app(
         return sessions[doc_id]
 
     def source(req: ProcessRequest, profile: MachineProfile, tick: Tick = no_tick) -> Source:
+        doc = session(req.doc_id)
+        image, layers = drafted(req)
         try:
-            return session(req.doc_id).source(
-                req.image,
-                req.layers,
+            return doc.source(
+                image,
+                layers,
                 (profile.width, profile.height),
                 tick,
                 req.sketch,
@@ -349,6 +358,22 @@ def create_app(
             raise HTTPException(422, str(exc)) from exc
         except SketchError as exc:
             raise HTTPException(422, f"Sketch : {exc}") from exc
+
+    def sheet_of(req: ProcessRequest) -> tuple[float, float]:
+        profile = profiles.get(req.profile_id)
+        return (profile.width, profile.height)
+
+    def drafted(req: ProcessRequest) -> tuple[ImageParams, list[LayerSettings]]:
+        """The image settings and layers to compute: smaller for a quick preview, never for
+        an export or its estimates (ARC-7)."""
+        final = isinstance(req, ExportRequest | LiftTargetRequest)
+        doc = session(req.doc_id)
+        if req.draft and not final and doc.kind == "image":
+            # the full result already known (a reload) costs less than a quick preview
+            if doc.computed(req.image, req.layers, sheet_of(req), req.cleanup):
+                return req.image, req.layers
+            return draft_settings(req.image, req.layers)
+        return req.image, req.layers
 
     def clean(
         req: ProcessRequest, profile: MachineProfile, tick: Tick = no_tick
@@ -486,8 +511,14 @@ def create_app(
         return register(doc)
 
     def register(doc: Document) -> ImportResult:
+        key = (doc.kind, doc.name, hashlib.sha1(doc.data).hexdigest())
+        if doc.kind != "sketch" and key in by_content:
+            doc_id = by_content[key]
+            return _import_result(doc_id, sessions[doc_id])
         doc_id = uuid.uuid4().hex
         sessions[doc_id] = doc
+        if doc.kind != "sketch":
+            by_content[key] = doc_id
         return _import_result(doc_id, doc)
 
     @app.get("/api/sketches")
@@ -725,6 +756,7 @@ def create_app(
     def _process(req: ProcessRequest, tick: Tick) -> ProcessResult:
         profile = profiles.get(req.profile_id)
         sheet = (profile.width, profile.height)
+        draft = drafted(req)[0] is not req.image  # decided before the computation fills the cache
         src, result = clean(req, profile, tick)
         tick("Statistiques", None)
         # "before" is the placed input, on the same scale as "after", so lengths compare
@@ -761,6 +793,7 @@ def create_app(
             joined=_geometry(joined),
             steps=[_step_summary(st) for st in result.steps],
             step=shown.id,
+            draft=draft,
         )
 
     @app.post("/api/variant", response_model=VariantResult)
@@ -769,6 +802,7 @@ def create_app(
         a new grid cancels the cell of an older one still running. `grid` names the grid,
         so that closing it cancels its own cell and never a newer grid's."""
         session(req.doc_id)
+        req = req.model_copy(update={"draft": True})  # a thumbnail: a quick preview is enough
         key = "variants:" + req.doc_id
         job = jobs.start(key, grid)
         try:

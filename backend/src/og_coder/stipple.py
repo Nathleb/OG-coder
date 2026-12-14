@@ -11,7 +11,7 @@ works well once blurred a little in the image step.
 from __future__ import annotations
 
 import numpy as np
-from numba import njit
+from numba import njit, prange
 from scipy.spatial import cKDTree
 
 from .generators import Generator, GeneratorSpec, ParamSpec, ParamValue
@@ -26,6 +26,68 @@ def _weights(gray: np.ndarray, zone: np.ndarray, lightest: float, gamma: float) 
     """Ink density of each pixel: darkness to the power gamma, none outside the zone."""
     dark = np.clip(1.0 - gray.astype(np.float64), 0.0, 1.0) ** gamma
     return np.where(zone & (gray <= lightest), dark, 0.0)
+
+
+@njit(cache=True, parallel=True)
+def _owners(
+    px: np.ndarray, py: np.ndarray, cx: np.ndarray, cy: np.ndarray, size: float
+) -> np.ndarray:
+    """The nearest point to each cell (the Voronoi owner), searched over a grid of buckets
+    of `size` px, ring by ring until no nearer point can be left; the same owners as a k-d
+    tree, many times faster on a grid of cells."""
+    n = len(px)
+    gw = int(cx.max() / size) + 2 if len(cx) else 1
+    gh = int(cy.max() / size) + 2 if len(cy) else 1
+    gw = max(gw, int(px.max() / size) + 2)
+    gh = max(gh, int(py.max() / size) + 2)
+    bucket = np.empty(n, np.int64)
+    for i in range(n):
+        bx = min(max(int(px[i] / size), 0), gw - 1)
+        by = min(max(int(py[i] / size), 0), gh - 1)
+        bucket[i] = by * gw + bx
+    order = np.argsort(bucket, kind="mergesort")
+    start = np.zeros(gw * gh + 1, np.int64)
+    for i in range(n):
+        start[bucket[i] + 1] += 1
+    for b in range(gw * gh):
+        start[b + 1] += start[b]
+    owner = np.empty(len(cx), np.int64)
+    for c in prange(len(cx)):
+        x, y = cx[c], cy[c]
+        bx = min(max(int(x / size), 0), gw - 1)
+        by = min(max(int(y / size), 0), gh - 1)
+        best, best_d = -1, np.inf
+        r = 0
+        while True:
+            for gy in range(by - r, by + r + 1):
+                if gy < 0 or gy >= gh:
+                    continue
+                edge = gy == by - r or gy == by + r
+                step = 1 if edge else 2 * r
+                gx = bx - r
+                while gx <= bx + r:
+                    if 0 <= gx < gw:
+                        b = gy * gw + gx
+                        for k in range(start[b], start[b + 1]):
+                            i = order[k]
+                            d = (px[i] - x) ** 2 + (py[i] - y) ** 2
+                            if d < best_d or (d == best_d and i < best):
+                                best_d, best = d, i
+                    gx += step if step > 0 else 1
+            # no point beyond this ring can be nearer than the square's border
+            border = min(
+                x - (bx - r) * size,
+                (bx + r + 1) * size - x,
+                y - (by - r) * size,
+                (by + r + 1) * size - y,
+            )
+            if best >= 0 and best_d <= border * border:
+                break
+            if bx - r <= 0 and by - r <= 0 and bx + r >= gw - 1 and by + r >= gh - 1:
+                break
+            r += 1
+        owner[c] = best
+    return owner
 
 
 def stipple_points(
@@ -53,8 +115,13 @@ def stipple_points(
     rng = np.random.default_rng(seed)
     pick = rng.choice(len(mass), size=count, p=mass / mass.sum())
     pts = cells[pick] + rng.uniform(-0.5, 0.5, size=(count, 2))
+    # buckets of about two points each
+    size = max(1.0, float(np.sqrt(2.0 * len(cells) / count)))
+    cx, cy = np.ascontiguousarray(cells[:, 0]), np.ascontiguousarray(cells[:, 1])
     for _ in range(iterations):
-        _, owner = cKDTree(pts).query(cells, workers=-1)
+        owner = _owners(
+            np.ascontiguousarray(pts[:, 0]), np.ascontiguousarray(pts[:, 1]), cx, cy, size
+        )
         total = np.bincount(owner, mass, minlength=count)
         sx = np.bincount(owner, mass * cells[:, 0], minlength=count)
         sy = np.bincount(owner, mass * cells[:, 1], minlength=count)
@@ -138,7 +205,11 @@ def _values_points(gray: np.ndarray, zone: np.ndarray, v: dict[str, ParamValue])
 
 def _stipple(gray: np.ndarray, zone: np.ndarray, v: dict[str, ParamValue]) -> list[Line]:
     radius = float(v["radius"])
-    return [_dot(p, radius) for p in _values_points(gray, zone, v)]
+    pts = _values_points(gray, zone, v)
+    if not len(pts):
+        return []
+    shape = _dot(0j, radius)  # every dot is the same polygon: built once, shifted
+    return list(pts[:, None] + shape[None, :])
 
 
 STIPPLE = Generator(

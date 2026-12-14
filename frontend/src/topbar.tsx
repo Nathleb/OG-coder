@@ -2,16 +2,11 @@
 // steps of the workflow, undo and redo, machine, help and theme.
 import { useState } from 'react'
 import type { StepDef, StepId } from './steps'
-import type { ThemeChoice } from './useTheme'
-import { Icon } from './ui'
+import { PAPERS, type Paper } from './useTheme'
+import { Icon, Popover } from './ui'
 
 export type SaveState = { kind: 'idle' } | { kind: 'saving' } | { kind: 'saved' } | { kind: 'error'; message: string }
 
-const THEMES: { id: ThemeChoice; label: string; icon: 'auto' | 'sun' | 'moon' }[] = [
-  { id: 'auto', label: 'Thème : automatique, comme le système', icon: 'auto' },
-  { id: 'light', label: 'Thème : clair', icon: 'sun' },
-  { id: 'dark', label: 'Thème : sombre', icon: 'moon' },
-]
 
 /** The project name, renamed in place: a click edits it, Entrée or leaving the field keeps it. */
 function DocName(props: { name: string; canRename: boolean; onRename: (name: string) => void; save: SaveState }) {
@@ -77,11 +72,10 @@ export function TopBar(props: {
   machineName: string
   onMachine: () => void
   onHelp: () => void
-  theme: ThemeChoice
-  onTheme: (t: ThemeChoice) => void
+  paper: Paper
+  onPaper: (p: Paper) => void
 }) {
-  const theme = THEMES.find((t) => t.id === props.theme) ?? THEMES[0]
-  const next = THEMES[(THEMES.indexOf(theme) + 1) % THEMES.length]
+  const paper = PAPERS.find((p) => p.id === props.paper) ?? PAPERS[0]
   return (
     <header className="topbar">
       <button className="brand" onClick={props.onHome} title="Accueil">
@@ -145,14 +139,36 @@ export function TopBar(props: {
         <button className="icon" onClick={props.onHelp} title="Raccourcis et aide (touche ?)" aria-label="Aide">
           ?
         </button>
-        <button
-          className="icon"
-          onClick={() => props.onTheme(next.id)}
-          title={`${theme.label}. Cliquer : ${next.label.replace('Thème : ', '')}`}
-          aria-label={theme.label}
+        <Popover
+          title={`Papier de l'interface : ${paper.label}`}
+          buttonClassName="icon paper-button"
+          align="right"
+          className="paper-pop"
+          button={<span className="paper-swatch" style={{ background: paper.swatch }} aria-hidden="true" />}
         >
-          <Icon name={theme.icon} />
-        </button>
+          {(close) => (
+            <>
+              <h3>Papier</h3>
+              <div className="paper-choices" role="radiogroup" aria-label="Papier de l'interface">
+                {PAPERS.map((p) => (
+                  <button
+                    key={p.id}
+                    role="radio"
+                    aria-checked={p.id === paper.id}
+                    className={`paper-choice${p.id === paper.id ? ' on' : ''}`}
+                    onClick={() => {
+                      props.onPaper(p.id)
+                      close()
+                    }}
+                  >
+                    <span className="paper-swatch" style={{ background: p.swatch }} aria-hidden="true" />
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+        </Popover>
       </span>
       <div className={`busy-bar${props.busy ? ' on' : ''}`} aria-hidden="true" />
     </header>

@@ -26,7 +26,7 @@ from .cleanup import CleanupParams, CleanupResult, Frame, placement, run_cleanup
 from .colors import dominant_colors, nearest_color, to_lab
 from .compose import SELF, SKETCH_PREFIX, Couche, Drawn, compose, couche_rng
 from .effects import EFFECTS, Effect
-from .generators import ParamValue, clamp_values, zone_mask
+from .generators import ParamSpec, ParamValue, clamp_values, zone_mask
 from .image import ImageParams, fill_transparent, frame, opaque, preprocess, to_jpeg, to_png
 from .model import Drawing, Layer, Line
 from .progress import Tick, interruptible, no_tick, time_limit
@@ -84,6 +84,64 @@ class Source:
     frame: Frame | None  # the area that placement fits and scales: the image, if any
     image_key: str | None = None
     image_rect: Frame | None = None  # where the image lies, if not on the frame (sketches)
+
+
+DRAFT_RESOLUTION = 600  # px, long side of the image of a quick preview
+
+# how a setting with this unit changes when the image is scaled by k
+_PX_SCALE = {"px": 1.0, "px²": 2.0, "/100 px": -1.0}  # the power of k
+
+
+def _px_settings(layers: list[LayerSettings]) -> list[tuple[GeneratorChoice, ParamSpec, float]]:
+    """The settings in pixels of these layers' techniques, with their values."""
+    out = []
+    for layer in layers:
+        for choice in layer.generators:
+            gen = GENERATORS.get(choice.id)
+            for spec in gen.spec.params if gen else []:
+                value = choice.params.get(spec.name, spec.default)
+                if spec.unit in _PX_SCALE and type(value) in (int, float):
+                    out.append((choice, spec, float(value)))
+    return out
+
+
+def draft_settings(
+    image: ImageParams, layers: list[LayerSettings]
+) -> tuple[ImageParams, list[LayerSettings]]:
+    """The settings of a quick preview: the image at DRAFT_RESOLUTION, and every setting in
+    pixels scaled with it, so the drawing keeps its density in mm, with less detail. The
+    image stays larger when a setting would leave its bounds (a radius of one pixel)."""
+    k = DRAFT_RESOLUTION / image.resolution
+    gens = [GENERATORS.get(c.id) for la in layers for c in la.generators]
+    if any(g is not None and not g.draft for g in gens):
+        return image, layers
+    found = _px_settings(layers)
+    for _, spec, value in found:
+        power = _PX_SCALE[spec.unit]
+        if power > 0 and spec.min and value > 0:
+            k = max(k, (spec.min / value) ** (1 / power))
+        if power < 0 and spec.max and value > 0:
+            k = max(k, value / spec.max)
+    if k >= 0.9:  # not worth it
+        return image, layers
+    scaled: dict[int, dict[str, ParamValue]] = {}
+    for choice, spec, value in found:
+        v = value * k ** _PX_SCALE[spec.unit]
+        params = scaled.setdefault(id(choice), dict(choice.params))
+        params[spec.name] = max(1, round(v)) if spec.type == "int" else v
+    out = [
+        layer.model_copy(
+            update={
+                "generators": [
+                    c.model_copy(update={"params": scaled.get(id(c), c.params)})
+                    for c in layer.generators
+                ]
+            }
+        )
+        for layer in layers
+    ]
+    resolution = max(200, round(image.resolution * k))
+    return image.model_copy(update={"resolution": resolution, "blur": image.blur * k}), out
 
 
 def _key(*parts: object) -> str:
@@ -446,6 +504,48 @@ class Document:
             out.append(Layer(index, layer.name, [ln * mm_per_px for ln in lines], layer.color))
         return Source(Drawing(out), image_frame, image_key)
 
+    @staticmethod
+    def _lines_key(
+        image: ImageParams,
+        layer: LayerSettings,
+        colors: list[str],
+        choice: GeneratorChoice,
+        mm_per_px: float,
+    ) -> tuple[str, dict[str, ParamValue]]:
+        """The cache key of a technique's lines, and its values."""
+        gen = GENERATORS[choice.id]
+        values = gen.values(choice.params, round(mm_per_px, 9))
+        zone = [layer.darker_than, layer.lighter_than]
+        color = layer.color.lower() if layer.color else None
+        extra = {"generator": choice.id, "zone": zone, "color": color, "colors": colors}
+        return _key(image, values, extra), values
+
+    def computed(
+        self,
+        image: ImageParams,
+        layers: list[LayerSettings],
+        sheet: tuple[float, float],
+        cleanup: CleanupParams | None = None,
+    ) -> bool:
+        """Whether every technique of an image document already has its lines in the cache,
+        so that computing it again costs nothing."""
+        gray = self._gray.peek(_key(image))
+        if not isinstance(gray, np.ndarray):
+            return False
+        h, w = gray.shape
+        mm_per_px = min(sheet[0] / w, sheet[1] / h)
+        image_frame = (0.0, 0.0, w * mm_per_px, h * mm_per_px)
+        on_paper = mm_per_px * (placement(image_frame, cleanup, sheet).scale if cleanup else 1.0)
+        colors = list(dict.fromkeys(la.color.lower() for la in layers if la.color))
+        for layer in layers:
+            for choice in layer.generators:
+                if choice.id not in GENERATORS:
+                    return False
+                key, _ = self._lines_key(image, layer, colors, choice, on_paper)
+                if self._lines.peek(key) is None:
+                    return False
+        return True
+
     def _generate(
         self,
         image: ImageParams,
@@ -459,14 +559,9 @@ class Document:
         gen = GENERATORS.get(choice.id)
         if gen is None:
             raise KeyError(f"Générateur inconnu : {choice.id}")
-        values = gen.values(choice.params, round(mm_per_px, 9))
+        key, values = self._lines_key(image, layer, colors, choice, mm_per_px)
         zone = (layer.darker_than, layer.lighter_than)
         color = layer.color.lower() if layer.color else None
-        key = _key(
-            image,
-            values,
-            {"generator": choice.id, "zone": list(zone), "color": color, "colors": colors},
-        )
         cached = self._lines.peek(key)
         if cached is None:
             tick(f"{layer.name} : {gen.spec.name}", None)

@@ -69,6 +69,8 @@ const CodeEditor = lazy(() => import('./codeEditor').then((m) => ({ default: m.C
 const ACCEPT = '.svg,.gcode,.nc,.ngc,.gc,.tap,.txt,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff'
 const LAST_PROJECT = 'og-last-project' // the project reopened on reload
 const SAVE_PAUSE_MS = 1000 // settings save after this pause
+// a full computation slower than this gets a quick preview first, on a smaller image
+const DRAFT_AFTER_MS = 700
 
 const stemOf = (name: string) => name.replace(/\.[^.]+$/, '')
 const NEW_SKETCH: Record<SketchKind, string> = { blank: 'sketch', shader: 'shader', composition: 'composition' }
@@ -150,7 +152,7 @@ export default function App() {
   const [toast, setToast] = useState<ToastMessage | null>(null)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [fullscreen, setFullscreen] = useFullscreen()
-  const { choice: themeChoice, theme, choose: chooseTheme } = useTheme()
+  const { paper, theme, choose: choosePaper } = useTheme()
   const [moveMode, setMoveMode] = useState(false)
   const [simulate, setSimulate] = useState(false)
   const previewHandle = useRef<PreviewHandle>(null)
@@ -201,6 +203,8 @@ export default function App() {
   const [check, setCheck] = useState<{ key: string; value: ExportCheck } | null>(null)
   const carnetRef = useRef<HTMLElement>(null)
   const abort = useRef<AbortController | null>(null)
+  // the last full computation: its settings and how long it took (a new image counts as slow)
+  const lastFull = useRef({ doc: '', key: '', ms: Infinity })
   const fileInput = useRef<HTMLInputElement>(null)
 
   useEffect(() => localStorage.setItem('og-help', showHelp ? '1' : '0'), [showHelp])
@@ -324,6 +328,8 @@ export default function App() {
   }, [project])
 
   // Every change of a setting recomputes the cleanup, debounced, cancelling the previous call.
+  // When the last full computation of an image was slow, a quick preview on a smaller image
+  // comes first (draft), then the full one; a change of view alone needs none.
   useEffect(() => {
     if (!doc || !profileId) return
     const timer = setTimeout(() => {
@@ -331,8 +337,35 @@ export default function App() {
       const ctrl = new AbortController()
       abort.current = ctrl
       setBusy(true)
-      api
-        .process(doc.doc_id, computeSettings, viewStep === 'image' ? null : viewStep, ctrl.signal)
+      const step = viewStep === 'image' ? null : viewStep
+      const last = lastFull.current
+      // only a change of the image or its techniques reruns them: placement and cleanup
+      // start from their cached lines, a quick preview would only show the drawing twice
+      const sourceKey = JSON.stringify([computeSettings.image, computeSettings.layers])
+      const changed = last.doc !== doc.doc_id || last.key !== sourceKey
+      const slow = last.doc !== doc.doc_id || last.ms > DRAFT_AFTER_MS
+      // the server answers a quick preview with the full result when it already has it
+      const quick: Promise<ProcessResult | null> =
+        doc.kind === 'image' && changed && slow
+          ? api.process(doc.doc_id, computeSettings, step, ctrl.signal, '', true).then((r) => {
+              if (!r.draft) return r
+              if (abort.current === ctrl) setResult(r)
+              return null
+            })
+          : Promise.resolve(null)
+      quick
+        .then((full) => {
+          if (full) {
+            // its time is not known: the next change still gets a quick preview
+            lastFull.current = { doc: doc.doc_id, key: sourceKey, ms: Infinity }
+            return full
+          }
+          const t0 = performance.now()
+          return api.process(doc.doc_id, computeSettings, step, ctrl.signal).then((r) => {
+            if (changed) lastFull.current = { doc: doc.doc_id, key: sourceKey, ms: performance.now() - t0 }
+            return r
+          })
+        })
         .then((r) => {
           setResult(r)
           setError(null)
@@ -1233,8 +1266,8 @@ export default function App() {
         machineName={profile?.name ?? '…'}
         onMachine={() => setMachineOpen(true)}
         onHelp={() => setShortcutsOpen(true)}
-        theme={themeChoice}
-        onTheme={chooseTheme}
+        paper={paper}
+        onPaper={choosePaper}
       />
 
       <input
