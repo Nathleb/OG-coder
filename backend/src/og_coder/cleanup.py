@@ -49,7 +49,7 @@ class CleanupParams(BaseModel):
     offset_y: float = Field(0.0, description="PLA-1: shift upwards (machine Y), mm")
     group_tolerance: float = Field(0.0, ge=0, description="NET-7: join ends closer than this, mm")
     smooth: int = Field(0, ge=0, le=5, description="NET-3: smoothing passes")
-    simplify: float = Field(0.0, ge=0, description="NET-3: simplification tolerance, mm")
+    simplify: float = Field(0.05, ge=0, description="NET-3: simplification tolerance, mm")
     overlap_tolerance: float = Field(0.0, ge=0, description="NET-4: 0 disables, mm")
     min_length: float = Field(0.0, ge=0, description="NET-2: shorter lines are removed, mm")
     merge_tolerance: float = Field(0.05, ge=0, description="OPT-1: linemerge tolerance, mm")

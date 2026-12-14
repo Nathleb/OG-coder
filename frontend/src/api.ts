@@ -31,7 +31,7 @@ export const DEFAULT_CLEANUP: CleanupParams = {
   offset_y: 0,
   group_tolerance: 0,
   smooth: 0,
-  simplify: 0,
+  simplify: 0.05, // NET-3: invisible next to a pen tip, it lightens the preview and the G-code
   overlap_tolerance: 0,
   min_length: 0,
   merge_tolerance: 0.05,
