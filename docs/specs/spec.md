@@ -55,7 +55,7 @@ Toute entrée devient soit une image en niveaux de gris, soit directement des tr
 
 ### Entrées
 
-- **ENT-1** Import d'une image par bouton ou glisser-déposer : PNG, JPG, WebP, BMP, TIFF. Les zones transparentes sont traitées comme du blanc.
+- **ENT-1** Import d'une image par bouton ou glisser-déposer : PNG, JPG, WebP, BMP, TIFF. Les zones transparentes sont hors du dessin : aucune technique n'y trace, et leur bord ne compte pas comme un saut de gris (une courbe de niveau ne s'y empile pas). Les couleurs (GEN-12) et l'image donnée à un sketch les comptent comme du blanc.
 - **ENT-2** Import d'un SVG : chaque groupe de premier niveau devient un calque, les courbes sont converties en polylignes à 0,1 mm près.
 - **ENT-3** Import d'un G-code : les G1 tracés entre un M3 et un M5 (ou sous un Z de travail) deviennent des polylignes, les G0 sont ignorés. Le fichier peut ensuite être nettoyé, réordonné, replacé et réexporté avec le profil machine.
 - **ENT-4** Feuille vide : point de départ d'un générateur sans image.

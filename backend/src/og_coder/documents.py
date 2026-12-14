@@ -27,7 +27,7 @@ from .colors import dominant_colors, nearest_color, to_lab
 from .compose import SELF, SKETCH_PREFIX, Couche, Drawn, compose, couche_rng
 from .effects import EFFECTS, Effect
 from .generators import ParamValue, clamp_values, zone_mask
-from .image import ImageParams, frame, preprocess, to_jpeg, to_png
+from .image import ImageParams, fill_transparent, frame, opaque, preprocess, to_jpeg, to_png
 from .model import Drawing, Layer, Line
 from .progress import Tick, interruptible, no_tick, time_limit
 from .sketch import (
@@ -169,6 +169,9 @@ class Document:
     data: bytes  # the imported file, copied into a project when saved
     drawing: Drawing | None = None  # vector documents
     image: Image.Image | None = None  # image documents, RGB; the image given to a sketch
+    # ENT-1: an image document with transparency, RGBA; its transparent pixels are out of
+    # the drawing (`image` keeps them white for the colours)
+    transparent: Image.Image | None = None
     path: Path | None = None  # sketch documents: the file read at each computation (GNR-2)
     # a sketch's attached image as given, (file name, bytes): its project keeps a copy
     image_file: tuple[str, bytes] | None = None
@@ -210,7 +213,7 @@ class Document:
 
     def gray(self, params: ImageParams) -> tuple[str, np.ndarray]:
         assert self.image is not None
-        image = self.image
+        image = self.image if self.transparent is None else self._filled()
         key = _key(params)
         self._params.put(key, params)
         value = self._gray.fetch(key, lambda: preprocess(image, params))
@@ -382,6 +385,22 @@ class Document:
         assert isinstance(value, np.ndarray)
         return value
 
+    def _filled(self) -> Image.Image:
+        assert self.transparent is not None
+        image = self.transparent
+        value = self._gray.fetch("filled", lambda: fill_transparent(image))
+        assert isinstance(value, Image.Image)
+        return value
+
+    def inside(self, params: ImageParams) -> np.ndarray | None:
+        """ENT-1: the pixels in the drawing, or None when the image is opaque."""
+        image = self.transparent
+        if image is None:
+            return None
+        value = self._gray.fetch("inside-" + _key(params), lambda: opaque(image, params))
+        assert isinstance(value, np.ndarray)
+        return value
+
     def png(self, key: str) -> bytes | None:
         cached = self._png.peek(key)
         if isinstance(cached, bytes):
@@ -389,7 +408,9 @@ class Document:
         gray = self._gray.peek(key)
         if not isinstance(gray, np.ndarray):
             return None
-        value = self._png.fetch(key, lambda: to_png(gray))
+        params = self._params.peek(key)
+        inside = self.inside(params) if isinstance(params, ImageParams) else None
+        value = self._png.fetch(key, lambda: to_png(gray, inside))
         return value if isinstance(value, bytes) else None
 
     def source(
@@ -454,6 +475,9 @@ class Document:
             )
             if color is not None:
                 mask &= self._color_labels(image, colors) == colors.index(color)
+            inside = self.inside(image)
+            if inside is not None:
+                mask &= inside
             cached = gen.run(gray, mask, values)
             self._lines.put(key, cached)
         assert isinstance(cached, list)

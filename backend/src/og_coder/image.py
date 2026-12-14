@@ -7,6 +7,7 @@ import io
 import numpy as np
 from PIL import Image, ImageFilter, ImageOps
 from pydantic import BaseModel, Field
+from scipy import ndimage
 from skimage import exposure
 
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
@@ -29,8 +30,28 @@ class ImageParams(BaseModel):
     clahe: float = Field(0.0, ge=0, le=100, description="PRE-2: local contrast, 0 is off")
 
 
+OPAQUE = 128  # alpha from which a pixel belongs to the drawing (ENT-1)
+FILL_BLUR = 3.0  # px, the grey given to the transparent pixels
+
+
+def load_transparent(data: bytes) -> Image.Image | None:
+    """The image with its alpha channel, if it has transparency; None otherwise (ENT-1)."""
+    img: Image.Image = Image.open(io.BytesIO(data))
+    img = ImageOps.exif_transpose(img) or img
+    if img.mode in ("RGBA", "LA", "PA") or (img.mode == "P" and "transparency" in img.info):
+        rgba = img.convert("RGBA")
+        if np.asarray(rgba.getchannel("A")).min() < 255:
+            return rgba
+    return None
+
+
+def opaque(img: Image.Image, params: ImageParams) -> np.ndarray:
+    """ENT-1: the pixels of the framed image that belong to the drawing."""
+    return np.asarray(frame(img.getchannel("A"), params)) >= OPAQUE
+
+
 def load_image(data: bytes) -> Image.Image:
-    """RGB image; transparent areas count as white (ENT-1)."""
+    """RGB image; transparent areas count as white (the colours of GEN-12, sketches)."""
     img: Image.Image = Image.open(io.BytesIO(data))
     img = ImageOps.exif_transpose(img) or img
     if img.mode in ("RGBA", "LA", "PA") or (img.mode == "P" and "transparency" in img.info):
@@ -65,6 +86,22 @@ def frame(img: Image.Image, params: ImageParams) -> Image.Image:
     return img
 
 
+def fill_transparent(img: Image.Image) -> Image.Image:
+    """ENT-1: the grey of an RGBA image, out of the drawing where transparent: there it takes
+    the grey of the nearest opaque pixel, smoothed, so the edge of the transparency makes no
+    step of grey for the techniques to draw. Done at the image's own size, before any resize
+    mixes in the colours hidden under the transparency."""
+    grey = img.convert("RGB").convert("L")
+    inside = np.asarray(img.getchannel("A")) >= OPAQUE
+    if not inside.any() or inside.all():
+        return grey
+    nearest = ndimage.distance_transform_edt(~inside, return_distances=False, return_indices=True)
+    values = np.asarray(grey)
+    smooth = ndimage.gaussian_filter(values[tuple(nearest)].astype(np.float32), FILL_BLUR)
+    filled = np.where(inside, values, smooth)
+    return Image.fromarray(np.clip(filled, 0, 255).round().astype(np.uint8), mode="L")
+
+
 def preprocess(img: Image.Image, params: ImageParams) -> np.ndarray:
     """Float array in [0, 1], 0 is black, at the working resolution."""
     img = frame(img, params).convert("L")
@@ -89,7 +126,11 @@ def to_jpeg(img: Image.Image) -> bytes:
     return out.getvalue()
 
 
-def to_png(gray: np.ndarray) -> bytes:
+def to_png(gray: np.ndarray, inside: np.ndarray | None = None) -> bytes:
+    """The processed image; what is out of the drawing (ENT-1) is transparent."""
     out = io.BytesIO()
-    Image.fromarray((gray * 255).round().astype(np.uint8), mode="L").save(out, "PNG")
+    img = Image.fromarray((gray * 255).round().astype(np.uint8), mode="L")
+    if inside is not None:
+        img.putalpha(Image.fromarray(inside.astype(np.uint8) * 255, mode="L"))
+    img.save(out, "PNG")
     return out.getvalue()
