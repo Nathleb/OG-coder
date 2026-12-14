@@ -25,6 +25,7 @@ export function SketchPanel(props: {
   onSelect: (uid: string) => void
   imageUrl: string | null // the attached image, as the preview has it
   imageSettings: ReactNode // the settings of the attached image
+  pens: ReactNode // STY-2: the layers of the drawing with their ink and pen width
 }) {
   const { info, values } = props
   const seed = Number(values.seed ?? 1)
@@ -71,6 +72,16 @@ export function SketchPanel(props: {
           onSelect={props.onSelect}
         />
       </section>
+      {props.pens && (
+        <section>
+          <h2>Calques et stylos</h2>
+          {props.pens}
+          <p className="help">
+            L'encre et la largeur de la pointe de chaque calque, pour juger le rendu dans l'aperçu ; vide : la largeur
+            de l'aperçu. Le calque où trace une couche se choisit dans son réglage Stylo.
+          </p>
+        </section>
+      )}
       <section>
         <h2>Image jointe</h2>
         <div className="attached">

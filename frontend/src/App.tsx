@@ -39,8 +39,9 @@ import { defaults, newLayer } from './layerDefaults'
 import { LayersEditor } from './layers'
 import { NotebookPanel } from './notebook'
 import { SketchPanel } from './sketches'
-import { fr, sketchTitle } from './text'
-import { LAYER_COLORS, SHORT_OVERLAY } from './geometry'
+import { sketchTitle } from './text'
+import { SHORT_OVERLAY } from './geometry'
+import { LayerPens } from './pens'
 import { Preview, type PreviewHandle, type PreviewOptions, type View } from './Preview'
 import { CleanupSettings, ImageSettings, LiftTarget, MachineSettings } from './panels'
 import { CompareHeader } from './compare'
@@ -1032,42 +1033,14 @@ export default function App() {
               {result.layers.length > 0 && (
                 <>
                   <h3>Calques et stylos</h3>
-                  {result.layers.map((l, i) => {
-                    const pen = layerPens[l.id] ?? {}
-                    return (
-                      <div key={l.id} className="layer-pen-row">
-                        <label className="check layer-toggle" title={l.servo != null ? `Stylo baissé à S${l.servo}` : undefined}>
-                          <input
-                            type="checkbox"
-                            checked={layerVisible[l.id] !== false}
-                            onChange={(e) => setLayerVisible(l.id, e.target.checked)}
-                          />
-                          <span>{l.name}</span>
-                        </label>
-                        <input
-                          type="color"
-                          value={pen.color || l.color || LAYER_COLORS[i % LAYER_COLORS.length]}
-                          onChange={(e) => setLayerPen(l.id, { ...pen, color: e.target.value })}
-                          aria-label={`Encre du calque ${l.name}`}
-                          title="Couleur de l'encre dans l'aperçu (STY-2)"
-                        />
-                        <input
-                          type="number"
-                          className="pen-width"
-                          min={0}
-                          max={5}
-                          step={0.05}
-                          value={pen.width ?? ''}
-                          placeholder={fr(preview.penWidth)}
-                          onChange={(e) =>
-                            setLayerPen(l.id, { ...pen, width: e.target.valueAsNumber > 0 ? e.target.valueAsNumber : null })
-                          }
-                          aria-label={`Pointe du calque ${l.name}, mm`}
-                          title="Largeur de la pointe, mm ; vide : la largeur de l'aperçu"
-                        />
-                      </div>
-                    )
-                  })}
+                  <LayerPens
+                    layers={result.layers}
+                    pens={layerPens}
+                    visible={layerVisible}
+                    defaultWidth={preview.penWidth}
+                    onPen={setLayerPen}
+                    onVisible={setLayerVisible}
+                  />
                 </>
               )}
             </>
@@ -1472,6 +1445,18 @@ export default function App() {
                   selected={selectedCouche}
                   onSelect={setSelectedCouche}
                   imageUrl={result?.image?.original_url ?? null}
+                  pens={
+                    result && result.layers.length > 0 ? (
+                      <LayerPens
+                        layers={result.layers}
+                        pens={layerPens}
+                        visible={layerVisible}
+                        defaultWidth={preview.penWidth}
+                        onPen={setLayerPen}
+                        onVisible={setLayerVisible}
+                      />
+                    ) : null
+                  }
                   imageSettings={
                     <ImageSettings
                       image={image}
