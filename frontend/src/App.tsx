@@ -1401,6 +1401,7 @@ export default function App() {
                   <TracesHead
                     title={stepTitle ?? 'Tracés'}
                     presets={presets}
+                    generators={generators}
                     chosen={chosenPreset}
                     onApply={applyPreset}
                     onSave={(name) => void savePreset(name)}

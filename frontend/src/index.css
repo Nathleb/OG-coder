@@ -3038,11 +3038,6 @@ select.choice {
   border-top: none;
 }
 
-.preset-select {
-  width: 100%;
-  margin-bottom: 4px;
-}
-
 .preset-form {
   display: flex;
   gap: 6px;
