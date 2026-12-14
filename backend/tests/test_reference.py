@@ -1,6 +1,6 @@
-"""TST-4 reference file, with the TST-3 properties checked on the same output.
+"""TST-4 reference files, with the TST-3 properties checked on the same output.
 
-Regenerate the expected file on purpose with: OG_CODER_UPDATE_REFERENCE=1 uv run pytest
+Regenerate the expected files on purpose with: OG_CODER_UPDATE_REFERENCE=1 uv run pytest
 """
 
 import os
@@ -9,10 +9,13 @@ from pathlib import Path
 import numpy as np
 
 from og_coder.cleanup import CleanupParams, run_cleanup
+from og_coder.documents import Document
 from og_coder.gcode import validate_gcode, write_gcode
+from og_coder.image import ImageParams, load_image, load_transparent
 from og_coder.importers import import_svg
 from og_coder.model import Drawing, Layer, line_length
 from og_coder.profiles import DEFAULT_PROFILE as PROFILE
+from og_coder.projects import ProjectFile
 
 DATA = Path(__file__).parent / "data"
 PRESET = CleanupParams(
@@ -32,6 +35,62 @@ def test_reference_gcode():
     if os.environ.get("OG_CODER_UPDATE_REFERENCE"):
         expected.write_text(text)
     assert text == expected.read_text()
+
+
+# an image project saved with layers, before they were couches (CMP-7): a contour, a band of
+# grey and two colours (GEN-4, GEN-12)
+IMAGE_PROJECT = {
+    "name": "Référence",
+    "input": "reference_image.png",
+    "created": "",
+    "updated": "",
+    "settings": {
+        "image": {"resolution": 240},
+        "layers": [
+            {"name": "Contours", "generators": [{"id": "contours", "params": {"threshold": 50}}]},
+            {
+                "name": "Rouge",
+                "color": "#dc1e1e",
+                "generators": [{"id": "hatching", "params": {"spacing": 3, "follow": False}}],
+            },
+            {
+                "name": "Tons moyens",
+                "darker_than": 70,
+                "lighter_than": 30,
+                "generators": [{"id": "levels", "params": {"levels": 4}}],
+            },
+            {
+                "name": "Bleu",
+                "color": "#1e28c8",
+                "generators": [
+                    {"id": "hatching", "params": {"spacing": 4, "angle": 0, "follow": False}}
+                ],
+            },
+        ],
+    },
+}
+
+
+def produce_image() -> str:
+    raw = (DATA / "reference_image.png").read_bytes()
+    image, transparent = load_image(raw), load_transparent(raw)
+    doc = Document("reference_image.png", "image", raw, image=image, transparent=transparent)
+    settings = ProjectFile.model_validate(IMAGE_PROJECT).settings
+    assert settings.image == ImageParams(resolution=240)
+    sheet = (PROFILE.width, PROFILE.height)
+    src = doc.source(settings.image, sheet, composition=settings.composition, cleanup=PRESET)
+    result = run_cleanup(src.drawing, PRESET, sheet, src.frame)
+    return write_gcode(result.drawing.layers, PROFILE)
+
+
+def test_image_reference_gcode():
+    """An image whose layers became couches gives the G-code it gave as layers."""
+    text = produce_image()
+    expected = DATA / "reference_image.gcode"
+    if os.environ.get("OG_CODER_UPDATE_REFERENCE"):
+        expected.write_text(text)
+    assert text == expected.read_text()
+    assert validate_gcode(text, PROFILE) == []
 
 
 def test_output_properties():

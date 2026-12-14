@@ -98,9 +98,9 @@ def test_the_open_sketch_as_a_couche_draws_as_the_sketch_alone() -> None:
     code = (resources.files("og_coder") / "sketches" / "truchet.py").read_bytes()
     doc = Document("truchet.py", "sketch", code)
     values = {"seed": 4}
-    alone = doc.source(ImageParams(), [], SHEET, sketch=values).drawing.all_lines()
+    alone = doc.source(ImageParams(), SHEET, sketch=values).drawing.all_lines()
     couche = Couche.model_validate({"uid": "s", "effect": {"id": "self"}})
-    stacked = doc.source(ImageParams(), [], SHEET, sketch=values, composition=[couche])
+    stacked = doc.source(ImageParams(), SHEET, sketch=values, composition=[couche])
     lines = stacked.drawing.all_lines()
     assert len(lines) == len(alone)
     assert all(np.array_equal(a, b) for a, b in zip(alone, lines, strict=True))

@@ -154,6 +154,22 @@ def silhouette(
     return Raster(np.asarray(img) > 0, res)
 
 
+def grid_region(mask: np.ndarray, step: float, origin: tuple[float, float] = (0.0, 0.0)) -> Region:
+    """The region of a boolean grid whose cells are `step` mm, the first at `origin`."""
+    x0, y0 = origin
+    rows, cols = mask.shape
+
+    def inside(z: np.ndarray) -> np.ndarray:
+        col = np.floor((z.real - x0) / step).astype(np.int64)
+        row = np.floor((z.imag - y0) / step).astype(np.int64)
+        on = (col >= 0) & (col < cols) & (row >= 0) & (row < rows)
+        out = np.zeros(np.shape(z), dtype=bool)
+        out[on] = mask[row[on], col[on]]
+        return out
+
+    return inside
+
+
 def region_raster(inside: Region, width: float, height: float, res: float) -> Raster:
     z = grid(width, height, res)
     return Raster(np.asarray(inside(z), dtype=bool).reshape(z.shape), res)

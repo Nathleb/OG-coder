@@ -1,8 +1,12 @@
 """Projects (PRJ-1, PRJ-5) and presets (PRJ-2).
 
 A project is a readable folder: `project.json` with every setting, a copy of
-the input file and a thumbnail of the preview. Presets are named settings,
-some shipped with the app, the others saved by the user next to the profiles.
+the input file and a thumbnail of the preview. Presets are named settings of an
+image, saved by the user next to the profiles.
+
+An image saved with layers (before CMP-7) is converted when read: each layer becomes a
+Gris tracé couche of the image, in mode draw, in the same order, on its own output layer
+with the same id and name, its pen kept.
 """
 
 from __future__ import annotations
@@ -16,23 +20,64 @@ from typing import Any
 from pydantic import BaseModel, Field, model_validator
 
 from .cleanup import CleanupParams
-from .compose import Couche
-from .documents import LayerSettings, Pen
+from .compose import Couche, image_couche
+from .documents import Pen
 from .folders import projects_dir, slugify
-from .generators import ParamValue
-from .image import ImageParams
+from .generators import GeneratorChoice, ParamValue
+from .image import IMAGE_SUFFIXES, ImageParams
 from .profiles import config_dir
+from .traces import Trace
 
 PROJECT_FILE = "project.json"
 THUMBNAIL = "apercu.png"
 ATTACHED_IMAGE = "image_jointe"  # the image attached to a sketch, with its own suffix
 
 
-def _layers_from_generator(data: Any) -> Any:
-    """Settings saved before layers held a single `generator`: it becomes one layer."""
-    if isinstance(data, dict) and "generator" in data and "layers" not in data:
-        data = dict(data)
-        data["layers"] = [{"generators": [data.pop("generator")]}]
+class LegacyLayer(BaseModel):
+    """A layer of an image saved before CMP-7: a zone of grey, a colour and techniques."""
+
+    name: str = "Calque 1"
+    darker_than: float = Field(100.0, ge=0, le=100)
+    lighter_than: float = Field(0.0, ge=0, le=100)
+    color: str | None = Field(None, pattern=r"^#[0-9a-fA-F]{6}$")
+    generators: list[GeneratorChoice] = Field(default_factory=lambda: [GeneratorChoice()])
+    pen: Pen | None = None
+    hidden: bool = False
+
+
+def _legacy_layers(data: dict[str, Any]) -> list[Any]:
+    """The layers of saved settings; before layers, a single `generator` was one layer."""
+    if "layers" in data:
+        return list(data["layers"] or [])
+    if "generator" in data:
+        return [{"generators": [data["generator"]]}]
+    return [{}]
+
+
+def image_composition(data: Any) -> Any:
+    """CMP-7: settings of an image saved with layers get a couche per layer, in mode draw,
+    in the same order, each on its own output layer (the layer's position from 1, its name)
+    with its pen (STY-2) and visibility (APE-3) under that id."""
+    if not isinstance(data, dict) or data.get("composition") is not None:
+        return data
+    data = dict(data)
+    layers = [LegacyLayer.model_validate(la) for la in _legacy_layers(data)]
+    data.pop("layers", None)
+    data.pop("generator", None)
+    couches, pens = [], {}
+    for i, layer in enumerate(layers, start=1):
+        trace = Trace(
+            darker_than=layer.darker_than,
+            lighter_than=layer.lighter_than,
+            color=layer.color,
+            generators=layer.generators,
+        )
+        couches.append(image_couche(f"calque-{i}", layer.name, i, trace).model_dump())
+        pen = (layer.pen or Pen()).model_copy(update={"hidden": layer.hidden})
+        if pen != Pen():
+            pens[i] = pen.model_dump()
+    data["composition"] = couches
+    data["pens"] = {**pens, **(data.get("pens") or {})}
     return data
 
 
@@ -42,23 +87,17 @@ class Settings(BaseModel):
     profile_id: str | None = None
     cleanup: CleanupParams = Field(default_factory=CleanupParams)
     image: ImageParams = Field(default_factory=ImageParams)
-    layers: list[LayerSettings] = Field(default_factory=lambda: [LayerSettings()])
     sketch: dict[str, ParamValue] = Field(
         default_factory=dict, description="GNR-3: sketch parameter values and the seed"
     )
     composition: list[Couche] | None = Field(
-        None, description="CMP-1: the couches of a sketch; None draws the sketch alone"
+        None,
+        description="CMP-1, CMP-7: the couches of a sketch or an image; None draws the sketch "
+        "alone, or the image's one Gris tracé couche",
     )
     pens: dict[int, Pen] = Field(
-        default_factory=dict,
-        description="STY-2: the pen of each layer of a sketch, SVG or G-code, by layer id; "
-        "an image document keeps its pens in its layers",
+        default_factory=dict, description="STY-2, APE-3: the pen of each output layer, by id"
     )
-
-    @model_validator(mode="before")
-    @classmethod
-    def _legacy(cls, data: Any) -> Any:
-        return _layers_from_generator(data)
 
 
 class ProjectFile(BaseModel):
@@ -73,6 +112,16 @@ class ProjectFile(BaseModel):
     sketch: str | None = None
     # the image attached to a sketch (GNR-4), a file of the project folder
     sketch_image: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _image_layers(cls, data: Any) -> Any:
+        """CMP-7: an image project saved with layers gets its couches."""
+        if isinstance(data, dict) and Path(str(data.get("input", ""))).suffix.lower() in (
+            IMAGE_SUFFIXES
+        ):
+            data = {**data, "settings": image_composition(data.get("settings") or {})}
+        return data
 
 
 class ProjectInfo(BaseModel):
@@ -259,17 +308,19 @@ class ProjectStore:
 
 
 class Preset(BaseModel):
-    """PRJ-2: the user's own named settings; none is shipped."""
+    """PRJ-2: the user's own named settings of an image; none is shipped."""
 
     name: str
     cleanup: CleanupParams
     image: ImageParams
-    layers: list[LayerSettings]
+    composition: list[Couche]  # CMP-7: the couches of the image
+    pens: dict[int, Pen] = Field(default_factory=dict)  # STY-2: their pens, by layer id
 
     @model_validator(mode="before")
     @classmethod
     def _legacy(cls, data: Any) -> Any:
-        return _layers_from_generator(data)
+        """A preset saved with layers gets their couches (CMP-7)."""
+        return image_composition(data)
 
 
 class PresetStore:

@@ -30,8 +30,8 @@ import numpy as np
 from PIL import Image
 from skimage import data
 
-from og_coder.compose import EXAMPLES, Couche
-from og_coder.documents import Document, GeneratorChoice, LayerSettings
+from og_coder.compose import EXAMPLES, Couche, image_couche
+from og_coder.documents import Document, GeneratorChoice
 from og_coder.effects import EFFECTS
 from og_coder.generators import ParamValue, clamp_values
 from og_coder.image import ImageParams
@@ -41,6 +41,7 @@ from og_coder.progress import no_tick, time_limit
 from og_coder.sketch import COMPOSITION_TEMPLATE, Sheet
 from og_coder.techniques import GENERATORS
 from og_coder.thumbs import SIZE, STROKE, Frame, drawing_lines, render_lines, to_png
+from og_coder.traces import Trace
 
 OUT = Path(__file__).resolve().parents[2] / "frontend" / "public" / "thumbs"
 SHEET = (300.0, 210.0)  # the default machine profile: the examples are made for it
@@ -94,9 +95,9 @@ def technique_job(tid: str, image: Image.Image) -> Job:
     def run() -> tuple[list[Line], Frame]:
         doc = Document("portrait.png", "image", b"", image=image)
         choice = GeneratorChoice(id=tid, params=OVERRIDES["techniques"].get(tid, {}))
-        layer = LayerSettings(generators=[choice])
+        couche = image_couche("t", "", 1, Trace(generators=[choice]))
         image_params = PORTRAIT.model_copy(update=IMAGE_OVERRIDES.get(tid, {}))
-        src = doc.source(image_params, [layer], SHEET)
+        src = doc.source(image_params, SHEET, composition=[couche])
         assert src.frame is not None
         return drawing_lines(src.drawing), src.frame
 
@@ -157,7 +158,6 @@ def example_job(index: int, image: Image.Image) -> Job:
             doc.image = image  # "join an image": the portrait
         src = doc.source(
             ImageParams(),
-            [],
             SHEET,
             no_tick,
             {},

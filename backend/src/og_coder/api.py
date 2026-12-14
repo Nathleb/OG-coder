@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 from .calibration import PressureTest, pressure_test_gcode
 from .cleanup import CleanupResult, Step, placement_info, simplify_many
 from .compose import EXAMPLES, SKETCH_PREFIX, Couche, Example, random_example, reroll
-from .documents import Document, LayerSettings, Source, draft_settings, load_with_limit
+from .documents import Document, Source, draft_settings, image_couches, load_with_limit
 from .effects import EffectSpec, effect_specs
 from .gcode import GcodeIssue, validate_gcode, write_gcode
 from .generators import GeneratorSpec, ParamSpec
@@ -348,15 +348,14 @@ def create_app(
 
     def source(req: ProcessRequest, profile: MachineProfile, tick: Tick = no_tick) -> Source:
         doc = session(req.doc_id)
-        image, layers = drafted(req)
+        image, couches = drafted(req)
         try:
             return doc.source(
                 image,
-                layers,
                 (profile.width, profile.height),
                 tick,
                 req.sketch,
-                req.composition,
+                couches,
                 lambda name: sketches.path(name).read_bytes(),
                 req.cleanup,
             )
@@ -369,17 +368,17 @@ def create_app(
         profile = profiles.get(req.profile_id)
         return (profile.width, profile.height)
 
-    def drafted(req: ProcessRequest) -> tuple[ImageParams, list[LayerSettings]]:
-        """The image settings and layers to compute: smaller for a quick preview, never for
+    def drafted(req: ProcessRequest) -> tuple[ImageParams, list[Couche] | None]:
+        """The image settings and couches to compute: smaller for a quick preview, never for
         an export or its estimates (ARC-7)."""
         final = isinstance(req, ExportRequest | LiftTargetRequest)
         doc = session(req.doc_id)
         if req.draft and not final and doc.kind == "image":
             # the full result already known (a reload) costs less than a quick preview
-            if doc.computed(req.image, req.layers, sheet_of(req), req.cleanup):
-                return req.image, req.layers
-            return draft_settings(req.image, req.layers)
-        return req.image, req.layers
+            if doc.computed(req.image, req.composition, sheet_of(req), req.cleanup):
+                return req.image, req.composition
+            return draft_settings(req.image, image_couches(req.composition))
+        return req.image, req.composition
 
     def clean(
         req: ProcessRequest, profile: MachineProfile, tick: Tick = no_tick
