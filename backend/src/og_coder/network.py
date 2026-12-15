@@ -2,7 +2,8 @@
 
 Lines whose ends touch another line, at its end or in its middle (within the tolerance),
 form a network: each such end splits the line it lands on, and the pieces are the edges of
-a graph whose nodes are the ends that meet. Every connected network is then drawn in as few
+a graph whose nodes are the ends that meet (each within the tolerance of the node's first
+end, so a node never spreads). Every connected network is then drawn in as few
 strokes as can be without drawing an edge twice (Euler): one per pair of nodes where an odd
 number of edges meet, at least one. At a node the stroke goes on along the edge that turns
 the least. Lines that touch nothing are left as they are.
@@ -11,13 +12,14 @@ the least. Lines that touch nothing are left as they are.
 from __future__ import annotations
 
 import numpy as np
-import shapely
 from numba import njit
 from scipy.spatial import cKDTree
 
 from .model import Line, line_lengths
+from .progress import Tick, no_tick
 
-SEARCH_PIECE = 2.0  # mm: the longest piece of segment one box covers in the search
+MAX_CELLS = 4_000_000  # of the grid of segments searched for the hits
+MAX_ENTRIES = 10_000_000  # about the most segment pieces the grid holds
 BRUTE_PAIRS = 64  # odd nodes of a network paired by comparing all, below a grid
 Edge = tuple[int, int]  # (piece, direction): 0 from its start, 1 from its end
 
@@ -25,77 +27,191 @@ Edge = tuple[int, int]  # (piece, direction): 0 from its start, 1 from its end
 Hits = tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
 
 
-def _hits(lines: list[Line], tolerance: float) -> Hits:
-    """Every end (2i: start of line i, 2i + 1: its end) within `tolerance` of another line:
-    the end, the line, the distance along it of the nearest point and that point. Searched
-    segment by segment: a long line's bounding box would hold most of the drawing."""
-    counts = np.array([len(ln) for ln in lines])
-    offsets = np.concatenate([[0], np.cumsum(counts)])
-    pts = np.concatenate(lines)
+@njit(cache=True)
+def _segment_grid(
+    pts: np.ndarray, last: np.ndarray, gx: float, gy: float, cell: float, nx: int, ny: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """The segments (by the index of their first point) in every cell they cross: the start
+    of each cell's list, then the lists."""
+    counts = np.zeros(nx * ny + 1, dtype=np.int64)
+    for fill in range(2):
+        if fill:
+            cell_seg = np.empty(counts[-1], dtype=np.int64)
+            cursor = counts[:-1].copy()
+        for p in range(len(pts) - 1):
+            if last[p]:
+                continue
+            a, d = pts[p], pts[p + 1] - pts[p]
+            parts = int(abs(d) / cell) + 1
+            for q in range(parts):
+                p0, p1 = a + d * (q / parts), a + d * ((q + 1) / parts)
+                i0 = min(max(int((min(p0.real, p1.real) - gx) / cell), 0), nx - 1)
+                i1 = min(max(int((max(p0.real, p1.real) - gx) / cell), 0), nx - 1)
+                j0 = min(max(int((min(p0.imag, p1.imag) - gy) / cell), 0), ny - 1)
+                j1 = min(max(int((max(p0.imag, p1.imag) - gy) / cell), 0), ny - 1)
+                for ci in range(i0, i1 + 1):
+                    for cj in range(j0, j1 + 1):
+                        c = ci * ny + cj
+                        if fill:
+                            cell_seg[cursor[c]] = p
+                            cursor[c] += 1
+                        else:
+                            counts[c + 1] += 1
+        if not fill:
+            counts = np.cumsum(counts)
+    return counts, cell_seg
+
+
+@njit(cache=True)
+def _hits_chunk(
+    pts: np.ndarray,
+    offsets: np.ndarray,
+    owner: np.ndarray,
+    walked: np.ndarray,
+    length: np.ndarray,
+    tol: float,
+    e0: int,
+    e1: int,
+    cell_start: np.ndarray,
+    cell_seg: np.ndarray,
+    gx: float,
+    gy: float,
+    cell: float,
+    nx: int,
+    ny: int,
+    stamp: np.ndarray,
+    meets: np.ndarray,
+    touching: np.ndarray,
+    hit_line: np.ndarray,
+    hit_along: np.ndarray,
+    hit_point: np.ndarray,
+) -> None:
+    """For the ends e0 to e1 that meet no other line's end: mark the lines that touch, and
+    keep the first line (by number) whose nearest point to the end lies in its middle,
+    farther than `tol` from its ends."""
+    cand_line = np.empty(64, dtype=np.int64)
+    cand_seg = np.empty(64, dtype=np.int64)
+    cand_dist, cand_t = np.empty(64), np.empty(64)
+    for e in range(e0, e1):
+        hit_line[e] = -1
+        if meets[e]:  # joined at that end, never moved into a middle
+            continue
+        i = e // 2
+        q = pts[offsets[i]] if e % 2 == 0 else pts[offsets[i + 1] - 1]
+        i0 = min(max(int((q.real - tol - gx) / cell), 0), nx - 1)
+        i1 = min(max(int((q.real + tol - gx) / cell), 0), nx - 1)
+        j0 = min(max(int((q.imag - tol - gy) / cell), 0), ny - 1)
+        j1 = min(max(int((q.imag + tol - gy) / cell), 0), ny - 1)
+        nc = 0
+        for ci in range(i0, i1 + 1):
+            for cj in range(j0, j1 + 1):
+                c = ci * ny + cj
+                for k in range(cell_start[c], cell_start[c + 1]):
+                    s = cell_seg[k]
+                    if stamp[s] == e:
+                        continue
+                    stamp[s] = e
+                    li = owner[s]
+                    if li == i:
+                        continue
+                    a, d = pts[s], pts[s + 1] - pts[s]
+                    size2 = abs(d) ** 2
+                    t = ((q - a) * d.conjugate()).real / max(size2, 1e-300) if size2 > 0 else 0.0
+                    t = min(max(t, 0.0), 1.0)
+                    dist = abs(q - (a + d * t))
+                    if dist > tol:
+                        continue
+                    touching[li] = True
+                    touching[i] = True
+                    if nc == len(cand_line):
+                        cand_line = np.concatenate((cand_line, np.empty_like(cand_line)))
+                        cand_seg = np.concatenate((cand_seg, np.empty_like(cand_seg)))
+                        cand_dist = np.concatenate((cand_dist, np.empty_like(cand_dist)))
+                        cand_t = np.concatenate((cand_t, np.empty_like(cand_t)))
+                    cand_line[nc], cand_seg[nc], cand_dist[nc], cand_t[nc] = li, s, dist, t
+                    nc += 1
+        if nc == 0:
+            continue
+        order = np.argsort(cand_line[:nc], kind="mergesort")
+        g = 0
+        while g < nc:  # each line in turn, its nearest point (the lowest segment on a tie)
+            li = cand_line[order[g]]
+            best = order[g]
+            h = g + 1
+            while h < nc and cand_line[order[h]] == li:
+                k = order[h]
+                if cand_dist[k] < cand_dist[best] or (
+                    cand_dist[k] == cand_dist[best] and cand_seg[k] < cand_seg[best]
+                ):
+                    best = k
+                h += 1
+            s, t = cand_seg[best], cand_t[best]
+            d = pts[s + 1] - pts[s]
+            along = walked[s] + t * abs(d)
+            if tol < along < length[li] - tol:
+                hit_line[e], hit_along[e], hit_point[e] = li, along, pts[s] + d * t
+                break
+            g = h
+
+
+HITS_CHUNK = 2048  # ends searched between two ticks
+
+
+def _hits(
+    lines: list[Line], tolerance: float, tick: Tick = no_tick
+) -> tuple[np.ndarray, np.ndarray, Hits]:
+    """Which lines touch another one, which ends meet another line's end, and the ends that
+    land in another line's middle: the end (2i: start of line i, 2i + 1: its end), the
+    first such line by number, the distance along it of its point nearest to the end, and
+    that point.
+
+    Two lines touch when an end of one is within `tolerance` of the other. An end that
+    meets another line's end is joined there and never moved into a middle: its search is
+    skipped (most ends of a dense drawing), so a line only such an end lands on stays out
+    of the networks, where it would have been an edge alone, drawn as it is."""
+    counts = np.array([len(ln) for ln in lines], dtype=np.int64)
+    offsets = np.concatenate([[0], np.cumsum(counts)]).astype(np.int64)
+    pts = np.concatenate(lines).astype(np.complex128)
     last = np.zeros(len(pts), dtype=bool)
     last[offsets[1:] - 1] = True
-    first = np.flatnonzero(~last)  # each segment, by the index of its first point
-    owner = np.repeat(np.arange(len(lines)), counts - 1)
     steps = np.append(np.abs(np.diff(pts)), 0.0)
     steps[last] = 0.0
     walked = np.concatenate([[0.0], np.cumsum(steps)])[:-1]
     walked -= np.repeat(walked[offsets[:-1]], counts)  # along each line from its start
-    ends = np.array([[ln[0], ln[-1]] for ln in lines]).ravel()
-    end_points = shapely.points(ends.real, ends.imag)
-    # first the lines' own boxes: most lines (circles of a halftone, dots) are near no other
-    # end, and their segments need no search
-    starts = offsets[:-1]
-    line_boxes = shapely.box(
-        np.minimum.reduceat(pts.real, starts),
-        np.minimum.reduceat(pts.imag, starts),
-        np.maximum.reduceat(pts.real, starts),
-        np.maximum.reduceat(pts.imag, starts),
+    owner = np.repeat(np.arange(len(lines), dtype=np.int64), counts)
+    gx, gy = pts.real.min() - tolerance, pts.imag.min() - tolerance
+    w, h = pts.real.max() + tolerance - gx, pts.imag.max() + tolerance - gy
+    # cells of twice the tolerance (a dense drawing holds hundreds of segments in each),
+    # larger when the segments are so long that they would fill too many cells
+    total = float(steps.sum())
+    cell = max(2 * tolerance, np.sqrt(w * h / MAX_CELLS), total / MAX_ENTRIES, 1e-6)
+    nx, ny = int(w / cell) + 1, int(h / cell) + 1
+    cell_start, cell_seg = _segment_grid(pts, last, gx, gy, cell, nx, ny)
+    tick("Fusion", 0.0)
+    n_ends = 2 * len(lines)
+    stamp = np.full(len(pts), -1, dtype=np.int64)
+    ends = pts[np.column_stack([offsets[:-1], offsets[1:] - 1]).ravel()]
+    pairs = cKDTree(np.column_stack([ends.real, ends.imag])).query_pairs(
+        tolerance, output_type="ndarray"
     )
-    e, li = shapely.STRtree(line_boxes).query(end_points, predicate="dwithin", distance=tolerance)
-    other = li != e // 2
-    candidate = np.zeros(len(lines), dtype=bool)
-    candidate[li[other]] = True
-    first = first[candidate[owner]]
-    a, b = pts[first], pts[first + 1]
-    owner = owner[candidate[owner]]
-    # a long slanted segment (a hatch) has a box over much paper: searched in short pieces
-    parts = np.maximum(1, np.ceil(np.abs(b - a) / SEARCH_PIECE)).astype(np.int64)
-    seg = np.repeat(np.arange(len(a)), parts)
-    k = np.arange(len(seg)) - np.repeat(np.cumsum(parts) - parts, parts)
-    p0 = a[seg] + (b[seg] - a[seg]) * (k / parts[seg])
-    p1 = a[seg] + (b[seg] - a[seg]) * ((k + 1) / parts[seg])
-    boxes = shapely.box(
-        np.minimum(p0.real, p1.real),
-        np.minimum(p0.imag, p1.imag),
-        np.maximum(p0.real, p1.real),
-        np.maximum(p0.imag, p1.imag),
-    )
-    asking = np.unique(e[other])  # the ends near another line's box
-    e, piece = shapely.STRtree(boxes).query(
-        end_points[asking], predicate="dwithin", distance=tolerance
-    )
-    e, s = asking[e], seg[piece]
-    if len(e):  # an end near two pieces of one segment counts once
-        pair = np.unique(e.astype(np.int64) * len(a) + s)
-        e, s = pair // len(a), pair % len(a)
-    other = owner[s] != e // 2
-    e, s = e[other], s[other]
-    d = b[s] - a[s]
-    size2 = np.abs(d) ** 2
-    t = np.where(size2 > 0, ((ends[e] - a[s]) * d.conjugate()).real / np.maximum(size2, 1e-300), 0)
-    t = np.clip(t, 0.0, 1.0)
-    dist = np.abs(ends[e] - (a[s] + d * t))
-    near = dist <= tolerance
-    e, s, t, dist = e[near], s[near], t[near], dist[near]
-    line = owner[s]
-    along = walked[first[s]] + t * np.abs(d[near])
-    point = a[s] + d[near] * t
-    # the nearest point of each line to each end
-    order = np.lexsort((dist, line, e))
-    e, line, along, point = e[order], line[order], along[order], point[order]
-    firsts = np.ones(len(e), dtype=bool)
-    firsts[1:] = (e[1:] != e[:-1]) | (line[1:] != line[:-1])
-    return e[firsts], line[firsts], along[firsts], point[firsts]
+    pairs = pairs[pairs[:, 0] // 2 != pairs[:, 1] // 2]
+    meets = np.zeros(len(ends), dtype=np.bool_)
+    meets[pairs.ravel()] = True
+    touching = np.zeros(len(lines), dtype=np.bool_)
+    touching[pairs.ravel() // 2] = True
+    tick("Fusion", 0.0)
+    hit_line = np.full(n_ends, -1, dtype=np.int64)
+    hit_along, hit_point = np.zeros(n_ends), np.zeros(n_ends, dtype=np.complex128)
+    length = line_lengths(lines)
+    for e0 in range(0, n_ends, HITS_CHUNK):
+        tick("Fusion", 0.5 * e0 / n_ends)
+        _hits_chunk(
+            pts, offsets, owner, walked, length, tolerance, e0, min(e0 + HITS_CHUNK, n_ends),
+            cell_start, cell_seg, gx, gy, cell, nx, ny,
+            stamp, meets, touching, hit_line, hit_along, hit_point,
+        )  # fmt: skip
+    e = np.flatnonzero(hit_line >= 0)
+    return touching, meets, (e, hit_line[e], hit_along[e], hit_point[e])
 
 
 @njit(cache=True)
@@ -150,18 +266,16 @@ def _split_all(
 
 
 def _pieces(
-    lines: list[Line], tolerance: float, hits: Hits | None = None
+    lines: list[Line],
+    tolerance: float,
+    found: tuple[np.ndarray, Hits] | None = None,
+    tick: Tick = no_tick,
 ) -> tuple[list[Line], list[int]]:
     """The lines cut where another line's end lands in their middle, and the ends moved onto
-    them; each piece with the line it comes from. `hits` are the lines' `_hits`, if known."""
-    ends = np.array([[ln[0], ln[-1]] for ln in lines]).ravel()
-    hit_end, hit_line, along, point = hits if hits is not None else _hits(lines, tolerance)
+    them; each piece with the line it comes from. `found` are the ends that meet another
+    line's end and the hits, from `_hits`, if known."""
+    meets, (hit_end, hit_line, along, point) = found or _hits(lines, tolerance)[1:]
     # an end that meets another line's end is joined there, not moved into a middle
-    xy = np.column_stack([ends.real, ends.imag])
-    pairs = cKDTree(xy).query_pairs(tolerance, output_type="ndarray")
-    pairs = pairs[pairs[:, 0] // 2 != pairs[:, 1] // 2]
-    meets = np.zeros(len(ends), dtype=bool)
-    meets[pairs.ravel()] = True
     length = line_lengths(lines)
     middle = ~meets[hit_end] & (along > tolerance) & (along < length[hit_line] - tolerance)
     e, li, d, pt = hit_end[middle], hit_line[middle], along[middle], point[middle]
@@ -176,6 +290,7 @@ def _pieces(
     flat, starts, source = _split_all(
         pts, offsets, cuts[:, 0].astype(np.int64), np.ascontiguousarray(cuts[:, 1])
     )
+    tick("Fusion", 0.5)
     bounds = starts.tolist()
     out = [flat[bounds[k] : bounds[k + 1]] for k in range(len(bounds) - 1)]
     return out, source.tolist()
@@ -279,19 +394,13 @@ def _pair_nearest(xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
 
 
 @njit(cache=True)
-def _trails_kernel(
-    n: int,
-    node: np.ndarray,
-    ex: np.ndarray,
-    ey: np.ndarray,
-    hx: np.ndarray,
-    hy: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Hierholzer over the pieces (edge 2k + 0 leaves piece k's start node forwards, 2k + 1
-    its end node backwards), the odd nodes of each network paired by virtual edges (k >= n).
-    `hx, hy` are the unit headings: 4k + 0 forwards at the start, + 1 forwards at the end,
-    + 2 backwards at the start, + 3 backwards at the end. Returns the trails' edges and the
-    start of each trail."""
+def _graph(
+    n: int, node: np.ndarray, ex: np.ndarray, ey: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The graph of the pieces: edge 2k + 0 leaves piece k's start node forwards, 2k + 1 its
+    end node backwards; the odd nodes of each network are paired by virtual edges (k >= n).
+    Returns the start of each node's edges, the edges, and the nodes of the virtual
+    edges' ends."""
     nn = 2 * n
     deg = np.zeros(nn, dtype=np.int64)
     for v in node:
@@ -320,7 +429,6 @@ def _trails_kernel(
             virtual[nv], virtual[nv + 1] = vs[pairs[p]], vs[pairs[p + 1]]
             nv += 2
         q = r
-    nvirt = nv // 2
     # adjacency: per node its real edges by piece, then its virtual edge
     for p in range(nv):
         deg[virtual[p]] += 1
@@ -336,22 +444,53 @@ def _trails_kernel(
         v = virtual[p]
         adj[fill[v]] = 2 * n + p  # virtual edge (n + p // 2), direction p % 2
         fill[v] += 1
-    used = np.zeros(n + nvirt, dtype=np.bool_)
-    left = first[1:] - first[:-1]  # unused edges at each node
-    out = np.empty(n, dtype=np.int64)
-    starts = np.empty(n + 1, dtype=np.int64)
-    nout, ntrail = 0, 0
-    stack_v = np.empty(n + nvirt + 1, dtype=np.int64)
-    stack_e = np.empty(n + nvirt + 1, dtype=np.int64)
-    circuit = np.empty(n + nvirt, dtype=np.int64)
-    for start in range(nn):
-        if left[start] == 0:
-            continue
-        top = 0
-        stack_v[0], stack_e[0] = start, -1
-        nc = 0
+    return first, adj, virtual[:nv]
+
+
+@njit(cache=True)
+def _walk(
+    n: int,
+    node: np.ndarray,
+    hx: np.ndarray,
+    hy: np.ndarray,
+    first: np.ndarray,
+    adj: np.ndarray,
+    virtual: np.ndarray,
+    used: np.ndarray,
+    left: np.ndarray,
+    out: np.ndarray,
+    starts: np.ndarray,
+    stack_v: np.ndarray,
+    stack_e: np.ndarray,
+    circuit: np.ndarray,
+    st: np.ndarray,
+    budget: int,
+) -> bool:
+    """Hierholzer over the graph, preferring at each node the edge that turns the least.
+    `hx, hy` are the unit headings: 4k + 0 forwards at the start, + 1 forwards at the end,
+    + 2 backwards at the start, + 3 backwards at the end. Writes the trails' edges in `out`
+    and the start of each trail in `starts`. Stops after about `budget` edges looked at,
+    its place kept in `st` (start node, stack top, circuit size, edges and trails written,
+    whether a circuit is open): True once every edge is used."""
+    nn = 2 * n
+    start, top, nc, nout, ntrail, active = st[0], st[1], st[2], st[3], st[4], st[5]
+    work = 0
+    while True:
+        if not active:
+            while start < nn and left[start] == 0:
+                start += 1
+            if start >= nn:
+                break
+            top = 0
+            stack_v[0], stack_e[0] = start, -1
+            nc = 0
+            active = 1
         while top >= 0:
+            if work >= budget:
+                st[0], st[1], st[2], st[3], st[4], st[5] = start, top, nc, nout, ntrail, active
+                return False
             v, came = stack_v[top], stack_e[top]
+            work += 1 + first[v + 1] - first[v]
             pick = -1
             if left[v] > 0:
                 ax, ay = 0.0, 0.0
@@ -391,6 +530,7 @@ def _trails_kernel(
                 if came >= 0:
                     circuit[nc] = came
                     nc += 1
+        active = 0
         # the circuit in travel order, cut at its virtual edges, from just after the first
         circuit[:nc] = circuit[:nc][::-1].copy()
         shift = 0
@@ -414,7 +554,8 @@ def _trails_kernel(
             starts[ntrail] = nout - size
             ntrail += 1
     starts[ntrail] = nout
-    return out, starts[: ntrail + 1]
+    st[0], st[1], st[2], st[3], st[4], st[5] = start, top, nc, nout, ntrail, active
+    return True
 
 
 def _headings(pieces: list[Line]) -> np.ndarray:
@@ -426,39 +567,72 @@ def _headings(pieces: list[Line]) -> np.ndarray:
     return np.where(size > 0, heads / np.where(size > 0, size, 1), 0j)
 
 
-def _trails(pieces: list[Line], tolerance: float) -> list[list[Edge]]:
+WALK_BUDGET = 2_000_000  # edges looked at by the trail walk between two ticks
+
+
+def _trails(pieces: list[Line], tolerance: float, tick: Tick = no_tick) -> list[list[Edge]]:
     """Cover every piece once, in as few trails as the network allows."""
     n = len(pieces)
     ends = np.array([[p[0], p[-1]] for p in pieces]).ravel()
-    parent = np.arange(2 * n)
     pairs = cKDTree(np.column_stack([ends.real, ends.imag])).query_pairs(
         tolerance, output_type="ndarray"
     )
-    node = _nodes(parent, pairs.astype(np.int64))
+    node = _nodes(2 * n, pairs.astype(np.int64))
+    tick("Fusion", 0.5)
     heads = _headings(pieces)
-    edges, starts = _trails_kernel(
-        n,
-        node,
-        np.ascontiguousarray(ends.real),
-        np.ascontiguousarray(ends.imag),
-        np.ascontiguousarray(heads.real),
-        np.ascontiguousarray(heads.imag),
+    tick("Fusion", 0.5)
+    hx, hy = np.ascontiguousarray(heads.real), np.ascontiguousarray(heads.imag)
+    first, adj, virtual = _graph(
+        n, node, np.ascontiguousarray(ends.real), np.ascontiguousarray(ends.imag)
     )
+    tick("Fusion", 0.5)
+    size = n + len(virtual) // 2
+    used = np.zeros(size, dtype=np.bool_)
+    left = first[1:] - first[:-1]  # unused edges at each node
+    edges = np.empty(n, dtype=np.int64)
+    starts = np.empty(n + 1, dtype=np.int64)
+    stack_v, stack_e = np.empty(size + 1, dtype=np.int64), np.empty(size + 1, dtype=np.int64)
+    circuit = np.empty(size, dtype=np.int64)
+    st = np.zeros(6, dtype=np.int64)
+    while True:
+        tick("Fusion", 0.5 + 0.5 * st[3] / max(n, 1))
+        args = (first, adj, virtual, used, left, edges, starts, stack_v, stack_e, circuit, st)
+        if _walk(n, node, hx, hy, *args, WALK_BUDGET):
+            break
+    starts = starts[: st[4] + 1]
     edge = [(e >> 1, e & 1) for e in edges.tolist()]
     return [edge[a:b] for a, b in zip(starts[:-1].tolist(), starts[1:].tolist(), strict=True)]
 
 
 @njit(cache=True)
-def _nodes(parent: np.ndarray, pairs: np.ndarray) -> np.ndarray:
-    """The node of each end: ends within the tolerance meet, the lowest end as the node."""
+def _nodes(m: int, pairs: np.ndarray) -> np.ndarray:
+    """The node of each of m ends, `pairs` the ends within the tolerance of each other.
+    Each end not yet in a node, in order, starts one with the free ends within the
+    tolerance of it, so a node spans at most twice the tolerance: joined from neighbour to
+    neighbour, the ends of a dense drawing would make one node across the sheet, and its
+    strokes would jump across it with the pen down. The first end is the node."""
+    first = np.zeros(m + 1, dtype=np.int64)
     for q in range(len(pairs)):
-        a, b = _root(parent, pairs[q, 0]), _root(parent, pairs[q, 1])
-        if a != b:
-            parent[max(a, b)] = min(a, b)
-    out = np.empty(len(parent), dtype=np.int64)
-    for i in range(len(parent)):
-        out[i] = _root(parent, i)
-    return out
+        first[pairs[q, 0] + 1] += 1
+        first[pairs[q, 1] + 1] += 1
+    first = np.cumsum(first)
+    fill = first[:-1].copy()
+    near = np.empty(first[-1], dtype=np.int64)
+    for q in range(len(pairs)):
+        a, b = pairs[q, 0], pairs[q, 1]
+        near[fill[a]] = b
+        fill[a] += 1
+        near[fill[b]] = a
+        fill[b] += 1
+    node = np.full(m, -1, dtype=np.int64)
+    for e in range(m):
+        if node[e] >= 0:
+            continue
+        node[e] = e
+        for k in range(first[e], first[e + 1]):
+            if node[near[k]] < 0:
+                node[near[k]] = e
+    return node
 
 
 def _concat(parts: list[Line]) -> Line:
@@ -477,7 +651,9 @@ def _moving(lines: list[Line]) -> np.ndarray:
     return np.bincount(owner, weights=pts != starts, minlength=len(lines)) > 0
 
 
-def merge_network(lines: list[Line], tolerance: float) -> tuple[list[Line], list[bool]]:
+def merge_network(
+    lines: list[Line], tolerance: float, tick: Tick = no_tick
+) -> tuple[list[Line], list[bool]]:
     """The lines merged through the networks they make, and for each whether it was joined."""
     keep = [ln for ln in lines if len(ln) >= 1]
     if tolerance <= 0 or len(keep) < 2:
@@ -488,10 +664,7 @@ def merge_network(lines: list[Line], tolerance: float) -> tuple[list[Line], list
     if len(real) < 2:
         return keep, [False] * len(keep)
     # only the lines that touch another one go into a network
-    hit_end, hit_line, along, point = _hits(real, tolerance)
-    touching = np.zeros(len(real), dtype=bool)
-    touching[hit_end // 2] = True
-    touching[hit_line] = True
+    touching, meets, (hit_end, hit_line, along, point) = _hits(real, tolerance, tick)
     alone = [ln for ln, t in zip(real, touching, strict=True) if not t]
     linked = [ln for ln, t in zip(real, touching, strict=True) if t]
     out: list[Line] = list(alone)
@@ -500,8 +673,11 @@ def merge_network(lines: list[Line], tolerance: float) -> tuple[list[Line], list
         # the hits, renumbered among the linked lines (every hit is between two of them)
         new = np.cumsum(touching) - 1
         hits = (2 * new[hit_end // 2] + hit_end % 2, new[hit_line], along, point)
-        pieces, _ = _pieces(linked, tolerance, hits)
-        for trail in _trails(pieces, tolerance):
+        own = meets.reshape(-1, 2)[touching].ravel()
+        pieces, _ = _pieces(linked, tolerance, (own, hits), tick)
+        for count, trail in enumerate(_trails(pieces, tolerance, tick)):
+            if count % 20_000 == 0:
+                tick("Fusion", 1.0)
             parts = [pieces[k] if back == 0 else pieces[k][::-1] for k, back in trail]
             out.append(_concat(parts))
             joined.append(len(parts) > 1)

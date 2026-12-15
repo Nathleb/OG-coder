@@ -512,7 +512,7 @@ def warm_up() -> None:
     from .network import merge_network
 
     square = np.array([0, 1, 1 + 1j, 1j, 0])
-    lines = [square, square + 3, np.array([5, 6 + 1j]), np.array([0.5 - 1j, 0.5 + 0.5j])]
+    lines = [square, square + 3, np.array([5, 6 + 1j]), np.array([0.5 + 0j, 0.5 - 1j])]
     sort_lines(lines, 0j, True)
     remove_overlaps([*lines, square], 0.1)
     merge_network(lines, 0.1)
