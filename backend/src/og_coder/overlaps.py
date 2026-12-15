@@ -11,12 +11,16 @@ is removed: the near-parallel segments of a curve are not overlaps.
 
 from __future__ import annotations
 
+import time
+
 import numpy as np
 from numba import njit
 
 from .model import Line
+from .progress import Tick, no_tick
 
 MAX_CELLS = 4_000_000
+MIN_CELL = 0.3  # mm: the grid's smallest cell (finer is slower on sparse drawings)
 EMPTY = 1e-12  # a covered interval shorter than this (a tangent) cuts nothing
 RETRACE = 1e-7  # mm: a line running this close to its own earlier segment retraces it
 
@@ -158,7 +162,12 @@ def _retraced(
     # a grid of the line's own segments, filled as they are passed
     bx0, by0 = xs[a : a + m].min(), ys[a : a + m].min()
     bw, bh = xs[a : a + m].max() - bx0, ys[a : a + m].max() - by0
-    cell = max(np.sqrt(max(bw * bh, 1e-12) / nseg), max(bw, bh) / nseg, 1e-6)
+    # cells of about a segment (a line that runs over itself crowds its own few curves),
+    # at most 16 per segment
+    walked = 0.0
+    for j in range(nseg):
+        walked += np.hypot(xs[a + j + 1] - xs[a + j], ys[a + j + 1] - ys[a + j])
+    cell = max(walked / nseg, np.sqrt(max(bw * bh, 1e-12) / (16 * nseg)), 1e-6)
     nx, ny = int(bw / cell) + 1, int(bh / cell) + 1
     brute = nseg <= 64
     head = np.full(1 if brute else nx * ny, -1, dtype=np.int64)
@@ -282,18 +291,19 @@ def _kernel(
     cell: float,
     nx: int,
     ny: int,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Output pieces: points (x, y), start of each piece in them (and the end), its line
-    and its kind (KEPT, REMOVED, or WHOLE with no points: the line as it is)."""
-    n = len(offsets) - 1
-    # the kept segments, and the grid: per cell a linked list of nodes, each a segment
-    sax, say = np.empty(1024), np.empty(1024)
-    sbx, sby = np.empty(1024), np.empty(1024)
-    nseg, registered = 0, 0
-    stamp = np.full(1024, -1, dtype=np.int64)
-    head = np.full(nx * ny, -1, dtype=np.int64)
-    nxt, of = np.empty(4096, dtype=np.int64), np.empty(4096, dtype=np.int64)
-    nnode = 0
+    i0: int,
+    i1: int,
+    state: tuple[np.ndarray, ...],
+    head: np.ndarray,
+    counters: np.ndarray,
+) -> tuple[tuple[np.ndarray, ...], tuple[np.ndarray, ...]]:
+    """Lines i0 to i1, after the lines before them (`state`, `head` and `counters` carry
+    the kept segments and their grid from one call to the next). Output pieces: points
+    (x, y), start of each piece in them (and the end), its line and its kind (KEPT,
+    REMOVED, or WHOLE with no points: the line as it is); then the new state."""
+    # the kept segments, and the grid: per cell (head) a linked list of nodes, each a segment
+    sax, say, sbx, sby, stamp, nxt, of = state
+    nseg, registered, nnode, query = counters[0], counters[1], counters[2], counters[3]
     ox, oy = np.empty(1024), np.empty(1024)
     npt = 0
     start = np.zeros(1024, dtype=np.int64)
@@ -302,8 +312,7 @@ def _kernel(
     npc = 0
     ulo, uhi = np.empty(64), np.empty(64)  # covered intervals of the line, along it
     clo, chi = np.empty(64), np.empty(64)  # covered intervals of one segment
-    query = 0
-    for i in range(n):
+    for i in range(i0, i1):
         a, m = offsets[i], offsets[i + 1] - offsets[i]
         nu = 0
         for j in range(m - 1):
@@ -430,10 +439,25 @@ def _kernel(
                         head[c] = nnode
                         nnode += 1
         registered = nseg
-    return ox[:npt], oy[:npt], start[: npc + 1], line[:npc], kind[:npc]
+    counters[0], counters[1], counters[2], counters[3] = nseg, registered, nnode, query
+    return (ox[:npt], oy[:npt], start[: npc + 1], line[:npc], kind[:npc]), (
+        sax,
+        say,
+        sbx,
+        sby,
+        stamp,
+        nxt,
+        of,
+    )
 
 
-def remove_overlaps(lines: list[Line], tolerance: float) -> tuple[list[Line], list[Line]]:
+CHUNK_POINTS = 5_000  # points of lines in the first chunk between two ticks
+CHUNK_SECONDS = 0.3  # the time a chunk should take, at most
+
+
+def remove_overlaps(
+    lines: list[Line], tolerance: float, tick: Tick = no_tick
+) -> tuple[list[Line], list[Line]]:
     """Kept lines and pieces, in order, and the removed pieces (covered, or too short)."""
     if tolerance <= 0 or not lines:
         return lines, []
@@ -443,16 +467,45 @@ def remove_overlaps(lines: list[Line], tolerance: float) -> tuple[list[Line], li
     xs, ys = np.ascontiguousarray(pts.real), np.ascontiguousarray(pts.imag)
     gx, gy = xs.min() - tolerance, ys.min() - tolerance
     w, h = xs.max() + tolerance - gx, ys.max() + tolerance - gy
-    cell = max(4 * tolerance, 1.0, np.sqrt(w * h / MAX_CELLS))
+    cell = max(4 * tolerance, MIN_CELL, np.sqrt(w * h / MAX_CELLS))
     nx, ny = int(w / cell) + 1, int(h / cell) + 1
-    ox, oy, start, owner, kind = _kernel(xs, ys, offsets, tolerance, gx, gy, cell, nx, ny)
-    pts = ox + 1j * oy
-    bounds = start.tolist()
+    state: tuple[np.ndarray, ...] = (
+        *(np.empty(1024) for _ in range(4)),
+        np.full(1024, -1, dtype=np.int64),
+        np.empty(4096, dtype=np.int64),
+        np.empty(4096, dtype=np.int64),
+    )
+    head = np.full(nx * ny, -1, dtype=np.int64)
+    counters = np.zeros(4, dtype=np.int64)
+    # the lines in chunks, a tick between two; a chunk's size follows the time the last one
+    # took, so a cancel stops the work within a fraction of a second (the output does not
+    # depend on the chunks)
     kept: list[Line] = []
     removed: list[Line] = []
-    for p, (i, k) in enumerate(zip(owner.tolist(), kind.tolist(), strict=True)):
-        if k == WHOLE:
-            kept.append(lines[i])
-        else:
-            (kept if k == KEPT else removed).append(pts[bounds[p] : bounds[p + 1]])
+    budget, i0 = CHUNK_POINTS, 0
+    while i0 < len(lines):
+        tick("Superpositions", i0 / len(lines))
+        i1 = max(int(np.searchsorted(offsets, offsets[i0] + budget, side="right")) - 1, i0 + 1)
+        i1 = min(i1, len(lines))
+        began = time.perf_counter()
+        out, state = _kernel(
+            xs, ys, offsets, tolerance, gx, gy, cell, nx, ny, i0, i1, state, head, counters
+        )
+        ox, oy, start, owner, kind = out
+        piece_pts = ox + 1j * oy
+        at = start.tolist()
+        for p, (i, k) in enumerate(zip(owner.tolist(), kind.tolist(), strict=True)):
+            if k == WHOLE:
+                kept.append(lines[i])
+            else:
+                (kept if k == KEPT else removed).append(piece_pts[at[p] : at[p + 1]])
+        took = time.perf_counter() - began
+        budget = (
+            budget * 2
+            if took < CHUNK_SECONDS / 3
+            else budget // 2
+            if took > CHUNK_SECONDS
+            else budget
+        )
+        budget, i0 = max(budget, 100), i1
     return kept, removed

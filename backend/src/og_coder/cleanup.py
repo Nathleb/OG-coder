@@ -13,6 +13,7 @@ cuts a line where another one's end lands in its middle.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from itertools import pairwise
 from typing import Literal
 
 import numpy as np
@@ -199,7 +200,9 @@ def merge_lines(lines: list[Line], tolerance: float) -> list[Line]:
     return merge_lines_marked(lines, tolerance)[0]
 
 
-def merge_lines_marked(lines: list[Line], tolerance: float) -> tuple[list[Line], list[bool]]:
+def merge_lines_marked(
+    lines: list[Line], tolerance: float, tick: Tick = no_tick
+) -> tuple[list[Line], list[bool]]:
     """Join lines whose ends are within `tolerance`, flipping them when needed.
 
     Same result as vpype's linemerge, but the closest pairs of ends are joined
@@ -225,7 +228,9 @@ def merge_lines_marked(lines: list[Line], tolerance: float) -> tuple[list[Line],
             i = parent[i]
         return i
 
-    for a, b in pairs[np.argsort(gaps, kind="stable")].tolist():
+    for count, (a, b) in enumerate(pairs[np.argsort(gaps, kind="stable")].tolist()):
+        if count % 100_000 == 0:
+            tick("Regroupement", count / len(pairs))
         if link[a] >= 0 or link[b] >= 0:
             continue
         ra, rb = root(a // 2), root(b // 2)
@@ -296,10 +301,27 @@ def simplify(line: Line, tolerance: float) -> Line:
 SIMPLIFY_CHUNK = 256  # points: Douglas-Peucker grows as the square of a winding line's size
 
 
-def simplify_many(lines: list[Line], tolerance: float) -> list[Line]:
-    """`simplify` on every line, in one vectorised GEOS call. A long line is simplified in
-    pieces of SIMPLIFY_CHUNK points sharing their ends: on a spiral or a scribble the
-    algorithm would otherwise take quadratic time. Every point stays within `tolerance`."""
+SIMPLIFY_POINTS = 500_000  # points simplified in one GEOS call, between two ticks
+
+
+def simplify_many(lines: list[Line], tolerance: float, tick: Tick = no_tick) -> list[Line]:
+    """`simplify` on every line, in vectorised GEOS calls of about SIMPLIFY_POINTS points.
+    A long line is simplified in pieces of SIMPLIFY_CHUNK points sharing their ends: on a
+    spiral or a scribble the algorithm would otherwise take quadratic time. Every point
+    stays within `tolerance`."""
+    if tolerance <= 0 or not lines:
+        return lines
+    cum = np.cumsum([len(ln) for ln in lines])
+    cuts = np.searchsorted(cum, np.arange(SIMPLIFY_POINTS, cum[-1], SIMPLIFY_POINTS))
+    bounds = sorted({0, len(lines), *cuts.tolist()})
+    out: list[Line] = []
+    for i0, i1 in pairwise(bounds):
+        tick("Lissage et simplification", i0 / len(lines))
+        out += _simplify_group(lines[i0:i1], tolerance)
+    return out
+
+
+def _simplify_group(lines: list[Line], tolerance: float) -> list[Line]:
     todo = [i for i, ln in enumerate(lines) if len(ln) >= 3]
     if tolerance <= 0 or not todo:
         return lines
@@ -341,8 +363,7 @@ def remove_overlaps(
     """Drop the parts of each line that run within `tolerance` of an earlier line."""
     if tolerance <= 0:
         return lines, []
-    tick("Superpositions", None)
-    return overlaps.remove_overlaps([ln for ln in lines if len(ln)], tolerance)
+    return overlaps.remove_overlaps([ln for ln in lines if len(ln)], tolerance, tick)
 
 
 def rotate_to_nearest(line: Line, pos: complex) -> Line:
@@ -409,10 +430,10 @@ class _Recorder:
 
 
 def _joins(
-    lines: list[Line], tolerance: float, network: bool = False
+    lines: list[Line], tolerance: float, network: bool = False, tick: Tick = no_tick
 ) -> tuple[list[Line], list[Line]]:
     """End to end (NET-7), or through the network of the lines that touch (OPT-1)."""
-    out, joined = (merge_network if network else merge_lines_marked)(lines, tolerance)
+    out, joined = (merge_network if network else merge_lines_marked)(lines, tolerance, tick)
     return out, [ln for ln, j in zip(out, joined, strict=True) if j]
 
 
@@ -476,13 +497,13 @@ def clean_lines(
         rec("sheet", "Hors feuille", lines, removed=cut_off)
     if params.group_tolerance > 0:
         tick("Regroupement", None)
-        lines, joined = _joins(lines, params.group_tolerance)
+        lines, joined = _joins(lines, params.group_tolerance, tick=tick)
         rec("group", "Regroupement", lines, joined=joined)
     if params.smooth or params.simplify:
         # each smoothing pass doubles the points: always simplify a little after it
         tolerance = max(params.simplify, SMOOTH_SIMPLIFY_MM) if params.smooth else params.simplify
         tick("Lissage et simplification", None)
-        lines = simplify_many([chaikin(ln, params.smooth) for ln in lines], tolerance)
+        lines = simplify_many([chaikin(ln, params.smooth) for ln in lines], tolerance, tick)
         rec("smooth", "Lissage et simplification", lines)
     lines, overlapped = remove_overlaps(lines, params.overlap_tolerance, tick)
     if params.overlap_tolerance > 0:
@@ -492,7 +513,7 @@ def clean_lines(
         rec("min_length", "Longueur minimale", lines, removed=short)
     if params.merge_tolerance > 0:
         tick("Fusion", None)
-        lines, joined = _joins(lines, params.merge_tolerance, network=True)
+        lines, joined = _joins(lines, params.merge_tolerance, network=True, tick=tick)
         # the merge cuts a line where another one's end lands in its middle: a piece drawn
         # alone may be shorter than the minimum length (NET-2, TST-3)
         lines, cut_short = filter_short(lines, params.min_length)
