@@ -807,7 +807,9 @@ class Document:
         cached = self._lines.peek(key)
         if cached is None:
             tick(f"{label} : {gen.spec.name}", None)
-            cached = gen.run(gray, self._mask(ctx, gray, trace, shading.margin), values)
+            mask = self._mask(ctx, gray, trace, shading.margin)
+            with interruptible():  # a technique has few ticks: a cancel stops it anyway
+                cached = gen.run(gray, mask, values)
             self._lines.put(key, cached)
         assert isinstance(cached, list)
         return cached

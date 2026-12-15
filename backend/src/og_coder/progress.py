@@ -56,8 +56,15 @@ class _Interrupter:
 
     @contextmanager
     def armed(self) -> Iterator[None]:
+        me = threading.get_ident()
         with self._lock:
-            self._thread = threading.get_ident()
+            if self._thread == me:  # already armed by an outer block: it disarms
+                nested = True
+            else:
+                nested, self._thread = False, me
+        if nested:
+            yield
+            return
         try:
             yield
         finally:
