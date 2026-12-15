@@ -1706,7 +1706,8 @@ main.home-main > .error {
 
 .view-toolbar {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap; /* a work area too narrow for one row gets two, nothing is cut off */
+  row-gap: 4px;
   align-items: center;
   gap: 6px;
   padding: 6px 8px;
@@ -1802,6 +1803,12 @@ button.icon.on,
 }
 
 /* narrower work areas: the image opacity moves to the ⋯ menu, labels and dots go */
+@container (max-width: 1120px) {
+  .view-toolbar .reroll .label {
+    display: none;
+  }
+}
+
 @container (max-width: 1040px) {
   .view-toolbar .opacity span,
   .view-select > span {

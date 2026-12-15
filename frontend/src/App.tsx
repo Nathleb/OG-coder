@@ -1147,7 +1147,7 @@ export default function App() {
                   : 'Relancer le hasard (R) : de nouvelles couches à la place des couches non verrouillées. Ctrl+Z revient en arrière'
               }
             >
-              <Icon name="dice" /> Relancer
+              <Icon name="dice" /> <span className="label">Relancer</span>
             </button>
             <Popover
               button={<Icon name="chevronDown" size={12} />}
