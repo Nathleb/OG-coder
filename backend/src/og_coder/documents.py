@@ -23,7 +23,14 @@ import numpy as np
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from .cleanup import CleanupParams, CleanupResult, Frame, placement, run_cleanup
+from .cleanup import (
+    PLACEMENT_FIELDS,
+    CleanupParams,
+    CleanupResult,
+    Frame,
+    placement,
+    run_cleanup,
+)
 from .colors import dominant_colors, nearest_color, to_lab
 from .compose import (
     FIELD,
@@ -323,7 +330,15 @@ class Document:
             for line in layer.lines:
                 digest.update(np.ascontiguousarray(line).tobytes())
                 digest.update(b"|")
-        key = _key(digest.hexdigest(), params, list(sheet), src.frame)
+        # keyed by the placement it gives, not the settings that make it: a setting that
+        # leaves the drawing where it is (the margin out of the fit mode) reruns nothing
+        frame = src.frame or src.drawing.bounds()
+        tr = placement(frame, params, sheet) if frame is not None else None
+        where = (
+            None if tr is None else [complex(tr.k).real, complex(tr.k).imag, tr.t.real, tr.t.imag]
+        )
+        rest = params.model_dump(exclude=PLACEMENT_FIELDS)
+        key = _key(digest.hexdigest(), rest, where, list(sheet), src.frame)
         result = self._cleaned.fetch(
             key, lambda: run_cleanup(src.drawing, params, sheet, src.frame, tick)
         )
