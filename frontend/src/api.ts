@@ -251,6 +251,7 @@ export interface ProcessResult {
   draft?: boolean // computed on a smaller image: a quick preview, the full one follows
   couches?: CoucheGhost[] // CMP-8: each couche's lines, light, for dragging it
   scale?: [number, number] // the placement's complex scale: a shift d on the sheet is d / k before it
+  warnings?: string[] // OPT-5: the optimisation steps abandoned past their time budget
 }
 
 /** CMP-8: a couche's own lines placed on the sheet, simplified, before the couches above
@@ -305,6 +306,7 @@ export interface StepSummary {
   draw_length: number
   removed: number
   joined: number
+  skipped?: boolean // OPT-5: abandoned past its time budget
 }
 
 export interface LiftCandidate {

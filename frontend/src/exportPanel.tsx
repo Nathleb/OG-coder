@@ -148,6 +148,18 @@ export function ExportPanel(props: {
               </p>
             )}
           </Item>
+          {result?.warnings && result.warnings.length > 0 && (
+            <Item state="warn" title="Optimisation">
+              {result.warnings.map((w) => (
+                <p key={w} className="small">
+                  {w}
+                </p>
+              ))}
+              <p className="small muted">
+                Le dessin sur le papier est le même : seul le parcours du stylo est moins bon. L'export reste possible.
+              </p>
+            </Item>
+          )}
           <Item state={profile ? 'ok' : 'bad'} title="Profil machine">
             <p className="small muted">
               {profile ? `${profile.name} · zone utile ${profile.width} × ${profile.height} mm` : 'Aucun profil choisi.'}{' '}

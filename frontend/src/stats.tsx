@@ -110,6 +110,7 @@ export function StepsTable(props: { steps: StepSummary[]; shown: string; hasImag
                 {st.removed > 0 && <span className="removed-text">−{st.removed} supprimés </span>}
                 {st.joined > 0 && <span className="joined-text">{st.joined} reliés </span>}
                 {prev && delta !== 0 && <span className="muted">({delta > 0 ? '+' : ''}{delta})</span>}
+                {st.skipped && <span className="alert-text">abandonnée : trop longue</span>}
               </td>
             </tr>
           )

@@ -60,6 +60,11 @@ export function StatusBar(props: {
               <strong>{after.out_of_sheet}</strong> hors feuille
             </span>
           )}
+          {result?.warnings?.map((w) => (
+            <span key={w} className="alert" title={`${w} Le dessin reste exact et exportable.`}>
+              {w.split(' : ')[0]}
+            </span>
+          ))}
         </span>
       ) : (
         <span className="muted">{props.stale ? 'Calcul en cours…' : 'Pas encore de dessin'}</span>

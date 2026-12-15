@@ -5,6 +5,10 @@ cut at the document's frame (PLA-3) -> placement (fit, scale, offset) -> cut at 
 edge (PLA-3) -> group (NET-7) -> smooth and simplify (NET-3) -> overlaps (NET-4)
 -> minimum length (NET-2) -> merge (OPT-1) -> sort and reloop (OPT-2, OPT-3).
 
+OPT-5: the steps that do not change what the paper shows (overlaps, merge, ordering) each
+have a time budget, STEP_BUDGET for all the layers together; past it the step is abandoned
+and its input passes through, a valid drawing, and the result says which step was skipped.
+
 Placement runs first so that every length below is a length on the paper; the frame cut
 comes before it, so that fitting puts what the frame shows inside the margins.
 The minimum length filter runs after the steps that can shorten a line, so no
@@ -14,7 +18,10 @@ cuts a line where another one's end lands in its middle.
 
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from functools import partial
 from itertools import pairwise
 from typing import Literal
 
@@ -30,6 +37,7 @@ from .network import merge_network
 from .ordering import greedy_order
 from .progress import Tick, no_tick
 
+STEP_BUDGET = 10.0  # s, OPT-5: what each optimisation step may take, all layers together
 SMOOTH_SIMPLIFY_MM = 0.02  # below what the pen can show
 SHEET_EPS = 1e-3  # mm: a point this close to the edge of the sheet is on it (as in stats)
 
@@ -73,6 +81,60 @@ class CleanupResult:
     transform: Transform  # placement applied to the input
     steps: list[Step]  # APE-7: output of each step, in order, ending with "result"
     placed: Drawing  # the input cut at its frame and placed, before the cut at the sheet
+    skipped: list[str] = field(default_factory=list)  # OPT-5: the steps abandoned, in order
+
+    @property
+    def warnings(self) -> list[str]:
+        """OPT-5: what the user is told about the steps abandoned."""
+        return [skip_message(step) for step in self.skipped]
+
+
+# OPT-5: the steps with a time budget, what is lost when one is abandoned
+BUDGETED = {
+    "overlaps": ("Superpositions abandonnées", "les traits superposés restent"),
+    "merge": ("Fusion abandonnée", "levées non optimisées"),
+    "sort": ("Ordre des tracés abandonné", "trajets à vide non optimisés"),
+}
+
+
+def skip_message(step: str) -> str:
+    what, lost = BUDGETED[step]
+    return f"{what} après {STEP_BUDGET:.0f} s : dessin trop dense, {lost}."
+
+
+class _OverBudget(Exception):
+    pass
+
+
+class _Budget:
+    """OPT-5: the time each budgeted step has used, over the layers. A step checks its
+    budget at its ticks; once over, it is abandoned for every layer."""
+
+    def __init__(self, seconds: float, tick: Tick) -> None:
+        self.seconds = seconds
+        self.tick = tick
+        self.used: dict[str, float] = {}
+        self.skipped: list[str] = []
+
+    def run[T](self, step: str, work: Callable[[Tick], T]) -> T | None:
+        """`work` with a tick that also checks the step's budget; None once over it."""
+        if step in self.skipped:
+            return None
+        start = time.monotonic()
+        deadline = start + self.seconds - self.used.get(step, 0.0)
+
+        def tick(stage: str, fraction: float | None = None) -> None:
+            self.tick(stage, fraction)
+            if time.monotonic() >= deadline:
+                raise _OverBudget
+
+        try:
+            return work(tick)
+        except _OverBudget:
+            self.skipped.append(step)
+            return None
+        finally:
+            self.used[step] = self.used.get(step, 0.0) + time.monotonic() - start
 
 
 Frame = tuple[float, float, float, float]  # x0, y0, x1, y1 in mm
@@ -409,6 +471,7 @@ class Step:
     lines: list[list[Line]] = field(default_factory=list)
     removed: list[list[Line]] = field(default_factory=list)  # deleted by this step
     joined: list[list[Line]] = field(default_factory=list)  # output lines made by joining
+    skipped: bool = False  # OPT-5: abandoned past its time budget, on some layer
 
 
 class _Recorder:
@@ -422,11 +485,13 @@ class _Recorder:
         lines: list[Line],
         removed: list[Line] | None = None,
         joined: list[Line] | None = None,
+        skipped: bool = False,
     ) -> None:
         step = self.steps.setdefault(step_id, Step(step_id, label))
         step.lines.append(lines)
         step.removed.append(removed or [])
         step.joined.append(joined or [])
+        step.skipped = step.skipped or skipped
 
 
 def _joins(
@@ -515,9 +580,11 @@ def clean_lines(
     params: CleanupParams,
     record: _Recorder | None = None,
     tick: Tick = no_tick,
+    budget: _Budget | None = None,
 ) -> tuple[list[Line], list[Line]]:
     """Steps NET-7 to OPT-1 on one layer. Returns kept and removed lines."""
     rec = record or _Recorder()
+    budget = budget or _Budget(STEP_BUDGET, tick)
     if params.group_tolerance > 0:
         tick("Regroupement", None)
         lines, joined = _joins(lines, params.group_tolerance, tick=tick)
@@ -528,20 +595,33 @@ def clean_lines(
         tick("Lissage et simplification", None)
         lines = simplify_many([chaikin(ln, params.smooth) for ln in lines], tolerance, tick)
         rec("smooth", "Lissage et simplification", lines)
-    lines, overlapped = remove_overlaps(lines, params.overlap_tolerance, tick)
+    overlapped: list[Line] = []
     if params.overlap_tolerance > 0:
-        rec("overlaps", "Superpositions", lines, removed=overlapped)
+        tol = params.overlap_tolerance
+        done = budget.run("overlaps", lambda t: remove_overlaps(lines, tol, t))
+        if done is not None:
+            lines, overlapped = done
+        rec("overlaps", "Superpositions", lines, removed=overlapped, skipped=done is None)
     lines, short = filter_short(lines, params.min_length)
     if params.min_length > 0:
         rec("min_length", "Longueur minimale", lines, removed=short)
     if params.merge_tolerance > 0:
-        tick("Fusion", None)
-        lines, joined = _joins(lines, params.merge_tolerance, network=True, tick=tick)
-        # the merge cuts a line where another one's end lands in its middle: a piece drawn
-        # alone may be shorter than the minimum length (NET-2, TST-3)
-        lines, cut_short = filter_short(lines, params.min_length)
-        short = short + cut_short
-        rec("merge", "Fusion", lines, removed=cut_short, joined=joined)
+        tol = params.merge_tolerance
+
+        def merge(t: Tick) -> tuple[list[Line], list[Line]]:
+            t("Fusion", None)
+            return _joins(lines, tol, network=True, tick=t)
+
+        merged = budget.run("merge", merge)
+        cut_short: list[Line] = []
+        joined = []
+        if merged is not None:
+            lines, joined = merged
+            # the merge cuts a line where another one's end lands in its middle: a piece
+            # drawn alone may be shorter than the minimum length (NET-2, TST-3)
+            lines, cut_short = filter_short(lines, params.min_length)
+            short = short + cut_short
+        rec("merge", "Fusion", lines, removed=cut_short, joined=joined, skipped=merged is None)
     # what lies off the sheet is shown by its own step only, never over the drawing
     return lines, overlapped + short
 
@@ -552,6 +632,7 @@ def run_cleanup(
     sheet: tuple[float, float],
     frame: Frame | None = None,
     tick: Tick = no_tick,
+    budget: float | None = None,
 ) -> CleanupResult:
     """PLA-3: the lines are cut at their frame before placement, so that fitting puts what
     the frame shows inside the margins, then at the sheet's edge; NET-7 to OPT-1 follow."""
@@ -568,6 +649,7 @@ def run_cleanup(
     pen = complex(0, height)  # machine origin, bottom-left of the sheet
     out_layers, removed_layers = [], []
     record = _Recorder()
+    budgets = _Budget(STEP_BUDGET if budget is None else budget, tick)
     # the step exists for every layer or none, so that the steps line up across layers
     off_sheet = any(frame_cut) or any(_outside(la.lines, page).any() for la in placed.layers)
     for source, layer, cut in zip(drawing.layers, placed.layers, frame_cut, strict=True):
@@ -577,10 +659,13 @@ def run_cleanup(
             lines, sheet_cut = clip_to_rect(lines, page, tick)
             # what lies off the frame or the sheet is shown by this step only
             record("sheet", "Hors feuille", lines, removed=move(cut) + sheet_cut)
-        kept, removed = clean_lines(lines, params, record, tick)
+        kept, removed = clean_lines(lines, params, record, tick, budgets)
         if params.sort:
-            tick("Ordre des tracés", None)
-            kept, pen = sort_lines(kept, pen, params.reloop, tick)
+            done = budgets.run("sort", partial(sort_lines, kept, pen, params.reloop))
+            if done is not None:
+                kept, pen = done
+            elif kept:  # abandoned: the lines keep their order
+                pen = kept[-1][-1]
         record("result", "Résultat", kept)
         out_layers.append(replace(layer, lines=kept))
         removed_layers.append(replace(layer, lines=removed))
@@ -593,4 +678,5 @@ def run_cleanup(
         transform,
         list(record.steps.values()),
         placed,
+        budgets.skipped,
     )
