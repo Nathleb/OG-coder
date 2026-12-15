@@ -155,6 +155,8 @@ def _hits_chunk(
 
 
 HITS_CHUNK = 2048  # ends searched between two ticks
+MEETS_CHUNK = 50_000  # ends whose nearest ends are queried between two ticks
+NODES_CHUNK = 50_000  # piece ends put in nodes between two ticks
 
 
 def _hits(
@@ -186,19 +188,27 @@ def _hits(
     total = float(steps.sum())
     cell = max(2 * tolerance, np.sqrt(w * h / MAX_CELLS), total / MAX_ENTRIES, 1e-6)
     nx, ny = int(w / cell) + 1, int(h / cell) + 1
+    tick("Fusion", 0.0)
     cell_start, cell_seg = _segment_grid(pts, last, gx, gy, cell, nx, ny)
     tick("Fusion", 0.0)
     n_ends = 2 * len(lines)
     stamp = np.full(len(pts), -1, dtype=np.int64)
     ends = pts[np.column_stack([offsets[:-1], offsets[1:] - 1]).ravel()]
-    pairs = cKDTree(np.column_stack([ends.real, ends.imag])).query_pairs(
-        tolerance, output_type="ndarray"
-    )
-    pairs = pairs[pairs[:, 0] // 2 != pairs[:, 1] // 2]
-    meets = np.zeros(len(ends), dtype=np.bool_)
-    meets[pairs.ravel()] = True
-    touching = np.zeros(len(lines), dtype=np.bool_)
-    touching[pairs.ravel() // 2] = True
+    xy = np.column_stack([ends.real, ends.imag])
+    tree = cKDTree(xy)
+    # an end meets another line's end when one of its 3 nearest ends within the tolerance
+    # is of another line (2 at most are its own line's); in chunks, so that stacked copies
+    # of a dense drawing, with millions of pairs of ends, still tick
+    meets = np.zeros(n_ends, dtype=np.bool_)
+    bound = np.nextafter(tolerance, np.inf)
+    for a in range(0, n_ends, MEETS_CHUNK):
+        tick("Fusion", 0.0)
+        b = min(a + MEETS_CHUNK, n_ends)
+        d, j = tree.query(xy[a:b], k=min(3, n_ends), distance_upper_bound=bound)
+        d, j = d.reshape(b - a, -1), j.reshape(b - a, -1)
+        mine = (np.arange(a, b) // 2)[:, None]
+        meets[a:b] = ((d <= tolerance) & (j // 2 != mine)).any(axis=1)
+    touching = meets.reshape(-1, 2).any(axis=1)
     tick("Fusion", 0.0)
     hit_line = np.full(n_ends, -1, dtype=np.int64)
     hit_along, hit_point = np.zeros(n_ends), np.zeros(n_ends, dtype=np.complex128)
@@ -574,10 +584,17 @@ def _trails(pieces: list[Line], tolerance: float, tick: Tick = no_tick) -> list[
     """Cover every piece once, in as few trails as the network allows."""
     n = len(pieces)
     ends = np.array([[p[0], p[-1]] for p in pieces]).ravel()
-    pairs = cKDTree(np.column_stack([ends.real, ends.imag])).query_pairs(
-        tolerance, output_type="ndarray"
-    )
-    node = _nodes(2 * n, pairs.astype(np.int64))
+    ex, ey = np.ascontiguousarray(ends.real), np.ascontiguousarray(ends.imag)
+    gx, gy = ex.min(), ey.min()
+    w, h = ex.max() - gx, ey.max() - gy
+    cell = max(tolerance, np.sqrt(w * h / MAX_CELLS), 1e-6)
+    nx, ny = int(w / cell) + 1, int(h / cell) + 1
+    cell_start, cell_points = _point_grid(ex, ey, gx, gy, cell, nx, ny)
+    node = np.full(2 * n, -1, dtype=np.int64)
+    for e0 in range(0, 2 * n, NODES_CHUNK):
+        tick("Fusion", 0.5)
+        _nodes(ex, ey, tolerance, e0, min(e0 + NODES_CHUNK, 2 * n), node,
+               cell_start, cell_points, gx, gy, cell, nx, ny)  # fmt: skip
     tick("Fusion", 0.5)
     heads = _headings(pieces)
     tick("Fusion", 0.5)
@@ -605,34 +622,61 @@ def _trails(pieces: list[Line], tolerance: float, tick: Tick = no_tick) -> list[
 
 
 @njit(cache=True)
-def _nodes(m: int, pairs: np.ndarray) -> np.ndarray:
-    """The node of each of m ends, `pairs` the ends within the tolerance of each other.
+def _point_grid(
+    xs: np.ndarray, ys: np.ndarray, gx: float, gy: float, cell: float, nx: int, ny: int
+) -> tuple:  # type: ignore[type-arg]
+    """The points of each cell of a uniform grid: cell c holds those of start[c]:start[c + 1]."""
+    cx = np.minimum(((xs - gx) / cell).astype(np.int64), nx - 1)
+    cy = np.minimum(((ys - gy) / cell).astype(np.int64), ny - 1)
+    c = cx * ny + cy
+    start = np.zeros(nx * ny + 1, dtype=np.int64)
+    for k in range(len(c)):
+        start[c[k] + 1] += 1
+    start = np.cumsum(start)
+    fill = start[:-1].copy()
+    points = np.empty(len(c), dtype=np.int64)
+    for k in range(len(c)):
+        points[fill[c[k]]] = k
+        fill[c[k]] += 1
+    return start, points
+
+
+@njit(cache=True)
+def _nodes(
+    ex: np.ndarray,
+    ey: np.ndarray,
+    tolerance: float,
+    e0: int,
+    e1: int,
+    node: np.ndarray,
+    start: np.ndarray,
+    points: np.ndarray,
+    gx: float,
+    gy: float,
+    cell: float,
+    nx: int,
+    ny: int,
+) -> None:
+    """The nodes of the ends e0 to e1, into `node`, which holds the earlier ends' already.
     Each end not yet in a node, in order, starts one with the free ends within the
-    tolerance of it, so a node spans at most twice the tolerance: joined from neighbour to
+    tolerance of it (in its cell and those around: cells are as wide as the tolerance at
+    least), so a node spans at most twice the tolerance: joined from neighbour to
     neighbour, the ends of a dense drawing would make one node across the sheet, and its
     strokes would jump across it with the pen down. The first end is the node."""
-    first = np.zeros(m + 1, dtype=np.int64)
-    for q in range(len(pairs)):
-        first[pairs[q, 0] + 1] += 1
-        first[pairs[q, 1] + 1] += 1
-    first = np.cumsum(first)
-    fill = first[:-1].copy()
-    near = np.empty(first[-1], dtype=np.int64)
-    for q in range(len(pairs)):
-        a, b = pairs[q, 0], pairs[q, 1]
-        near[fill[a]] = b
-        fill[a] += 1
-        near[fill[b]] = a
-        fill[b] += 1
-    node = np.full(m, -1, dtype=np.int64)
-    for e in range(m):
+    tol2 = tolerance * tolerance
+    for e in range(e0, e1):
         if node[e] >= 0:
             continue
         node[e] = e
-        for k in range(first[e], first[e + 1]):
-            if node[near[k]] < 0:
-                node[near[k]] = e
-    return node
+        cx = min(int((ex[e] - gx) / cell), nx - 1)
+        cy = min(int((ey[e] - gy) / cell), ny - 1)
+        for i in range(max(cx - 1, 0), min(cx + 1, nx - 1) + 1):
+            for j in range(max(cy - 1, 0), min(cy + 1, ny - 1) + 1):
+                c = i * ny + j
+                for k in range(start[c], start[c + 1]):
+                    f = points[k]
+                    if node[f] < 0 and (ex[f] - ex[e]) ** 2 + (ey[f] - ey[e]) ** 2 <= tol2:
+                        node[f] = e
 
 
 def _concat(parts: list[Line]) -> Line:
