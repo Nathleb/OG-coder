@@ -638,16 +638,18 @@ export default function App() {
     }
   }
 
-  /** PRJ-4: the settings of an export of the notebook; its couches and pens when it was an
-   * export of the same kind of document (an image's couches, a sketch's). */
+  /** PRJ-4: the settings of an export of the notebook; its couches, pens, seed and sketch
+   * settings when it was an export of the same kind of document (an image's couches, a
+   * sketch's). */
   const applyEntry = (e: NotebookEntry) => {
     const s = e.settings
     setCleanup(s.cleanup)
     setImage(s.image)
     const kind = /\.py$/i.test(e.document) ? 'sketch' : /\.(svg|gcode|nc|ngc|gc|tap|txt)$/i.test(e.document) ? 'vector' : 'image'
-    if (doc && s.composition && kind === doc.kind) {
-      setComposition(s.composition)
+    if (doc && kind === doc.kind) {
+      setComposition(s.composition ?? null)
       setPens(s.pens ?? {})
+      setSketch(s.sketch ?? {}) // GNR-3: the seed and the settings of the sketch
     }
   }
 
