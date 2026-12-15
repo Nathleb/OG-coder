@@ -19,7 +19,10 @@ def _build(ends: np.ndarray, free: np.ndarray) -> tuple:  # type: ignore[type-ar
     xs, ys = ends[rows, 0], ends[rows, 1]
     x0, y0 = xs.min(), ys.min()
     w, h = max(xs.max() - x0, 1e-9), max(ys.max() - y0, 1e-9)
-    size = max(np.sqrt(w * h * ENDS_PER_CELL / len(rows)), 1e-6)
+    # the longer side bounds it too, so ends in one row (h about 0) get a few cells, not 4096
+    size = max(
+        np.sqrt(w * h * ENDS_PER_CELL / len(rows)), max(w, h) * ENDS_PER_CELL / len(rows), 1e-6
+    )
     nx = min(int(w / size) + 1, 4096)
     ny = min(int(h / size) + 1, 4096)
     size = max(w / nx, h / ny) * (1 + 1e-9)
@@ -32,6 +35,29 @@ def _build(ends: np.ndarray, free: np.ndarray) -> tuple:  # type: ignore[type-ar
         start[c + 1] += 1
     start = np.cumsum(start)
     return rows[order], start, x0, y0, size, nx, ny
+
+
+@njit(cache=True)
+def _scan(
+    c: int,
+    px: float,
+    py: float,
+    ends: np.ndarray,
+    used: np.ndarray,
+    grid_rows: np.ndarray,
+    start: np.ndarray,
+    best: int,
+    best_d: float,
+) -> tuple:  # type: ignore[type-arg]
+    """The nearer of (best, best_d) and the free ends of cell c; the lowest row on a tie."""
+    for k in range(start[c], start[c + 1]):
+        row = grid_rows[k]
+        if used[row // 2]:
+            continue
+        d = (ends[row, 0] - px) ** 2 + (ends[row, 1] - py) ** 2
+        if d < best_d or (d == best_d and row < best):
+            best, best_d = row, d
+    return best, best_d
 
 
 @njit(cache=True)
@@ -54,21 +80,24 @@ def _nearest(
     best, best_d = -1, np.inf
     r = 0
     while True:
-        for i in range(cx - r, cx + r + 1):
-            if i < 0 or i >= nx:
-                continue
-            edge = i == cx - r or i == cx + r
-            for j in range(cy - r, cy + r + 1):
-                if j < 0 or j >= ny or not (edge or j == cy - r or j == cy + r):
-                    continue
-                c = i * ny + j
-                for k in range(start[c], start[c + 1]):
-                    row = grid_rows[k]
-                    if used[row // 2]:
-                        continue
-                    d = (ends[row, 0] - px) ** 2 + (ends[row, 1] - py) ** 2
-                    if d < best_d or (d == best_d and row < best):
-                        best, best_d = row, d
+        # the ring's cells inside the grid only: a flat grid (ends in one row) has rings
+        # thousands of cells wide, which a scan of the whole square would make cubic
+        j_lo, j_hi = max(cy - r, 0), min(cy + r, ny - 1)
+        for i in range(max(cx - r, 0), min(cx + r, nx - 1) + 1):
+            if i == cx - r or i == cx + r:
+                for j in range(j_lo, j_hi + 1):
+                    best, best_d = _scan(
+                        i * ny + j, px, py, ends, used, grid_rows, start, best, best_d
+                    )
+            else:
+                if cy - r >= 0:
+                    best, best_d = _scan(
+                        i * ny + cy - r, px, py, ends, used, grid_rows, start, best, best_d
+                    )
+                if cy + r < ny:
+                    best, best_d = _scan(
+                        i * ny + cy + r, px, py, ends, used, grid_rows, start, best, best_d
+                    )
         lo_x, hi_x = x0 + (cx - r) * size, x0 + (cx + r + 1) * size
         lo_y, hi_y = y0 + (cy - r) * size, y0 + (cy + r + 1) * size
         if cx - r <= 0 and cy - r <= 0 and cx + r >= nx - 1 and cy + r >= ny - 1:
