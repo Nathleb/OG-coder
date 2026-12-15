@@ -370,7 +370,9 @@ def rotate_to_nearest(line: Line, pos: complex) -> Line:
     return np.concatenate([line[k:-1], line[:k], line[k : k + 1]])
 
 
-def sort_lines(lines: list[Line], start: complex, reloop: bool) -> tuple[list[Line], complex]:
+def sort_lines(
+    lines: list[Line], start: complex, reloop: bool, tick: Tick = no_tick
+) -> tuple[list[Line], complex]:
     """Greedy nearest-end ordering, flipping lines when their end is closer (linesort)."""
     n = len(lines)
     if not n:
@@ -387,6 +389,7 @@ def sort_lines(lines: list[Line], start: complex, reloop: bool) -> tuple[list[Li
         start.real,
         start.imag,
         reloop,
+        tick,
     )
     out: list[Line] = []
     for row, k in zip(rows.tolist(), turns.tolist(), strict=True):
@@ -577,7 +580,7 @@ def run_cleanup(
         kept, removed = clean_lines(lines, params, record, tick)
         if params.sort:
             tick("Ordre des tracés", None)
-            kept, pen = sort_lines(kept, pen, params.reloop)
+            kept, pen = sort_lines(kept, pen, params.reloop, tick)
         record("result", "Résultat", kept)
         out_layers.append(replace(layer, lines=kept))
         removed_layers.append(replace(layer, lines=removed))

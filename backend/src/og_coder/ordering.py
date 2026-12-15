@@ -7,8 +7,12 @@ vertex nearest to the pen. The grid is rebuilt on the free ends once half of the
 
 from __future__ import annotations
 
+import time
+
 import numpy as np
 from numba import njit
+
+from .progress import Tick, no_tick
 
 ENDS_PER_CELL = 2.0
 
@@ -110,27 +114,28 @@ def _nearest(
 
 
 @njit(cache=True)
-def greedy_order(
+def _steps(
     ends: np.ndarray,
     xs: np.ndarray,
     ys: np.ndarray,
     offsets: np.ndarray,
     closed: np.ndarray,
-    sx: float,
-    sy: float,
     reloop: bool,
+    used: np.ndarray,
+    rows: np.ndarray,
+    turns: np.ndarray,
+    free: np.ndarray,
+    grid: tuple,  # type: ignore[type-arg]
+    since: int,
+    step0: int,
+    step1: int,
+    px: float,
+    py: float,
 ) -> tuple:  # type: ignore[type-arg]
-    """The rows taken in turn (row 2i: line i forwards, 2i + 1: backwards) and, for each,
-    the vertex a closed line starts from (0: as it is)."""
+    """Steps step0 to step1 of the ordering; returns the state the next steps start from."""
     n = len(closed)
-    used = np.zeros(n, dtype=np.bool_)
-    rows = np.empty(n, dtype=np.int64)
-    turns = np.zeros(n, dtype=np.int64)
-    px, py = sx, sy
-    free = np.ones(2 * n, dtype=np.bool_)
-    grid_rows, start, x0, y0, size, nx, ny = _build(ends, free)
-    since = 0
-    for step in range(n):
+    grid_rows, start, x0, y0, size, nx, ny = grid
+    for step in range(step0, step1):
         if since > (n - step) and n - step > 64:
             for i in range(n):
                 free[2 * i] = free[2 * i + 1] = not used[i]
@@ -156,4 +161,46 @@ def greedy_order(
             if k:
                 last = a + k if row % 2 == 0 else b - 1 - k
         px, py = xs[last], ys[last]
+    return (grid_rows, start, x0, y0, size, nx, ny), since, px, py
+
+
+CHUNK_SECONDS = 0.2  # time of the ordering between two ticks
+
+
+def greedy_order(
+    ends: np.ndarray,
+    xs: np.ndarray,
+    ys: np.ndarray,
+    offsets: np.ndarray,
+    closed: np.ndarray,
+    sx: float,
+    sy: float,
+    reloop: bool,
+    tick: Tick = no_tick,
+) -> tuple[np.ndarray, np.ndarray]:
+    """The rows taken in turn (row 2i: line i forwards, 2i + 1: backwards) and, for each,
+    the vertex a closed line starts from (0: as it is). Run in chunks of about
+    CHUNK_SECONDS with a tick between; the chunks carry the whole state, so the result is
+    the same as in one run."""
+    n = len(closed)
+    used = np.zeros(n, dtype=np.bool_)
+    rows = np.empty(n, dtype=np.int64)
+    turns = np.zeros(n, dtype=np.int64)
+    if not n:
+        return rows, turns
+    free = np.ones(2 * n, dtype=np.bool_)
+    grid = _build(ends, free)
+    since, px, py = 0, float(sx), float(sy)
+    step, chunk = 0, 2048
+    while step < n:
+        tick("Ordre des tracés", step / n)
+        stop = min(n, step + chunk)
+        t0 = time.perf_counter()
+        grid, since, px, py = _steps(
+            ends, xs, ys, offsets, closed, reloop, used, rows, turns, free, grid, since,
+            step, stop, px, py,
+        )  # fmt: skip
+        took = time.perf_counter() - t0
+        chunk = int(min(max(chunk * CHUNK_SECONDS / max(took, 1e-4), 256), 4 * chunk))
+        step = stop
     return rows, turns
