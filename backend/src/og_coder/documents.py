@@ -310,6 +310,9 @@ class Document:
     _sketch: _Lru = field(default_factory=lambda: _Lru(64))
     # the last cleanups: another view of the same settings (APE-7) reruns none of them
     _cleaned: _Lru = field(default_factory=lambda: _Lru(4))
+    # the couches composed (modifiers, masks), with each couche's own lines (CMP-8): a change
+    # of placement or cleanup recomposes nothing
+    _composed: _Lru = field(default_factory=lambda: _Lru(4))
 
     def set_image(self, image: Image.Image | None, file: tuple[str, bytes] | None) -> None:
         """Attach another image to a sketch (GNR-4); what was computed from the old one goes."""
@@ -317,6 +320,7 @@ class Document:
         for name in ("_gray", "_png", "_params", "_lines", "_lab"):
             setattr(self, name, _Lru())
         self._sketch = _Lru(64)
+        self._composed = _Lru(4)
 
     def cleaned(
         self, src: Source, params: CleanupParams, sheet: tuple[float, float], tick: Tick = no_tick
@@ -422,17 +426,40 @@ class Document:
             sketch=(version, loaded),
             values=values,
         )
-        parts: Parts = {}
-        drawing = compose(
-            composition, sheet, lambda c, i: self._couche(c, i, ctx, tick), tick, parts
-        )
+        drawing, parts = self._compose(composition, sheet, ctx, tick)
         return Source(drawing, page, image_key, rect, parts)
 
-    def _couche(self, couche: Couche, index: int, ctx: _Ctx, tick: Tick) -> Drawn:
-        """What one couche draws, cached on everything it is drawn from."""
+    def _compose(
+        self, couches: list[Couche], size: tuple[float, float], ctx: _Ctx, tick: Tick
+    ) -> tuple[Drawing, Parts]:
+        """The couches composed, cached on what each one's drawing comes from (its plan's
+        key), the couches' settings and the sheet."""
+        plans = {i: self._plan(c, i, ctx, tick) for i, c in enumerate(couches) if c.visible}
+        key = _key(
+            "composed",
+            [plans[i][0] for i in sorted(plans)],
+            [c.model_dump() for c in couches],
+            list(size),
+        )
+        hit = self._composed.peek(key)
+        if hit is None:
+            parts: Parts = {}
+            drawing = compose(couches, size, lambda c, i: plans[i][1](), tick, parts)
+            hit = (drawing, parts)
+            self._composed.put(key, hit)
+        assert isinstance(hit, tuple)
+        return hit
+
+    def _plan(
+        self, couche: Couche, index: int, ctx: _Ctx, tick: Tick
+    ) -> tuple[str, Callable[[], Drawn]]:
+        """The key of everything one couche's drawing comes from, and how to draw it
+        (cached on that key; an image's techniques cache their own lines)."""
         eff = couche.effect
         if self.kind == "image" and draws_image(couche):
-            return self._image_trace(couche, index, ctx, tick)
+            return self._image_trace_key(couche, ctx), lambda: self._image_trace(
+                couche, index, ctx, tick
+            )
         extra: object = None
         params: dict[str, ParamValue]
         run: Callable[[], Drawn]
@@ -483,16 +510,20 @@ class Document:
             ctx.image_key,
             extra,
         )
-        cached = self._sketch.peek(key)
-        if cached is None:
-            tick(f"Couche {index + 1}", None)
-            try:
-                cached = _limited(run)
-            except SketchError as exc:
-                raise SketchError(f"couche {index + 1} : {exc}") from exc
-            self._sketch.put(key, cached)
-        assert isinstance(cached, Drawn)
-        return cached
+
+        def draw() -> Drawn:
+            cached = self._sketch.peek(key)
+            if cached is None:
+                tick(f"Couche {index + 1}", None)
+                try:
+                    cached = _limited(run)
+                except SketchError as exc:
+                    raise SketchError(f"couche {index + 1} : {exc}") from exc
+                self._sketch.put(key, cached)
+            assert isinstance(cached, Drawn)
+            return cached
+
+        return key, draw
 
     @staticmethod
     def _trace_key(trace: Trace, ctx: _Ctx, mm_per_px: float) -> object:
@@ -674,9 +705,21 @@ class Document:
             paper=placement(image_frame, cleanup, sheet).scale if cleanup else 1.0,
             mm_per_px=mm_per_px,
         )
-        parts: Parts = {}
-        drawing = compose(couches, size, lambda c, i: self._couche(c, i, ctx, tick), tick, parts)
+        drawing, parts = self._compose(couches, size, ctx, tick)
         return Source(drawing, image_frame, image_key, None, parts)
+
+    def _image_trace_key(self, couche: Couche, ctx: _Ctx) -> str:
+        """What a Gris tracé couche of the image is drawn from: the keys of its techniques'
+        lines (image settings, zone, colours, pixel on paper), and the pixel on the sheet."""
+        trace = couche.trace or Trace()
+        shading = _shading(couche)
+        on_paper = ctx.mm_per_px * ctx.paper
+        lines = [
+            self._lines_key(ctx.image, trace, ctx.colors, c, on_paper, shading)[0]
+            for c in trace.generators
+            if c.id in GENERATORS  # an unknown one fails when drawn
+        ]
+        return _key("image-trace", ctx.image_key, ctx.image, ctx.mm_per_px, ctx.colors, lines)
 
     def _image_trace(self, couche: Couche, index: int, ctx: _Ctx, tick: Tick) -> Drawn:
         """CMP-7: a Gris tracé couche of the image of an image document, drawn on its pixels;
