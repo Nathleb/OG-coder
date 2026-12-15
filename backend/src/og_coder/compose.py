@@ -146,7 +146,8 @@ def compose(
     colors: dict[int, str] = {}
     shown = [(i, c) for i, c in enumerate(couches) if c.visible]
     for done, (index, couche) in enumerate(reversed(shown)):
-        tick(f"Couche {index + 1}", done / max(len(shown), 1))
+        stage = f"Couche {index + 1}"
+        tick(stage, done / max(len(shown), 1))
         drawn = draw(couche, index)
         rng = np.random.default_rng([couche.seed, zlib.crc32(couche.uid.encode()), 7])
         ctx = ModContext(width, height, rng)
@@ -157,6 +158,7 @@ def compose(
             if mod is None:
                 continue
             values = clamp_values(mod.params, step.params)
+            tick(stage, None)  # a modifier may take a while on a dense couche
             layers = {k: mod.apply(v, values, ctx) for k, v in layers.items()}
         region = drawn.region
         if couche.offset:
@@ -180,12 +182,14 @@ def compose(
             for k in layers:
                 colors.setdefault(k, drawn.color)
         if couche.mode != "draw" and below:
+            tick(stage, None)
             mine = [ln for lines in layers.values() for ln in lines]
             if region is not None and region_kept(mods):
                 mask = region_raster(region, width, height, SILHOUETTE_MM)
             else:
                 mask = silhouette(mine, width, height, SILHOUETTE_MM, solid=drawn.solid)
             mask = mask.grown(couche.gap)
+            tick(stage, None)
             keep_inside = couche.mode == "clip"
             below = {k: clip(v, mask, keep_inside) for k, v in below.items()}
         if couche.mode in ("draw", "cover"):

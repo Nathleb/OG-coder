@@ -192,6 +192,7 @@ Les petits points sont traités à trois niveaux (taches de l'image, tracés tro
 - **OPT-2** Ordre des tracés pour réduire les trajets à vide (linesort), avec inversion du sens si besoin, calque par calque.
 - **OPT-3** Point de départ des contours fermés choisi au plus près du tracé précédent (reloop).
 - **OPT-4** Statistiques par calque et au total : nombre de tracés et de levées, longueur tracée, longueur à vide, durée estimée (vitesses, temporisations du servo, pauses et séchages compris).
+- **OPT-5** Les étapes qui ne changent pas ce qui est tracé sur le papier (superpositions, fusion, ordre des tracés) ont chacune un budget de 10 s : au-delà, l'étape est abandonnée, le dessin s'affiche sans elle et un message dit laquelle a été sautée.
 
 ## Aperçu et export
 
@@ -237,7 +238,7 @@ Le frontend envoie les réglages ; le backend renvoie des tracés en millimètre
 
 - **ARC-1** API : la liste des générateurs avec leurs paramètres, le calcul (entrée et réglages vers calques et statistiques), l'export (G-code, SVG, PNG), les projets.
 - **ARC-2** Cache par étape : un changement de placement ne relance ni le pré-traitement ni les générateurs.
-- **ARC-3** Calculs longs en tâche de fond, avec progression et annulation.
+- **ARC-3** Calculs longs en tâche de fond, avec progression et annulation ; un calcul annulé s'arrête en moins d'une seconde, à n'importe quelle étape.
 - **ARC-4** Une commande démarre le serveur et ouvre l'interface dans le navigateur.
 - **ARC-5** Dépôt organisé en backend/, frontend/, sketches/ et docs/specs/.
 - **ARC-6** Environnement : développement et exécution sous WSL (Ubuntu). Le serveur écoute sur localhost et s'ouvre dans le navigateur Windows. Les fichiers Windows sont lus via /mnt/c. vpype est une dépendance Python du backend ; l'app n'appelle aucun outil externe.
@@ -251,7 +252,7 @@ Le G-code est la seule sortie qui peut abîmer la machine ou le papier, donc il 
 - **TST-2** Tests des générateurs sur des images de synthèse : un carré noir donne un seul contour fermé de périmètre attendu, une image blanche ne donne aucun tracé, un dégradé donne des hachures dont la densité suit le gris.
 - **TST-3** Propriétés vérifiées sur toutes les sorties : aucun tracé hors feuille, aucun tracé plus court que la longueur minimale, même résultat à même entrée (GEN-2).
 - **TST-4** Fichiers de référence : une image et un préréglage donnent un G-code attendu, comparé à chaque modification.
-- **TST-5** Temps de calcul mesuré en test, à comparer à l'objectif APE-6.
+- **TST-5** Temps de calcul mesuré en test sur des dessins lourds de référence (une composition dense, un nuage d'attracteur) : chacun reste sous une limite de temps, pour qu'un ralentissement ne passe pas inaperçu.
 - **TST-6** Interface : tests des réglages générés à partir des paramètres, et un parcours de bout en bout (importer, régler, exporter) avec Playwright.
 - **TST-7** Intégration continue GitHub Actions : tests backend, tests frontend, lint et typage.
 
@@ -318,6 +319,7 @@ Le lot 1 rend visible et nettoyable ce que produit la chaîne actuelle, le lot 2
 - [x] Refonte de l'interface, techniques de texture, aplats et calibration (GEN-19 à GEN-25, MAC-4, CAL-5, GNR-6 à GNR-8, PLA-4, EXP-6, PRJ-6)
 - [x] Grilles, tranches, pavage en miroir, encre négative, coordonnées et compositions au hasard (CMP-2, CMP-3, CMP-5)
 - [x] Déplacer chaque couche sur la feuille (CMP-8)
+- [x] Ne jamais rester bloqué dans un calcul : annulation partout, budget des étapes d'optimisation, cas lourds en test (ARC-3, OPT-5, TST-5)
 
 ## Questions ouvertes
 

@@ -2425,6 +2425,10 @@ details.more[open] > :not(summary) {
   color: #14aa5a;
 }
 
+.alert-text {
+  color: var(--alert);
+}
+
 .progress {
   display: inline-flex;
   align-items: center;

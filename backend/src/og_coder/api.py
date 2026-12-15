@@ -108,6 +108,7 @@ class StepSummary(BaseModel):
     draw_length: float
     removed: int  # lines or pieces this step deleted
     joined: int  # output lines this step made by joining others
+    skipped: bool = False  # OPT-5: abandoned past its time budget
 
 
 class Placement(BaseModel):
@@ -144,6 +145,8 @@ class ProcessResult(BaseModel):
     couches: list[CoucheGhost] = Field(default_factory=list)
     # the placement's scale and turn, a complex k: a shift d on the sheet is d / k before it
     scale: tuple[float, float] = (1.0, 0.0)
+    # OPT-5: the optimisation steps abandoned past their time budget, in plain words
+    warnings: list[str] = Field(default_factory=list)
 
 
 class VariantResult(BaseModel):
@@ -295,6 +298,7 @@ def _step_summary(step: Step) -> StepSummary:
         draw_length=float(lengths.sum()),
         removed=sum(len(r) for r in step.removed),
         joined=sum(len(j) for j in step.joined),
+        skipped=step.skipped,
     )
 
 
@@ -839,6 +843,7 @@ def create_app(
             draft=draft,
             couches=_ghosts(src.couches, result.transform),
             scale=(result.transform.k.real, result.transform.k.imag),
+            warnings=result.warnings,
         )
 
     @app.post("/api/variant", response_model=VariantResult)

@@ -148,3 +148,20 @@ def test_merge_leaves_no_line_shorter_than_the_minimum():
     params = CleanupParams(simplify=0, min_length=1.7, merge_tolerance=0.3)
     kept, _ = clean_lines(lines, params)
     assert kept and all(line_length(ln) >= params.min_length for ln in kept)
+
+
+def test_steps_past_their_budget_are_skipped_and_the_output_still_passes():
+    """OPT-5, TST-3: overlaps, merge and ordering abandoned past their time budget let their
+    input through: the result is still inside the sheet, without short lines, and says
+    which steps were skipped."""
+    drawing = import_svg((DATA / "reference.svg").read_text())
+    params = PRESET.model_copy(update={"merge_tolerance": 0.3})
+    result = run_cleanup(drawing, params, (PROFILE.width, PROFILE.height), budget=0)
+    assert result.skipped == ["overlaps", "merge", "sort"]
+    assert len(result.warnings) == 3 and "Fusion abandonnée" in result.warnings[1]
+    skipped = {st.id for st in result.steps if st.skipped}
+    assert skipped == {"overlaps", "merge"}
+    lines = result.drawing.all_lines()
+    assert validate_gcode(write_gcode(result.drawing.layers, PROFILE), PROFILE) == []
+    assert lines and all(line_length(ln) >= params.min_length for ln in lines)
+    assert run_cleanup(drawing, params, (PROFILE.width, PROFILE.height)).skipped == []
