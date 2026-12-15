@@ -23,7 +23,6 @@ import shapely
 from pydantic import BaseModel, Field
 from scipy.spatial import cKDTree
 from shapely import LineString
-from shapely.geometry.base import BaseGeometry
 
 from . import overlaps
 from .model import Drawing, Line, line_lengths
@@ -355,11 +354,6 @@ def _simplify_group(lines: list[Line], tolerance: float) -> list[Line]:
     return out
 
 
-def _to_line(geom: LineString) -> Line:
-    xy = np.asarray(geom.coords)
-    return xy[:, 0] + 1j * xy[:, 1]
-
-
 def remove_overlaps(
     lines: list[Line], tolerance: float, tick: Tick = no_tick
 ) -> tuple[list[Line], list[Line]]:
@@ -457,7 +451,12 @@ def _outside(lines: list[Line], rect: Frame) -> np.ndarray:
     return np.add.reduceat(off, starts) > 0
 
 
-def clip_to_rect(lines: list[Line], rect: Frame) -> tuple[list[Line], list[Line]]:
+CLIP_POINTS = 200_000  # points of lines cut at a rectangle between two ticks
+
+
+def clip_to_rect(
+    lines: list[Line], rect: Frame, tick: Tick = no_tick, stage: str = "Hors feuille"
+) -> tuple[list[Line], list[Line]]:
     """The lines cut at the edge of a rectangle: what lies in it, and what was cut off.
     A line inside the rectangle is left as it is."""
     off = _outside(lines, rect)
@@ -465,33 +464,47 @@ def clip_to_rect(lines: list[Line], rect: Frame) -> tuple[list[Line], list[Line]
         return lines, []
     kept = [ln for ln, o in zip(lines, off, strict=True) if not o]
     cut = [ln for ln, o in zip(lines, off, strict=True) if o]
-    dots = [ln for ln in cut if len(ln) < 2]  # a dot off the rectangle is cut whole
+    removed = [ln for ln in cut if len(ln) < 2]  # a dot off the rectangle is cut whole
     real = [ln for ln in cut if len(ln) >= 2]
-    removed: list[Line] = list(dots)
-    if real:
-        pts = np.concatenate(real)
-        index = np.repeat(np.arange(len(real)), [len(ln) for ln in real])
+    if not real:
+        return kept, removed
+    cum = np.cumsum([len(ln) for ln in real])
+    cuts = np.searchsorted(cum, np.arange(CLIP_POINTS, cum[-1], CLIP_POINTS))
+    bounds = sorted({0, len(real), *cuts.tolist()})
+    inside: list[Line] = []
+    for i0, i1 in pairwise(bounds):
+        tick(stage, i0 / len(real))
+        group = real[i0:i1]
+        pts = np.concatenate(group)
+        index = np.repeat(np.arange(len(group)), [len(ln) for ln in group])
         geoms = shapely.linestrings(pts.real, pts.imag, indices=index)
-        for inside in shapely.clip_by_rect(geoms, *rect):
-            kept += [_to_line(g) for g in shapely.get_parts(inside) if _drawn(g)]
-        for outside in shapely.difference(geoms, shapely.box(*rect)):
-            removed += [_to_line(g) for g in shapely.get_parts(outside) if _drawn(g)]
-    return kept, removed
+        inside += _drawn_lines(shapely.clip_by_rect(geoms, *rect))
+        removed += _drawn_lines(shapely.difference(geoms, shapely.box(*rect)))
+    return kept + inside, removed
 
 
-def cut_to_frame(drawing: Drawing, frame: Frame | None) -> tuple[Drawing, list[list[Line]]]:
+def _drawn_lines(geoms: np.ndarray) -> list[Line]:
+    """The lines of some geometries, in order: every part that is a line of some length."""
+    parts = shapely.get_parts(geoms)
+    parts = parts[(shapely.get_type_id(parts) == 1) & (shapely.length(parts) > 0)]
+    if not len(parts):
+        return []
+    xy, owner = shapely.get_coordinates(parts, return_index=True)
+    cuts = np.searchsorted(owner, np.arange(1, len(parts)))
+    return list(np.split(xy[:, 0] + 1j * xy[:, 1], cuts))
+
+
+def cut_to_frame(
+    drawing: Drawing, frame: Frame | None, tick: Tick = no_tick
+) -> tuple[Drawing, list[list[Line]]]:
     """PLA-3: the lines cut at the edge of their document's frame (a sketch's sheet, an
     image), so that the drawing is what its frame shows; and, per layer, what was cut off.
     Without a frame the drawing is its own bounds: nothing is cut."""
     if frame is None:
         return drawing, [[] for _ in drawing.layers]
-    parts = [clip_to_rect(la.lines, frame) for la in drawing.layers]
+    parts = [clip_to_rect(la.lines, frame, tick, "Cadre") for la in drawing.layers]
     kept = [replace(la, lines=p[0]) for la, p in zip(drawing.layers, parts, strict=True)]
     return Drawing(kept), [p[1] for p in parts]
-
-
-def _drawn(g: BaseGeometry) -> bool:
-    return isinstance(g, LineString) and not g.is_empty and g.length > 0
 
 
 def clean_lines(
@@ -540,7 +553,9 @@ def run_cleanup(
     """PLA-3: the lines are cut at their frame before placement, so that fitting puts what
     the frame shows inside the margins, then at the sheet's edge; NET-7 to OPT-1 follow."""
     height = sheet[1]
-    framed, frame_cut = cut_to_frame(drawing, frame)
+    tick("Cadre", None)
+    framed, frame_cut = cut_to_frame(drawing, frame, tick)
+    tick("Mise en page", None)
     placed, transform = place(framed, params, sheet, frame)
 
     def move(lines: list[Line]) -> list[Line]:
@@ -556,7 +571,7 @@ def run_cleanup(
         lines = layer.lines
         record("input", "Entrée", move(source.lines) if cut else lines)
         if off_sheet:
-            lines, sheet_cut = clip_to_rect(lines, page)
+            lines, sheet_cut = clip_to_rect(lines, page, tick)
             # what lies off the frame or the sheet is shown by this step only
             record("sheet", "Hors feuille", lines, removed=move(cut) + sheet_cut)
         kept, removed = clean_lines(lines, params, record, tick)
