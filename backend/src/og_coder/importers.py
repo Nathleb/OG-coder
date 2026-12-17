@@ -8,23 +8,35 @@ import math
 import re
 
 import numpy as np
-import vpype
+import svgelements
+import vpype.io as vpype_io
 
 from .model import PX_PER_MM, Drawing, Layer
 
 SVG_QUANTIZATION_MM = 0.1
+_INKSCAPE_LABEL = "{http://www.inkscape.org/namespaces/inkscape}label"
 
 
 def import_svg(text: str) -> Drawing:
-    """Each top-level group becomes a layer; curves become polylines within 0.1 mm."""
-    doc = vpype.read_multilayer_svg(
-        io.StringIO(text), quantization=SVG_QUANTIZATION_MM * PX_PER_MM, crop=False
-    )
-    layers = []
-    for layer_id, lc in sorted(doc.layers.items()):
-        name = lc.property(vpype.METADATA_FIELD_NAME) or f"Calque {layer_id}"
+    """Each top-level group becomes a layer, in order; curves become polylines within 0.1 mm.
+
+    vpype's own reader takes a layer's number from the digits of the group's label or id,
+    so groups `l0` and `l1` would be merged: its reading of one group is kept, its numbering
+    is not. Elements outside any group come first, as a layer of their own."""
+    svg = svgelements.SVG.parse(io.StringIO(text))
+    quantization = SVG_QUANTIZATION_MM * PX_PER_MM
+    parts: list[tuple[svgelements.Group, bool, str | None]] = [(svg, False, None)]
+    for elem in svg:
+        if isinstance(elem, svgelements.Group):
+            parts.append((elem, True, elem.values.get(_INKSCAPE_LABEL)))
+    layers: list[Layer] = []
+    for group, recursive, label in parts:
+        paths, _ = vpype_io._extract_paths(group, recursive)
+        lc = vpype_io._flattened_paths_to_line_collection(paths, quantization, False, False)
         lines = [np.asarray(ln, dtype=complex) / PX_PER_MM for ln in lc if len(ln) >= 2]
-        layers.append(Layer(layer_id, str(name), lines))
+        if lines:
+            n = len(layers) + 1
+            layers.append(Layer(n, str(label) if label else f"Calque {n}", lines))
     return Drawing(layers)
 
 

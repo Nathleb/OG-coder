@@ -169,3 +169,17 @@ def test_a_16_bit_grey_image_keeps_its_greys(mode, dtype):
     grey = np.asarray(load_image(data).convert("L"), dtype=float) / 255
     assert abs(grey.mean() - 0.5) < 0.01
     assert grey.min() == 0 and grey.max() == 1
+
+
+def test_svg_groups_become_layers_in_order_whatever_their_ids():
+    """ENT-2: groups `l0` to `l29` are 30 layers; vpype would merge l0 and l1 (both 1)."""
+    from og_coder.importers import import_svg
+
+    path = '<g id="l{0}"><path d="M{0} 0 L{0} 50" stroke="black"/></g>'
+    groups = "".join(path.format(i) for i in range(30))
+    head = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"'
+    head += ' width="100mm" height="100mm">'
+    svg = f"{head}{groups}</svg>"
+    layers = import_svg(svg).layers
+    assert [layer.id for layer in layers] == list(range(1, 31))
+    assert [round(layer.lines[0][0].real) for layer in layers] == list(range(30))
