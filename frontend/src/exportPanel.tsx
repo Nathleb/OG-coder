@@ -1,7 +1,7 @@
 // Export (EXP-1, EXP-3, EXP-5): a readiness checklist first, each problem with the button that
 // fixes it; the G-code button waits until nothing would make the validator refuse the file.
 // The backend validator stays the gate: a refused export still says why, in plain words.
-import type { ExportCheck, ExportRefused, GcodeIssue, MachineProfile, ProcessResult } from './api'
+import type { ExportCheck, ExportRefused, GcodeIssue, LayerGeometry, MachineProfile, ProcessResult } from './api'
 import { Check } from './fields'
 import { SMALL_LINE_MM } from './geometry'
 import { shiftInside } from './placement'
@@ -82,6 +82,8 @@ export function ExportPanel(props: {
   onFit: () => void
   onMinLength: (mm: number) => void
   onProfile: () => void
+  hidden: LayerGeometry[] // APE-3: hidden in the preview, drawn all the same
+  onShowLayers: (ids: number[]) => void
   doExport: (kind: 'gcode' | 'svg') => void
   exporting: boolean
   refused: ExportRefused | null
@@ -94,25 +96,37 @@ export function ExportPanel(props: {
   const shift = result?.bounds ? shiftInside(result.bounds, result.sheet, props.margin) : null
   const pending = props.busy || !result || check === null
   const invalid = check !== null && check.total > 0
+  // nothing the pen would draw: the backend refuses both exports
+  const empty = (!!result && total?.traces === 0) || (!pending && check?.empty === true)
 
   // what keeps the G-code button off, in order
   const blocker = !profile
     ? 'choisissez un profil machine'
     : !result
       ? 'le dessin est en cours de calcul'
-      : out > 0
-        ? 'des tracés sortent de la feuille'
-        : invalid
-          ? 'le G-code ne passe pas la validation'
-          : pending
-            ? 'vérification en cours'
-            : null
+      : empty
+        ? 'le dessin est vide'
+        : out > 0
+          ? 'des tracés sortent de la feuille'
+          : invalid
+            ? 'le G-code ne passe pas la validation'
+            : pending
+              ? 'vérification en cours'
+              : null
 
   return (
     <>
       <section>
         <h2>Avant d'exporter</h2>
         <ul className="ready-list">
+          {empty && (
+            <Item state="bad" title="Dessin vide">
+              <p className="small">
+                Rien à tracer : le fichier ne contiendrait que son en-tête. Changez le document ou ses réglages ;
+                l'export est refusé d'ici là.
+              </p>
+            </Item>
+          )}
           <Item state={!result ? 'wait' : out > 0 ? 'bad' : cut > 0 ? 'warn' : 'ok'} title="Dans la feuille">
             {result && (out > 0 || cut > 0) ? (
               <>
@@ -148,6 +162,19 @@ export function ExportPanel(props: {
               </p>
             )}
           </Item>
+          {props.hidden.length > 0 && (
+            <Item state="warn" title="Calques masqués">
+              <p className="small">
+                {props.hidden.length > 1 ? 'Ces calques sont masqués' : 'Ce calque est masqué'} dans l'aperçu, mais{' '}
+                {props.hidden.length > 1 ? 'seront tracés' : 'sera tracé'} : {props.hidden.map((la) => la.name).join(', ')}.
+                Pour ne pas {props.hidden.length > 1 ? 'les' : 'le'} tracer, retirez {props.hidden.length > 1 ? 'leurs' : 'ses'}{' '}
+                couches, ou exportez un fichier par calque et laissez le sien de côté.
+              </p>
+              <button onClick={() => props.onShowLayers(props.hidden.map((la) => la.id))}>
+                {props.hidden.length > 1 ? 'Les afficher' : "L'afficher"}
+              </button>
+            </Item>
+          )}
           {result?.warnings && result.warnings.length > 0 && (
             <Item state="warn" title="Optimisation">
               {result.warnings.map((w) => (
@@ -196,7 +223,7 @@ export function ExportPanel(props: {
           >
             {props.exporting ? 'Export…' : 'Exporter le G-code'}
           </button>
-          <button disabled={!result || props.exporting} onClick={() => props.doExport('svg')}>
+          <button disabled={!result || empty || props.exporting} onClick={() => props.doExport('svg')}>
             SVG
           </button>
         </div>

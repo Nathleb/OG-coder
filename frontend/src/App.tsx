@@ -1603,6 +1603,8 @@ export default function App() {
                       notify(`Longueur minimale réglée à ${v.toLocaleString('fr-FR')} mm (Nettoyage)`)
                     }}
                     onProfile={() => setMachineOpen(true)}
+                    hidden={(result?.layers ?? []).filter((la) => layerPens[la.id]?.hidden && la.lines.length > 0)}
+                    onShowLayers={(ids) => ids.forEach((id) => setLayerVisible(id, true))}
                     doExport={(kind) => void doExport(kind)}
                     exporting={exporting}
                     refused={refused}
