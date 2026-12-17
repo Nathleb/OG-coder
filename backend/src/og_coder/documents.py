@@ -12,8 +12,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import threading
-from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,6 +21,7 @@ import numpy as np
 from PIL import Image
 from pydantic import BaseModel, Field
 
+from .cache import Lru
 from .cleanup import (
     PLACEMENT_FIELDS,
     CleanupParams,
@@ -193,38 +192,6 @@ def _key(*parts: object) -> str:
     return hashlib.sha1(raw.encode()).hexdigest()[:16]
 
 
-class _Lru(OrderedDict[str, object]):
-    """A small cache shared by the requests of one document, which run in threads:
-    the main computation and the variants (APE-8) of the same document at once."""
-
-    def __init__(self, size: int = CACHE_SIZE) -> None:
-        super().__init__()
-        self._lock = threading.Lock()
-        self._size = size
-
-    def put(self, key: str, value: object) -> None:
-        with self._lock:
-            self[key] = value
-            self.move_to_end(key)
-            while len(self) > self._size:
-                self.popitem(last=False)
-
-    def peek(self, key: str) -> object | None:
-        with self._lock:
-            value = self.get(key)
-            if value is not None:
-                self.move_to_end(key)
-            return value
-
-    def fetch(self, key: str, make: Callable[[], object]) -> object:
-        """The cached value, or `make()` stored; computed outside the lock."""
-        value = self.peek(key)
-        if value is None:
-            value = make()
-            self.put(key, value)
-        return value
-
-
 # the user's code may loop forever: loading a sketch and drawing it have a time limit, and
 # cancelling the computation stops the drawing at once
 LOAD_SECONDS = 10.0
@@ -301,26 +268,44 @@ class Document:
     path: Path | None = None  # sketch documents: the file read at each computation (GNR-2)
     # a sketch's attached image as given, (file name, bytes): its project keeps a copy
     image_file: tuple[str, bytes] | None = None
-    _gray: _Lru = field(default_factory=_Lru)
-    _png: _Lru = field(default_factory=_Lru)
-    _params: _Lru = field(default_factory=_Lru)  # image settings by key, for the original view
-    _lines: _Lru = field(default_factory=_Lru)
-    _lab: _Lru = field(default_factory=_Lru)  # framed colour image and colour labels
+    # every cache below also shares the memory budget of all documents (cache.py)
+    _gray: Lru = field(default_factory=lambda: Lru(CACHE_SIZE))
+    _png: Lru = field(default_factory=lambda: Lru(CACHE_SIZE))
+    # image settings by key, for the original view
+    _params: Lru = field(default_factory=lambda: Lru(CACHE_SIZE))
+    _lines: Lru = field(default_factory=lambda: Lru(CACHE_SIZE))
+    _lab: Lru = field(default_factory=lambda: Lru(CACHE_SIZE))  # framed colours and labels
     # loaded sketches and their drawings, and the drawing of each couche (CMP-1)
-    _sketch: _Lru = field(default_factory=lambda: _Lru(64))
+    _sketch: Lru = field(default_factory=lambda: Lru(64))
     # the last cleanups: another view of the same settings (APE-7) reruns none of them
-    _cleaned: _Lru = field(default_factory=lambda: _Lru(4))
+    _cleaned: Lru = field(default_factory=lambda: Lru(4))
     # the couches composed (modifiers, masks), with each couche's own lines (CMP-8): a change
     # of placement or cleanup recomposes nothing
-    _composed: _Lru = field(default_factory=lambda: _Lru(4))
+    _composed: Lru = field(default_factory=lambda: Lru(4))
+
+    def _caches(self) -> list[Lru]:
+        return [
+            self._gray,
+            self._png,
+            self._params,
+            self._lines,
+            self._lab,
+            self._sketch,
+            self._cleaned,
+            self._composed,
+        ]
+
+    def release(self) -> None:
+        """Empty every cache, their bytes given back to the budget: the document is closed."""
+        for cache in self._caches():
+            cache.release()
 
     def set_image(self, image: Image.Image | None, file: tuple[str, bytes] | None) -> None:
         """Attach another image to a sketch (GNR-4); what was computed from the old one goes."""
         self.image, self.image_file = image, file
-        for name in ("_gray", "_png", "_params", "_lines", "_lab"):
-            setattr(self, name, _Lru())
-        self._sketch = _Lru(64)
-        self._composed = _Lru(4)
+        for cache in self._caches():
+            if cache is not self._cleaned:  # kept by the lines it starts from: still right
+                cache.release()
 
     def cleaned(
         self, src: Source, params: CleanupParams, sheet: tuple[float, float], tick: Tick = no_tick

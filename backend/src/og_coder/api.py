@@ -8,9 +8,11 @@ import gc
 import hashlib
 import io
 import re
+import threading
 import urllib.parse
 import uuid
 import zipfile
+from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -56,6 +58,9 @@ from .thumbs import SketchThumbs
 
 FRONTEND_DIST = Path(__file__).resolve().parents[3] / "frontend" / "dist"
 MAX_ISSUES = 50
+# open documents kept in memory, the least recently used freed past it: the interface opens
+# the project of a document the server no longer knows again (App.tsx, recover)
+MAX_DOCUMENTS = 4
 
 
 VARIANT_TOLERANCE = 0.2  # mm, thumbnail lines
@@ -409,16 +414,20 @@ def create_app(
     carnet = notebook or Notebook()
     sketches = sketch_store or SketchStore()
     thumbs = sketch_thumbs or SketchThumbs()
-    sessions: dict[str, Document] = {}
+    sessions: OrderedDict[str, Document] = OrderedDict()  # the most recently used last
     # the same file opened again (a reload, a project reopened) finds its document and its
-    # caches: nothing is recomputed. Sketches follow a file that changes: always new.
+    # caches: nothing is recomputed. A sketch is found by its file, read at each computation.
     by_content: dict[tuple[str, str, str], str] = {}
+    sessions_lock = threading.Lock()
     jobs = Jobs()
 
     def session(doc_id: str) -> Document:
-        if doc_id not in sessions:
-            raise HTTPException(404, "Document inconnu : réimportez le fichier.")
-        return sessions[doc_id]
+        with sessions_lock:
+            doc = sessions.get(doc_id)
+            if doc is None:
+                raise HTTPException(404, "Document inconnu : réimportez le fichier.")
+            sessions.move_to_end(doc_id)
+            return doc
 
     def source(req: ProcessRequest, profile: MachineProfile, tick: Tick = no_tick) -> Source:
         doc = session(req.doc_id)
@@ -589,15 +598,42 @@ def create_app(
             doc.name = doc.path.name
         return register(doc)
 
+    def same_sketch(doc: Document) -> str | None:
+        """The open document of the same sketch file with the same attached image: its code
+        is read again at each computation, so it serves the reopened one, caches included."""
+        if doc.path is None:
+            return None
+        path = doc.path.resolve()
+        for doc_id, other in sessions.items():
+            if (
+                other.kind == "sketch"
+                and other.path is not None
+                and other.path.resolve() == path
+                and other.name == doc.name
+                and other.image_file == doc.image_file
+            ):
+                return doc_id
+        return None
+
     def register(doc: Document) -> ImportResult:
         key = (doc.kind, doc.name, hashlib.sha1(doc.data).hexdigest())
-        if doc.kind != "sketch" and key in by_content:
-            doc_id = by_content[key]
-            return _import_result(doc_id, sessions[doc_id])
-        doc_id = uuid.uuid4().hex
-        sessions[doc_id] = doc
-        if doc.kind != "sketch":
-            by_content[key] = doc_id
+        freed: list[Document] = []
+        with sessions_lock:
+            found = same_sketch(doc) if doc.kind == "sketch" else by_content.get(key)
+            if found is not None and found in sessions:
+                sessions.move_to_end(found)
+                return _import_result(found, sessions[found])
+            doc_id = uuid.uuid4().hex
+            sessions[doc_id] = doc
+            if doc.kind != "sketch":
+                by_content[key] = doc_id
+            while len(sessions) > MAX_DOCUMENTS:
+                old_id, old = sessions.popitem(last=False)
+                for k in [k for k, v in by_content.items() if v == old_id]:
+                    del by_content[k]
+                freed.append(old)
+        for old in freed:  # a computation still running on it keeps what it holds
+            old.release()
         return _import_result(doc_id, doc)
 
     @app.get("/api/sketches")
@@ -765,7 +801,7 @@ def create_app(
             raise HTTPException(404, f"Projet introuvable : {exc}") from exc
         if info.slug != slug:  # documents reading a file of the moved folder follow it
             _, new = projects.load_file(info.slug)
-            for doc in sessions.values():
+            for doc in list(sessions.values()):
                 if doc.path is not None and doc.path.is_relative_to(old):
                     doc.path = new / doc.path.relative_to(old)
         return info
