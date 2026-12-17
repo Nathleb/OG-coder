@@ -1,6 +1,7 @@
 // Undo and redo over every setting (PRJ-3). A change is recorded once the settings
 // stay still for a moment, so dragging a value counts as one step.
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { editsText } from './useShortcuts'
 
 const IDLE_MS = 400
 const MAX_STEPS = 100
@@ -50,8 +51,7 @@ export function useHistory<T>(current: T, restore: (snapshot: T) => void) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey)) return
-      const target = e.target as HTMLElement
-      if (target instanceof HTMLInputElement && target.type === 'text') return // native text undo
+      if (editsText(e.target)) return // the field's own undo of the typing
       const key = e.key.toLowerCase()
       if (key === 'z' && !e.shiftKey) {
         e.preventDefault()
