@@ -90,7 +90,7 @@ def _gray_scott_run(
     return steps % 2 == 1
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def grow(
     px: np.ndarray,
     py: np.ndarray,
@@ -105,11 +105,13 @@ def grow(
     bounds: np.ndarray,
     rate: float,
     seed: int,
+    stop: np.ndarray,
 ) -> int:
     """Differential growth: closed chains of nodes pulled towards their neighbours, pushed
     away from every other node nearer than `radius`, and split where an edge grows longer
     than `max_edge`, or at random at `rate` per edge and step. Arrays have room for len(px)
-    nodes; returns the new count."""
+    nodes; returns the new count. Returns early once `stop[0]` is set (GEN-5): nodes piled
+    in a few cells make one step take seconds."""
     np.random.seed(seed)
     x0, y0, x1, y1 = bounds[0], bounds[1], bounds[2], bounds[3]
     cap = len(px)
@@ -128,6 +130,8 @@ def grow(
             link[i] = head[r * gw + c]
             head[r * gw + c] = i
         for i in range(n):
+            if i % 256 == 0 and stop[0]:
+                return n
             a, b = prv[i], nxt[i]
             ax = 0.5 * (px[a] + px[b]) - px[i]
             ay = 0.5 * (py[a] + py[b]) - py[i]

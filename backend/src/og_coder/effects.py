@@ -21,6 +21,7 @@ from .glyphs import FONT_LABELS, font_name, glyph, text_line, wrap
 from .grids import GRIDS, draw_grid
 from .lineops import Raster, clip, contours, grid_region, hatch
 from .model import Line
+from .progress import stop_flag
 from .shading import field_from, field_params, sampled
 from .simulations import gray_scott, grow, orbit, orbit_density, pack_circles
 from .sketch import STYLES, Sheet, param, shader_style
@@ -655,24 +656,26 @@ def _growth(sheet: Sheet, p: P, rng: np.random.Generator) -> None:
     marks = sorted({round(total * (k + 1) / rings) for k in range(rings)})
     done = 0
     for mark in marks:
-        while done < mark:
-            chunk = min(25, mark - done)
-            n = grow(
-                px,
-                py,
-                nxt,
-                prv,
-                n,
-                chunk,
-                radius,
-                radius * 0.5,
-                0.3,
-                0.15 * radius,
-                bounds,
-                float(p["rate"]),
-                int(rng.integers(1 << 30)),
-            )
-            done += chunk
+        with stop_flag() as stop:  # GEN-5: a cancel or the time limit stops the kernel
+            while done < mark:
+                chunk = min(25, mark - done)
+                n = grow(
+                    px,
+                    py,
+                    nxt,
+                    prv,
+                    n,
+                    chunk,
+                    radius,
+                    radius * 0.5,
+                    0.3,
+                    0.15 * radius,
+                    bounds,
+                    float(p["rate"]),
+                    int(rng.integers(1 << 30)),
+                    stop,
+                )
+                done += chunk
         seen = np.zeros(n, bool)
         for s in range(n):
             if seen[s]:

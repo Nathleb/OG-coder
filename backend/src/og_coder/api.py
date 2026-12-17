@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import gc
 import hashlib
 import io
 import re
 import urllib.parse
 import uuid
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Literal
@@ -250,15 +251,30 @@ def _empty(drawing: Drawing) -> bool:
     return not any(len(ln) >= 2 for ln in drawing.all_lines())
 
 
+@contextlib.contextmanager
+def _no_gc() -> Iterator[None]:
+    """The cyclic garbage collector held while hundreds of thousands of lists are made: it
+    would walk the whole server's objects again and again, for lists that hold only floats."""
+    was = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if was:
+            gc.enable()
+
+
 def _flat(lines: list[Line], digits: int = 3) -> list[list[float]]:
-    """Each line as [x0, y0, x1, y1, ...], to 0.001 mm by default, all rounded at once."""
+    """Each line as [x0, y0, x1, y1, ...], to 0.001 mm by default, all rounded at once and
+    made Python floats in one call, then sliced: a dense drawing has a million numbers."""
     kept = [ln for ln in lines if len(ln) >= 2]
     if not kept:
         return []
     pts = np.concatenate(kept)
-    xy = np.round(np.column_stack([pts.real, pts.imag]), digits).ravel()
-    cuts = 2 * np.cumsum([len(ln) for ln in kept])[:-1]
-    return [part.tolist() for part in np.split(xy, cuts)]
+    with _no_gc():
+        flat = np.round(np.column_stack([pts.real, pts.imag]), digits).ravel().tolist()
+        ends = (2 * np.cumsum([len(ln) for ln in kept])).tolist()
+        return [flat[a:b] for a, b in zip([0, *ends[:-1]], ends, strict=True)]
 
 
 def _geometry(layers: list[Layer]) -> list[LayerGeometry]:
@@ -282,12 +298,13 @@ def _json(model: BaseModel) -> Response:
     return Response(model.model_dump_json(), media_type="application/json")
 
 
-def _ghosts(parts: Parts, transform: Transform) -> list[CoucheGhost]:
+def _ghosts(parts: Parts, transform: Transform, tick: Tick = no_tick) -> list[CoucheGhost]:
     """CMP-8: each couche's lines placed, simplified, and thinned past GHOST_POINTS."""
     out = []
+    ticks: Tick = lambda _stage, _fraction: tick("Statistiques", 0.8)  # noqa: E731
     for uid, layers in parts.items():
         placed = {
-            k: simplify_many([ln * transform.k + transform.t for ln in v], GHOST_TOLERANCE)
+            k: simplify_many([ln * transform.k + transform.t for ln in v], GHOST_TOLERANCE, ticks)
             for k, v in layers.items()
         }
         count = sum(len(ln) for v in placed.values() for ln in v)
@@ -850,20 +867,32 @@ def create_app(
             layers = _step_layers(out_layers, shown.lines)
             removed = _step_layers(out_layers, shown.removed)
             joined = _step_layers(out_layers, shown.joined)
+        # ARC-3: a dense drawing spends a second or two here, a tick between the parts
+        before, after = compute_stats(placed, profile), compute_stats(result.drawing, profile)
+        tick("Statistiques", 0.2)
+        geometry = _geometry(layers)
+        tick("Statistiques", 0.4)
+        removed_geometry = _geometry(removed)
+        tick("Statistiques", 0.6)
+        joined_geometry = _geometry(joined)
+        steps = [_step_summary(st) for st in result.steps]
+        tick("Statistiques", 0.8)
+        ghosts = _ghosts(src.couches, result.transform, tick)
+        tick("Statistiques", 1.0)
         return ProcessResult(
             sheet=sheet,
             placement=None if info is None else Placement(**vars(info)),
             image=view,
             bounds=None if bounds is None else _machine_bounds(bounds, profile.height),
-            before=compute_stats(placed, profile),
-            after=compute_stats(result.drawing, profile),
-            layers=_geometry(layers),
-            removed=_geometry(removed),
-            joined=_geometry(joined),
-            steps=[_step_summary(st) for st in result.steps],
+            before=before,
+            after=after,
+            layers=geometry,
+            removed=removed_geometry,
+            joined=joined_geometry,
+            steps=steps,
             step=shown.id,
             draft=draft,
-            couches=_ghosts(src.couches, result.transform),
+            couches=ghosts,
             scale=(result.transform.k.real, result.transform.k.imag),
             warnings=result.warnings,
         )
