@@ -110,3 +110,14 @@ def test_an_older_project_reads_its_input_under_its_own_name(client, tmp_path):
     # saved again, its copy moves to the new name
     client.post("/api/projects", json={"doc_id": doc["doc_id"], "slug": "ancien", "settings": {}})
     assert sorted(p.name for p in folder.iterdir()) == ["entree.svg", "project.json"]
+
+
+@pytest.mark.parametrize("kind", ["gcode", "svg"])
+def test_an_empty_drawing_is_not_exported(client, tmp_path, kind):
+    """Nothing to draw: the export is refused, and the notebook gets no entry."""
+    empty = b'<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm"></svg>'
+    doc = open_file(client, "vide.svg", empty)
+    assert client.post("/api/export/check", json={"doc_id": doc}).json()["empty"] is True
+    res = client.post(f"/api/export/{kind}", json={"doc_id": doc})
+    assert res.status_code == 422 and "vide" in res.json()["detail"]
+    assert client.get("/api/notebook").json() == []

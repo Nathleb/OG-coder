@@ -239,6 +239,15 @@ class ExportCheck(BaseModel):
 
     issues: list[GcodeIssue]
     total: int
+    empty: bool = False  # nothing to draw: the export is refused
+
+
+EMPTY = "Export refusé : le dessin est vide, il n'y a rien à tracer."
+
+
+def _empty(drawing: Drawing) -> bool:
+    """Nothing the pen would draw: the G-code would be its header alone."""
+    return not any(len(ln) >= 2 for ln in drawing.all_lines())
 
 
 def _flat(lines: list[Line], digits: int = 3) -> list[list[float]]:
@@ -910,14 +919,16 @@ def create_app(
         """The export checklist asks the validator before the user exports; the export
         itself validates again and stays the gate (EXP-5)."""
         session(req.doc_id)
-        issues = gcode_files(req, profiles.get(req.profile_id))[2]
-        return ExportCheck(issues=issues[:MAX_ISSUES], total=len(issues))
+        drawing, _, issues = gcode_files(req, profiles.get(req.profile_id))
+        return ExportCheck(issues=issues[:MAX_ISSUES], total=len(issues), empty=_empty(drawing))
 
     @app.post("/api/export/gcode", responses={422: {"model": ExportRefused}})
     def export_gcode(req: ExportRequest) -> Response:
         s = session(req.doc_id)
         profile = profiles.get(req.profile_id)
         drawing, files, issues = gcode_files(req, profile)
+        if _empty(drawing):  # a header alone, and a notebook entry for nothing
+            raise HTTPException(422, EMPTY)
         if issues:  # EXP-5: nothing is written when the validator refuses
             refused = ExportRefused(
                 message="Export refusé : le G-code ne passe pas le validateur.",
@@ -968,6 +979,8 @@ def create_app(
         s = session(req.doc_id)
         profile = profiles.get(req.profile_id)
         drawing = clean(req, profile)[1].drawing
+        if _empty(drawing):
+            raise HTTPException(422, EMPTY)
         response = Response(
             write_svg(drawing, (profile.width, profile.height)),
             media_type="image/svg+xml",

@@ -339,6 +339,7 @@ export interface ExportRefused {
 export interface ExportCheck {
   issues: GcodeIssue[]
   total: number
+  empty?: boolean // nothing to draw: the export is refused
 }
 
 async function errorMessage(res: Response): Promise<string> {
