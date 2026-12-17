@@ -546,6 +546,19 @@ export function pressureTest(body: {
   return download('/api/calibration/pressure', body, 'essai_pression.gcode')
 }
 
+/** The file name of a download: its UTF-8 form (filename*, RFC 6266) first, « cœur » kept. */
+function downloadName(disposition: string): string | null {
+  const utf8 = /filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1]
+  if (utf8) {
+    try {
+      return decodeURIComponent(utf8)
+    } catch {
+      // a malformed escape: the ASCII name below
+    }
+  }
+  return /filename="([^"]+)"/.exec(disposition)?.[1] ?? null
+}
+
 async function download(path: string, body: unknown, fallback: string): Promise<ExportOutcome> {
   const res = await fetch(path, {
     method: 'POST',
@@ -555,11 +568,10 @@ async function download(path: string, body: unknown, fallback: string): Promise<
   if (res.status === 422) {
     const data = await res.json()
     if (data.issues) return { ok: false, refused: data as ExportRefused }
-    return { ok: false, error: JSON.stringify(data.detail ?? data) }
+    return { ok: false, error: typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail ?? data) }
   }
   if (!res.ok) return { ok: false, error: await errorMessage(res) }
-  const disposition = res.headers.get('Content-Disposition') ?? ''
-  const name = /filename="([^"]+)"/.exec(disposition)?.[1] ?? fallback
+  const name = downloadName(res.headers.get('Content-Disposition') ?? '') ?? fallback
   const url = URL.createObjectURL(await res.blob())
   const a = document.createElement('a')
   a.href = url

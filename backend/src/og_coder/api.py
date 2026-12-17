@@ -7,6 +7,7 @@ import contextlib
 import hashlib
 import io
 import re
+import urllib.parse
 import uuid
 import zipfile
 from collections.abc import Callable
@@ -25,8 +26,10 @@ from .cleanup import CleanupResult, Step, Transform, placement_info, simplify_ma
 from .compose import EXAMPLES, SKETCH_PREFIX, Couche, Example, Parts, random_example, reroll
 from .documents import Document, Source, draft_settings, image_couches, load_with_limit
 from .effects import EffectSpec, effect_specs
+from .folders import SLUG_LIMIT
 from .gcode import GcodeIssue, validate_gcode, write_gcode
 from .generators import GeneratorSpec, ParamSpec
+from .glyphs import fold
 from .image import IMAGE_SUFFIXES, ImageParams, frame, load_image, load_transparent, to_jpeg
 from .importers import import_gcode, import_svg
 from .lift_target import LiftTargetResult, suggest
@@ -320,8 +323,19 @@ def _png(data_url: str | None) -> bytes | None:
 
 
 def _safe_name(name: str) -> str:
+    """A name for a file of the export, its stem short enough for any folder."""
     stem = Path(name).stem or "dessin"
-    return re.sub(r"[^\w.-]+", "_", stem)
+    return re.sub(r"[^\w.-]+", "_", stem)[:SLUG_LIMIT]
+
+
+def _attachment(stem: str, suffix: str) -> dict[str, str]:
+    """The download's name, in UTF-8 (RFC 6266) and in ASCII for older readers: the header
+    itself is latin-1, so « cœur » cannot go in it as it is."""
+    plain = re.sub(r"[^\w.-]+", "_", fold(stem), flags=re.ASCII).strip("_.") or "dessin"
+    utf8 = urllib.parse.quote(stem + suffix, safe="")
+    return {
+        "Content-Disposition": f"attachment; filename=\"{plain}{suffix}\"; filename*=UTF-8''{utf8}"
+    }
 
 
 def make_document(name: str, data: bytes, sheet_height: float) -> Document:
@@ -911,23 +925,23 @@ def create_app(
                 total=len(issues),
             )
             return Response(refused.model_dump_json(), 422, media_type="application/json")
-        record(req, s, profile, drawing, "gcode")
         stem = _safe_name(s.name)
         if len(files) == 1:
-            return Response(
-                files[0],
-                media_type="text/plain",
-                headers={"Content-Disposition": f'attachment; filename="{stem}.gcode"'},
+            response = Response(
+                files[0], media_type="text/plain", headers=_attachment(stem, ".gcode")
             )
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-            for layer, text in zip(drawing.layers, files, strict=True):
-                zf.writestr(f"{stem}_{layer.id}_{_safe_name(layer.name)}.gcode", text)
-        return Response(
-            buf.getvalue(),
-            media_type="application/zip",
-            headers={"Content-Disposition": f'attachment; filename="{stem}_calques.zip"'},
-        )
+        else:
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+                for layer, text in zip(drawing.layers, files, strict=True):
+                    zf.writestr(f"{stem}_{layer.id}_{_safe_name(layer.name)}.gcode", text)
+            response = Response(
+                buf.getvalue(),
+                media_type="application/zip",
+                headers=_attachment(stem, "_calques.zip"),
+            )
+        record(req, s, profile, drawing, "gcode")  # once the file is made, never before
+        return response
 
     @app.post("/api/calibration/pressure", responses={422: {"model": ExportRefused}})
     def pressure_test(req: PressureTest) -> Response:
@@ -946,7 +960,7 @@ def create_app(
         return Response(
             text,
             media_type="text/plain",
-            headers={"Content-Disposition": 'attachment; filename="essai_pression.gcode"'},
+            headers=_attachment("essai_pression", ".gcode"),
         )
 
     @app.post("/api/export/svg")
@@ -954,12 +968,13 @@ def create_app(
         s = session(req.doc_id)
         profile = profiles.get(req.profile_id)
         drawing = clean(req, profile)[1].drawing
-        record(req, s, profile, drawing, "svg")
-        return Response(
+        response = Response(
             write_svg(drawing, (profile.width, profile.height)),
             media_type="image/svg+xml",
-            headers={"Content-Disposition": f'attachment; filename="{_safe_name(s.name)}_og.svg"'},
+            headers=_attachment(_safe_name(s.name), "_og.svg"),
         )
+        record(req, s, profile, drawing, "svg")  # once the file is made, never before
+        return response
 
     if FRONTEND_DIST.is_dir():
         app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"), name="assets")

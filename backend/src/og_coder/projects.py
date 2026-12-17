@@ -168,10 +168,10 @@ class ProjectStore:
         names = {p.name.lower() for p in self.all()}
         base = name.strip() or "Projet"
         name, n = base, 1
-        while name.lower() in names or slugify(name).lower() in taken:
+        while name.lower() in names or slugify(base, n).lower() in taken:
             n += 1
             name = f"{base} {n}"
-        slug = slugify(name)
+        slug = slugify(base, n)
         self._folder(slug).mkdir(parents=True)
         return self._write(slug, name, input_name, data, settings, thumbnail, sketch, _now(), image)
 
