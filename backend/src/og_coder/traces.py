@@ -4,7 +4,7 @@ of the Tracés step that draw it, shared by the composition and the effects."""
 from __future__ import annotations
 
 import numpy as np
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from .generators import GeneratorChoice, zone_mask
 
@@ -15,6 +15,7 @@ class Trace(BaseModel):
     """CMP-6: what a Gris tracé couche draws: the part of its grey in a zone, a band of grey
     (GEN-4) or a colour of the image (GEN-12), traced by one or more techniques (GEN-3)."""
 
+    model_config = ConfigDict(allow_inf_nan=False)  # NaN or Infinity from the API: 422
     darker_than: float = Field(100.0, ge=0, le=100, description="GEN-4: A, %")
     lighter_than: float = Field(0.0, ge=0, le=100, description="GEN-4: B, %")
     color: str | None = Field(

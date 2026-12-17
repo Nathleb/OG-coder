@@ -30,3 +30,12 @@ the user's decision; once written in the spec (or refused), its entry here is de
   leurs résultats intermédiaires ensemble tiennent en 2 Go, les moins récemment utilisés partant
   d'abord. Un document libéré revient en rouvrant son projet, sans perdre ses réglages. Le même
   fichier rouvert, un sketch compris, retrouve son document et ce qu'il a déjà calculé.
+
+## Inputs (#44)
+
+- **ENT-3** (changed) Import d'un G-code : les G1, et les arcs G2 et G3 (centre par I et J ou
+  rayon R, cercle complet compris) suivis sur leur cercle à 0,01 mm près, tracés entre un M3 et
+  un M5 (ou sous un Z de travail) deviennent des polylignes, les G0 sont ignorés. Un mot compte
+  où qu'il soit sur sa ligne, jamais dans un commentaire ; les pouces (G20) et le mode relatif
+  (G91) sont suivis. Le fichier peut ensuite être nettoyé, réordonné, replacé et réexporté avec
+  le profil machine.

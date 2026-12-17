@@ -27,7 +27,7 @@ from typing import Literal
 
 import numpy as np
 import shapely
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from scipy.spatial import cKDTree
 from shapely import LineString
 
@@ -51,6 +51,7 @@ _ANCHOR: dict[str, tuple[float, float]] = {
 
 
 class CleanupParams(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)  # NaN or Infinity from the API: 422
     fit: bool = Field(False, description="Scale the drawing to the sheet, inside the margin")
     margin: float = Field(10.0, ge=0, description="Margin used by fit, mm")
     align: Align = Field("c", description="PLA-1: where fit puts the drawing in the margins")

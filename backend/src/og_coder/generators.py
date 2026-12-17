@@ -8,6 +8,7 @@ interface builds its settings from `spec`. The full list is `techniques.GENERATO
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
@@ -15,7 +16,7 @@ from typing import Literal
 import contourpy
 import numpy as np
 from numba import njit
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from skan import Skeleton, summarize
 from skimage import morphology
 
@@ -42,6 +43,7 @@ class ParamSpec(BaseModel):
 class GeneratorChoice(BaseModel):
     """A technique of the Tracés step and its settings (GEN-3)."""
 
+    model_config = ConfigDict(allow_inf_nan=False)  # NaN or Infinity from the API: 422
     id: str = "centerline"
     params: dict[str, ParamValue] = Field(default_factory=dict)
 
@@ -84,6 +86,15 @@ class Generator:
         return out
 
 
+def _number(value: ParamValue, default: ParamValue) -> float:
+    """A setting as a finite number; a text or a value that is not finite gives the default."""
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        num = math.nan
+    return num if math.isfinite(num) else float(default)
+
+
 def clamp_values(params: list[ParamSpec], given: dict[str, ParamValue]) -> dict[str, ParamValue]:
     """Declared parameters only, defaults filled in, numbers clamped to their bounds."""
     out: dict[str, ParamValue] = {}
@@ -95,7 +106,7 @@ def clamp_values(params: list[ParamSpec], given: dict[str, ParamValue]) -> dict[
         if p.type == "text":
             out[p.name] = str(v)[:MAX_TEXT]
             continue
-        num = float(v)
+        num = _number(v, p.default)
         if p.min is not None:
             num = max(num, p.min)
         if p.max is not None:

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from .gcode import plain_number
 from .glyphs import fold, text_line
@@ -25,6 +25,7 @@ STAIR_STEP_MM = 10.0  # stroke B: one M3 every this many mm
 
 
 class PressureTest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)  # NaN or Infinity from the API: 422
     profile_id: str | None = None
     s_min: int = Field(100, ge=0, description="S at the ends of the swell, and the first step")
     s_max: int = Field(1000, ge=0, description="S at the middle of the swell, the last step")

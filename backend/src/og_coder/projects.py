@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .cleanup import CleanupParams
 from .compose import Couche, image_couche
@@ -86,6 +86,7 @@ def image_composition(data: Any) -> Any:
 class Settings(BaseModel):
     """Everything that recomputes a document."""
 
+    model_config = ConfigDict(allow_inf_nan=False)  # NaN or Infinity from the API: 422
     profile_id: str | None = None
     cleanup: CleanupParams = Field(default_factory=CleanupParams)
     image: ImageParams = Field(default_factory=ImageParams)
@@ -324,6 +325,7 @@ class ProjectStore:
 class Preset(BaseModel):
     """PRJ-2: the user's own named settings of an image; none is shipped."""
 
+    model_config = ConfigDict(allow_inf_nan=False)  # NaN or Infinity from the API: 422
     name: str
     cleanup: CleanupParams
     image: ImageParams

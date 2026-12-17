@@ -9,7 +9,7 @@ from typing import cast
 
 import numpy as np
 from PIL import Image, ImageFilter, ImageOps
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from scipy import ndimage
 from skimage import exposure
 
@@ -19,6 +19,7 @@ IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
 
 
 class ImageParams(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)  # NaN or Infinity from the API: 422
     crop_left: float = Field(0.0, ge=0, le=95, description="ENT-5: %")
     crop_top: float = Field(0.0, ge=0, le=95, description="ENT-5: %")
     crop_right: float = Field(0.0, ge=0, le=95, description="ENT-5: %")
@@ -56,6 +57,7 @@ def load(data: bytes) -> tuple[Image.Image, Image.Image | None]:
     img: Image.Image = Image.open(io.BytesIO(data))
     img.draft(img.mode, (MAX_SIDE, MAX_SIDE))  # a large JPEG decodes at a smaller scale
     img = ImageOps.exif_transpose(img) or img
+    img = _eight_bit(img)
     if not _transparent(img):
         return _capped(img.convert("RGB")), None
     rgba = img if img.mode == "RGBA" else img.convert("RGBA")
@@ -66,6 +68,33 @@ def load(data: bytes) -> tuple[Image.Image, Image.Image | None]:
     white = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
     rgb = Image.alpha_composite(white, rgba).convert("RGB")
     return rgb, rgba if see_through else None
+
+
+def _eight_bit(img: Image.Image) -> Image.Image:
+    """A grey image of more than 8 bits (16-bit PNG or TIFF, 32-bit integer or float TIFF) as
+    8-bit grey, its range scaled: Pillow's own conversion clips it at 255, nearly all white.
+    A 16-bit grey PNG's transparent grey becomes an alpha channel."""
+    if img.mode not in ("I", "F") and not img.mode.startswith("I;16"):
+        return img
+    a = np.nan_to_num(np.asarray(img).astype(np.float32), nan=0.0, posinf=0.0, neginf=0.0)
+    low, high = (float(a.min()), float(a.max())) if a.size else (0.0, 0.0)
+    if img.mode.startswith("I;16"):
+        top, bottom = 65535.0, 0.0
+    elif img.mode == "F" and low >= 0 and high <= 1:
+        top, bottom = 1.0, 0.0
+    elif img.mode == "F" and low >= 0 and high <= 255:
+        top, bottom = 255.0, 0.0
+    elif img.mode == "I" and low >= 0 and high <= 65535:
+        top, bottom = 65535.0, 0.0  # a 16-bit grey read as 32-bit integers
+    else:
+        top, bottom = high, low
+    span = top - bottom or 1.0
+    grey = Image.fromarray(np.rint(np.clip((a - bottom) / span, 0, 1) * 255).astype(np.uint8))
+    hidden = img.info.get("transparency")
+    if isinstance(hidden, int) and img.mode != "F":
+        alpha = Image.fromarray(np.where(np.asarray(img) == hidden, 0, 255).astype(np.uint8))
+        return Image.merge("LA", (grey, alpha))
+    return grey
 
 
 def _capped(img: Image.Image) -> Image.Image:

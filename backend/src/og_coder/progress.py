@@ -44,6 +44,7 @@ class TimedOut(BaseException):
 
 
 STOPPED = (Cancelled, Stopped)  # what a computation that was cancelled can raise
+INTERRUPTIONS = (Stopped, TimedOut)  # raised into user code from outside, never its own error
 
 _current = threading.local()  # the job of the computation running in this thread
 
