@@ -24,6 +24,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from .cache import give_back
 from .calibration import PressureTest, pressure_test_gcode
 from .cleanup import CleanupResult, Step, Transform, placement_info, simplify_many
 from .compose import EXAMPLES, SKETCH_PREFIX, Couche, Example, Parts, random_example, reroll
@@ -634,6 +635,8 @@ def create_app(
                 freed.append(old)
         for old in freed:  # a computation still running on it keeps what it holds
             old.release()
+        if freed or doc.kind == "image":  # its decoding buffers are free now
+            give_back()
         return _import_result(doc_id, doc)
 
     @app.get("/api/sketches")

@@ -7,6 +7,7 @@ they belong to, so an old document's grey images and cleanups make room for the 
 
 from __future__ import annotations
 
+import ctypes
 import itertools
 import threading
 import weakref
@@ -119,6 +120,20 @@ class CacheMemory:
 
 
 MEMORY = CacheMemory()
+
+try:
+    _LIBC: ctypes.CDLL | None = ctypes.CDLL("libc.so.6")
+except OSError:  # not glibc
+    _LIBC = None
+
+
+def give_back() -> None:
+    """Hand the C heap's free memory back to the system: glibc keeps it otherwise, so the
+    buffers of an image's decoding, or a freed document, would stay in the server's RSS."""
+    if _LIBC is not None:
+        _LIBC.malloc_trim(0)
+
+
 _serials = itertools.count()
 
 
