@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import io
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+from typing import cast
 
 import numpy as np
 from PIL import Image, ImageFilter, ImageOps
 from pydantic import BaseModel, Field
 from scipy import ndimage
 from skimage import exposure
+
+from .progress import Tick, in_worker, no_tick
 
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
 
@@ -33,17 +37,48 @@ class ImageParams(BaseModel):
 
 OPAQUE = 128  # alpha from which a pixel belongs to the drawing (ENT-1)
 FILL_BLUR = 3.0  # px, the grey given to the transparent pixels
+FILL_STAGE = "Pré-traitement de l'image"
+
+
+# px, the long side an image is kept at once imported: the working image is at most 2000 px
+# (PRE-4), so a crop to half the image still has all its pixels; the project keeps the file
+MAX_SIDE = 4000
+
+
+def _transparent(img: Image.Image) -> bool:
+    return img.mode in ("RGBA", "LA", "PA") or (img.mode == "P" and "transparency" in img.info)
+
+
+def load(data: bytes) -> tuple[Image.Image, Image.Image | None]:
+    """ENT-1: the image in RGB, its transparent areas white (the colours of GEN-12,
+    sketches), and in RGBA if it has transparency (else None); both at most MAX_SIDE px on
+    their long side. Decoded once."""
+    img: Image.Image = Image.open(io.BytesIO(data))
+    img.draft(img.mode, (MAX_SIDE, MAX_SIDE))  # a large JPEG decodes at a smaller scale
+    img = ImageOps.exif_transpose(img) or img
+    if not _transparent(img):
+        return _capped(img.convert("RGB")), None
+    rgba = img if img.mode == "RGBA" else img.convert("RGBA")
+    del img
+    lowest, _ = cast(tuple[int, int], rgba.getchannel("A").getextrema())
+    see_through = lowest < 255
+    rgba = _capped(rgba)  # Pillow resizes RGBA premultiplied: hidden colours do not leak
+    white = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+    rgb = Image.alpha_composite(white, rgba).convert("RGB")
+    return rgb, rgba if see_through else None
+
+
+def _capped(img: Image.Image) -> Image.Image:
+    w, h = img.size
+    k = MAX_SIDE / max(w, h)
+    if k >= 1:
+        return img
+    return img.resize((max(1, round(w * k)), max(1, round(h * k))), Image.Resampling.LANCZOS)
 
 
 def load_transparent(data: bytes) -> Image.Image | None:
     """The image with its alpha channel, if it has transparency; None otherwise (ENT-1)."""
-    img: Image.Image = Image.open(io.BytesIO(data))
-    img = ImageOps.exif_transpose(img) or img
-    if img.mode in ("RGBA", "LA", "PA") or (img.mode == "P" and "transparency" in img.info):
-        rgba = img.convert("RGBA")
-        if np.asarray(rgba.getchannel("A")).min() < 255:
-            return rgba
-    return None
+    return load(data)[1]
 
 
 def opaque(img: Image.Image, params: ImageParams) -> np.ndarray:
@@ -53,13 +88,7 @@ def opaque(img: Image.Image, params: ImageParams) -> np.ndarray:
 
 def load_image(data: bytes) -> Image.Image:
     """RGB image; transparent areas count as white (the colours of GEN-12, sketches)."""
-    img: Image.Image = Image.open(io.BytesIO(data))
-    img = ImageOps.exif_transpose(img) or img
-    if img.mode in ("RGBA", "LA", "PA") or (img.mode == "P" and "transparency" in img.info):
-        rgba = img.convert("RGBA")
-        white = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
-        img = Image.alpha_composite(white, rgba)
-    return img.convert("RGB")
+    return load(data)[0]
 
 
 def frame(img: Image.Image, params: ImageParams) -> Image.Image:
@@ -87,18 +116,29 @@ def frame(img: Image.Image, params: ImageParams) -> Image.Image:
     return img
 
 
-def fill_transparent(img: Image.Image) -> Image.Image:
+def fill_transparent(img: Image.Image, tick: Tick = no_tick) -> Image.Image:
     """ENT-1: the grey of an RGBA image, out of the drawing where transparent: there it takes
     the grey of the nearest opaque pixel, smoothed, so the edge of the transparency makes no
-    step of grey for the techniques to draw. Done at the image's own size, before any resize
-    mixes in the colours hidden under the transparency."""
+    step of grey for the techniques to draw. Done at the image's imported size, before any
+    resize mixes in the colours hidden under the transparency."""
     grey = img.convert("RGB").convert("L")
     inside = np.asarray(img.getchannel("A")) >= OPAQUE
     if not inside.any() or inside.all():
         return grey
-    nearest = ndimage.distance_transform_edt(~inside, return_distances=False, return_indices=True)
+    # scipy lets go of the interpreter: run in a worker, a cancel stops waiting (ARC-3)
+    edt = partial(
+        ndimage.distance_transform_edt, ~inside, return_distances=False, return_indices=True
+    )
+    rows, cols = in_worker(edt, tick, FILL_STAGE, 0.0)
     values = np.asarray(grey)
-    smooth = ndimage.gaussian_filter(values[tuple(nearest)].astype(np.float32), FILL_BLUR)
+    near = values[rows, cols]
+    del rows, cols
+    tick(FILL_STAGE, 0.6)
+    blur = partial(ndimage.gaussian_filter, near, FILL_BLUR, output=np.float32)
+    del near
+    smooth = in_worker(blur, tick, FILL_STAGE, 0.6)
+    del blur
+    tick(FILL_STAGE, 0.9)
     filled = np.where(inside, values, smooth)
     return Image.fromarray(np.clip(filled, 0, 255).round().astype(np.uint8), mode="L")
 

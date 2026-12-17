@@ -20,3 +20,13 @@ the user's decision; once written in the spec (or refused), its entry here is de
   nom.
 - **TST-1** (addition) ... vitesse F strictement positive, et tous les nombres écrits sans
   exposant, que Grbl ne lit pas.
+
+## Memory and cancellation (#43)
+
+- **ENT-1** (addition) ... Une image plus grande que 4000 px sur son grand côté est ramenée à
+  4000 px à l'import, deux fois la plus grande résolution de travail (PRE-4) ; le projet garde
+  le fichier tel qu'il a été donné.
+- **ARC-8** (new) Mémoire bornée : le serveur garde les 4 derniers documents ouverts, et tous
+  leurs résultats intermédiaires ensemble tiennent en 2 Go, les moins récemment utilisés partant
+  d'abord. Un document libéré revient en rouvrant son projet, sans perdre ses réglages. Le même
+  fichier rouvert, un sketch compris, retrouve son document et ce qu'il a déjà calculé.

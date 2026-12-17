@@ -16,8 +16,10 @@ import ctypes
 import threading
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
+import numpy as np
 from pydantic import BaseModel
 
 Tick = Callable[[str, float | None], None]
@@ -44,6 +46,30 @@ class TimedOut(BaseException):
 STOPPED = (Cancelled, Stopped)  # what a computation that was cancelled can raise
 
 _current = threading.local()  # the job of the computation running in this thread
+
+# the stop flags of the compiled kernels running in each thread (see `stop_flag`)
+_flags: dict[int, list[np.ndarray]] = {}
+_flags_lock = threading.Lock()
+
+
+@contextmanager
+def stop_flag() -> Iterator[np.ndarray]:
+    """A flag for a numba kernel that lets go of the interpreter (`nogil=True`) to read in
+    its loops: it is raised when the user code of this thread is interrupted (a cancel, a
+    time limit), so that the kernel returns and the interruption, already pending, follows.
+    An exception cannot reach compiled code: without the flag the kernel runs to its end."""
+    flag = np.zeros(1, dtype=np.uint8)
+    me = threading.get_ident()
+    with _flags_lock:
+        _flags.setdefault(me, []).append(flag)
+    try:
+        yield flag
+    finally:
+        with _flags_lock:
+            mine = _flags[me]
+            mine.remove(flag)
+            if not mine:
+                del _flags[me]
 
 
 class _Interrupter:
@@ -77,6 +103,9 @@ class _Interrupter:
                 ctypes.pythonapi.PyThreadState_SetAsyncExc(
                     ctypes.c_ulong(self._thread), ctypes.py_object(self.exc)
                 )
+                with _flags_lock:  # a kernel running there returns, and meets the exception
+                    for flag in _flags.get(self._thread, []):
+                        flag[0] = 1
                 self._thread = None  # once is enough
 
 
@@ -176,3 +205,19 @@ def time_limit(seconds: float) -> Iterator[None]:
         raise TimeoutError from None
     finally:
         timer.cancel()
+
+
+_WORKERS = ThreadPoolExecutor(2, thread_name_prefix="library")
+WAIT_TICK = 0.05  # s, between two ticks while a library call runs in a worker
+
+
+def in_worker[T](call: Callable[[], T], tick: Tick, stage: str, fraction: float | None) -> T:
+    """Run a long library call that lets go of the interpreter (scipy's distance transform,
+    its filters) in a worker, ticking meanwhile: a cancel returns at once, and the call's
+    result, when it comes, is dropped."""
+    future = _WORKERS.submit(call)
+    while True:
+        try:
+            return future.result(timeout=WAIT_TICK)
+        except TimeoutError:
+            tick(stage, fraction)

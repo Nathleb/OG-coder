@@ -352,6 +352,18 @@ def chaikin(line: Line, passes: int) -> Line:
     return line
 
 
+CHAIKIN_CHUNK = 5000  # lines between two ticks of the smoothing
+
+
+def chaikin_many(lines: list[Line], passes: int, tick: Tick = no_tick) -> list[Line]:
+    """`chaikin` on every line, a tick between chunks: a cancel stops it (ARC-3)."""
+    out: list[Line] = []
+    for i in range(0, max(len(lines), 1), CHAIKIN_CHUNK):
+        tick("Lissage et simplification", None)
+        out += [chaikin(ln, passes) for ln in lines[i : i + CHAIKIN_CHUNK]]
+    return out
+
+
 def simplify(line: Line, tolerance: float) -> Line:
     if tolerance <= 0 or len(line) < 3:
         return line
@@ -592,8 +604,7 @@ def clean_lines(
     if params.smooth or params.simplify:
         # each smoothing pass doubles the points: always simplify a little after it
         tolerance = max(params.simplify, SMOOTH_SIMPLIFY_MM) if params.smooth else params.simplify
-        tick("Lissage et simplification", None)
-        lines = simplify_many([chaikin(ln, params.smooth) for ln in lines], tolerance, tick)
+        lines = simplify_many(chaikin_many(lines, params.smooth, tick), tolerance, tick)
         rec("smooth", "Lissage et simplification", lines)
     overlapped: list[Line] = []
     if params.overlap_tolerance > 0:

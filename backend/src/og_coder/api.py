@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import gc
 import hashlib
 import io
 import re
+import threading
 import urllib.parse
 import uuid
 import zipfile
-from collections.abc import Callable
+from collections import OrderedDict
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Literal
@@ -21,6 +24,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from .cache import give_back
 from .calibration import PressureTest, pressure_test_gcode
 from .cleanup import CleanupResult, Step, Transform, placement_info, simplify_many
 from .compose import EXAMPLES, SKETCH_PREFIX, Couche, Example, Parts, random_example, reroll
@@ -30,7 +34,7 @@ from .folders import SLUG_LIMIT
 from .gcode import GcodeIssue, validate_gcode, write_gcode
 from .generators import GeneratorSpec, ParamSpec
 from .glyphs import fold
-from .image import IMAGE_SUFFIXES, ImageParams, frame, load_image, load_transparent, to_jpeg
+from .image import IMAGE_SUFFIXES, ImageParams, frame, load, load_image, to_jpeg
 from .importers import import_gcode, import_svg
 from .lift_target import LiftTargetResult, suggest
 from .model import Drawing, Layer, Line, line_lengths
@@ -55,6 +59,9 @@ from .thumbs import SketchThumbs
 
 FRONTEND_DIST = Path(__file__).resolve().parents[3] / "frontend" / "dist"
 MAX_ISSUES = 50
+# open documents kept in memory, the least recently used freed past it: the interface opens
+# the project of a document the server no longer knows again (App.tsx, recover)
+MAX_DOCUMENTS = 4
 
 
 VARIANT_TOLERANCE = 0.2  # mm, thumbnail lines
@@ -250,15 +257,30 @@ def _empty(drawing: Drawing) -> bool:
     return not any(len(ln) >= 2 for ln in drawing.all_lines())
 
 
+@contextlib.contextmanager
+def _no_gc() -> Iterator[None]:
+    """The cyclic garbage collector held while hundreds of thousands of lists are made: it
+    would walk the whole server's objects again and again, for lists that hold only floats."""
+    was = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if was:
+            gc.enable()
+
+
 def _flat(lines: list[Line], digits: int = 3) -> list[list[float]]:
-    """Each line as [x0, y0, x1, y1, ...], to 0.001 mm by default, all rounded at once."""
+    """Each line as [x0, y0, x1, y1, ...], to 0.001 mm by default, all rounded at once and
+    made Python floats in one call, then sliced: a dense drawing has a million numbers."""
     kept = [ln for ln in lines if len(ln) >= 2]
     if not kept:
         return []
     pts = np.concatenate(kept)
-    xy = np.round(np.column_stack([pts.real, pts.imag]), digits).ravel()
-    cuts = 2 * np.cumsum([len(ln) for ln in kept])[:-1]
-    return [part.tolist() for part in np.split(xy, cuts)]
+    with _no_gc():
+        flat = np.round(np.column_stack([pts.real, pts.imag]), digits).ravel().tolist()
+        ends = (2 * np.cumsum([len(ln) for ln in kept])).tolist()
+        return [flat[a:b] for a, b in zip([0, *ends[:-1]], ends, strict=True)]
 
 
 def _geometry(layers: list[Layer]) -> list[LayerGeometry]:
@@ -282,12 +304,13 @@ def _json(model: BaseModel) -> Response:
     return Response(model.model_dump_json(), media_type="application/json")
 
 
-def _ghosts(parts: Parts, transform: Transform) -> list[CoucheGhost]:
+def _ghosts(parts: Parts, transform: Transform, tick: Tick = no_tick) -> list[CoucheGhost]:
     """CMP-8: each couche's lines placed, simplified, and thinned past GHOST_POINTS."""
     out = []
+    ticks: Tick = lambda _stage, _fraction: tick("Statistiques", 0.8)  # noqa: E731
     for uid, layers in parts.items():
         placed = {
-            k: simplify_many([ln * transform.k + transform.t for ln in v], GHOST_TOLERANCE)
+            k: simplify_many([ln * transform.k + transform.t for ln in v], GHOST_TOLERANCE, ticks)
             for k, v in layers.items()
         }
         count = sum(len(ln) for v in placed.values() for ln in v)
@@ -357,9 +380,8 @@ def make_document(name: str, data: bytes, sheet_height: float) -> Document:
             drawing = import_gcode(data.decode("utf-8", "replace"), sheet_height=sheet_height)
             return Document(name, "gcode", data, drawing=drawing)
         if suffix in IMAGE_SUFFIXES:
-            return Document(
-                name, "image", data, image=load_image(data), transparent=load_transparent(data)
-            )
+            image, transparent = load(data)
+            return Document(name, "image", data, image=image, transparent=transparent)
         if suffix == ".py":
             return Document(name, "sketch", data)
     except Exception as exc:  # parser errors become a readable message
@@ -393,16 +415,20 @@ def create_app(
     carnet = notebook or Notebook()
     sketches = sketch_store or SketchStore()
     thumbs = sketch_thumbs or SketchThumbs()
-    sessions: dict[str, Document] = {}
+    sessions: OrderedDict[str, Document] = OrderedDict()  # the most recently used last
     # the same file opened again (a reload, a project reopened) finds its document and its
-    # caches: nothing is recomputed. Sketches follow a file that changes: always new.
+    # caches: nothing is recomputed. A sketch is found by its file, read at each computation.
     by_content: dict[tuple[str, str, str], str] = {}
+    sessions_lock = threading.Lock()
     jobs = Jobs()
 
     def session(doc_id: str) -> Document:
-        if doc_id not in sessions:
-            raise HTTPException(404, "Document inconnu : réimportez le fichier.")
-        return sessions[doc_id]
+        with sessions_lock:
+            doc = sessions.get(doc_id)
+            if doc is None:
+                raise HTTPException(404, "Document inconnu : réimportez le fichier.")
+            sessions.move_to_end(doc_id)
+            return doc
 
     def source(req: ProcessRequest, profile: MachineProfile, tick: Tick = no_tick) -> Source:
         doc = session(req.doc_id)
@@ -573,15 +599,44 @@ def create_app(
             doc.name = doc.path.name
         return register(doc)
 
+    def same_sketch(doc: Document) -> str | None:
+        """The open document of the same sketch file with the same attached image: its code
+        is read again at each computation, so it serves the reopened one, caches included."""
+        if doc.path is None:
+            return None
+        path = doc.path.resolve()
+        for doc_id, other in sessions.items():
+            if (
+                other.kind == "sketch"
+                and other.path is not None
+                and other.path.resolve() == path
+                and other.name == doc.name
+                and other.image_file == doc.image_file
+            ):
+                return doc_id
+        return None
+
     def register(doc: Document) -> ImportResult:
         key = (doc.kind, doc.name, hashlib.sha1(doc.data).hexdigest())
-        if doc.kind != "sketch" and key in by_content:
-            doc_id = by_content[key]
-            return _import_result(doc_id, sessions[doc_id])
-        doc_id = uuid.uuid4().hex
-        sessions[doc_id] = doc
-        if doc.kind != "sketch":
-            by_content[key] = doc_id
+        freed: list[Document] = []
+        with sessions_lock:
+            found = same_sketch(doc) if doc.kind == "sketch" else by_content.get(key)
+            if found is not None and found in sessions:
+                sessions.move_to_end(found)
+                return _import_result(found, sessions[found])
+            doc_id = uuid.uuid4().hex
+            sessions[doc_id] = doc
+            if doc.kind != "sketch":
+                by_content[key] = doc_id
+            while len(sessions) > MAX_DOCUMENTS:
+                old_id, old = sessions.popitem(last=False)
+                for k in [k for k, v in by_content.items() if v == old_id]:
+                    del by_content[k]
+                freed.append(old)
+        for old in freed:  # a computation still running on it keeps what it holds
+            old.release()
+        if freed or doc.kind == "image":  # its decoding buffers are free now
+            give_back()
         return _import_result(doc_id, doc)
 
     @app.get("/api/sketches")
@@ -749,7 +804,7 @@ def create_app(
             raise HTTPException(404, f"Projet introuvable : {exc}") from exc
         if info.slug != slug:  # documents reading a file of the moved folder follow it
             _, new = projects.load_file(info.slug)
-            for doc in sessions.values():
+            for doc in list(sessions.values()):
                 if doc.path is not None and doc.path.is_relative_to(old):
                     doc.path = new / doc.path.relative_to(old)
         return info
@@ -851,20 +906,32 @@ def create_app(
             layers = _step_layers(out_layers, shown.lines)
             removed = _step_layers(out_layers, shown.removed)
             joined = _step_layers(out_layers, shown.joined)
+        # ARC-3: a dense drawing spends a second or two here, a tick between the parts
+        before, after = compute_stats(placed, profile), compute_stats(result.drawing, profile)
+        tick("Statistiques", 0.2)
+        geometry = _geometry(layers)
+        tick("Statistiques", 0.4)
+        removed_geometry = _geometry(removed)
+        tick("Statistiques", 0.6)
+        joined_geometry = _geometry(joined)
+        steps = [_step_summary(st) for st in result.steps]
+        tick("Statistiques", 0.8)
+        ghosts = _ghosts(src.couches, result.transform, tick)
+        tick("Statistiques", 1.0)
         return ProcessResult(
             sheet=sheet,
             placement=None if info is None else Placement(**vars(info)),
             image=view,
             bounds=None if bounds is None else _machine_bounds(bounds, profile.height),
-            before=compute_stats(placed, profile),
-            after=compute_stats(result.drawing, profile),
-            layers=_geometry(layers),
-            removed=_geometry(removed),
-            joined=_geometry(joined),
-            steps=[_step_summary(st) for st in result.steps],
+            before=before,
+            after=after,
+            layers=geometry,
+            removed=removed_geometry,
+            joined=joined_geometry,
+            steps=steps,
             step=shown.id,
             draft=draft,
-            couches=_ghosts(src.couches, result.transform),
+            couches=ghosts,
             scale=(result.transform.k.real, result.transform.k.imag),
             warnings=result.warnings,
         )
