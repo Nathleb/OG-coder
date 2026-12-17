@@ -159,3 +159,13 @@ def test_a_step_abandoned_once_is_not_kept_for_the_same_input(monkeypatch):
     assert doc.cleaned(src, params, SHEET).skipped
     monkeypatch.setattr(cleanup, "STEP_BUDGET", 10.0)
     assert doc.cleaned(src, params, SHEET).skipped == []
+
+
+@pytest.mark.parametrize("mode, dtype", [("I;16", "<u2"), ("I;16B", ">u2")])
+def test_a_16_bit_grey_image_keeps_its_greys(mode, dtype):
+    """ENT-1: a 16-bit grey ramp reads as the same ramp, not clipped to nearly white."""
+    ramp = np.linspace(0, 65535, 256 * 4).astype(dtype)
+    data = _png(Image.frombytes(mode, (256, 4), ramp.tobytes()))
+    grey = np.asarray(load_image(data).convert("L"), dtype=float) / 255
+    assert abs(grey.mean() - 0.5) < 0.01
+    assert grey.min() == 0 and grey.max() == 1
