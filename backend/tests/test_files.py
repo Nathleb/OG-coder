@@ -2,11 +2,15 @@
 or a project gives a download, a notebook entry and a project folder, and saving a project
 never loses its input."""
 
+import base64
+import io
+import json
 from pathlib import Path
 from urllib.parse import unquote
 
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from og_coder.api import create_app
 from og_coder.notebook import Notebook
@@ -66,3 +70,43 @@ def test_any_project_name_becomes_a_project(client, tmp_path, name):
         assert len(folder) <= 60
         assert folder.split(".")[0].lower() not in {"con", "nul", "com1", "lpt9"}
         assert not folder.endswith((".", " "))
+
+
+def png(width: int, height: int) -> bytes:
+    buf = io.BytesIO()
+    Image.new("L", (width, height), 128).save(buf, "PNG")
+    return buf.getvalue()
+
+
+def test_an_input_named_like_the_thumbnail_is_kept(client):
+    """PRJ-1: the input copy never shares a name with the project's own files."""
+    doc = open_file(client, "apercu.png", png(150, 100))
+    thumbnail = "data:image/png;base64," + base64.b64encode(png(10, 10)).decode()
+    saved = client.post(
+        "/api/projects",
+        json={"doc_id": doc, "name": "p", "settings": {}, "thumbnail": thumbnail},
+    ).json()
+    opened = client.post(f"/api/projects/{saved['slug']}/open").json()
+    assert opened["document"]["name"] == "apercu.png"
+    assert opened["document"]["size"] == [150, 100]
+
+
+def test_an_older_project_reads_its_input_under_its_own_name(client, tmp_path):
+    folder = tmp_path / "projects" / "ancien"
+    folder.mkdir(parents=True)
+    (folder / "dessin.svg").write_bytes(SVG)
+    project = {
+        "name": "Ancien",
+        "input": "dessin.svg",
+        "settings": {},
+        "created": "",
+        "updated": "",
+    }
+    (folder / "project.json").write_text(json.dumps(project))
+    opened = client.post("/api/projects/ancien/open")
+    assert opened.status_code == 200, opened.text
+    doc = opened.json()["document"]
+    assert doc["name"] == "dessin.svg" and doc["layers"] == 1
+    # saved again, its copy moves to the new name
+    client.post("/api/projects", json={"doc_id": doc["doc_id"], "slug": "ancien", "settings": {}})
+    assert sorted(p.name for p in folder.iterdir()) == ["entree.svg", "project.json"]
