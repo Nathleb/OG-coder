@@ -25,6 +25,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import math
 import traceback
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -521,11 +522,22 @@ def sketch_values(sketch: LoadedSketch, given: dict[str, ParamValue]) -> dict[st
     return clamp_values(sketch.params, given)
 
 
+def seed_value(values: dict[str, ParamValue] | None) -> int:
+    """GNR-3: the seed of the settings, a whole number from 0; a text or a value that is not
+    finite gives 1."""
+    seed = (values or {}).get(SEED_PARAM, 1)
+    try:
+        num = float(seed)
+    except (TypeError, ValueError):
+        num = 1.0
+    return max(0, int(num)) if math.isfinite(num) else 1
+
+
 def run_sketch(
     sketch: LoadedSketch, given: dict[str, ParamValue], sheet: Sheet, filename: str
 ) -> Drawing:
     values = sketch_values(sketch, given)
-    rng = np.random.default_rng(int(given.get(SEED_PARAM, 1)))
+    rng = np.random.default_rng(seed_value(given))
     try:
         sketch.draw(sheet, values, rng)
     except INTERRUPTIONS:

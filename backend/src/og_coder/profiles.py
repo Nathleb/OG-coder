@@ -6,10 +6,11 @@ import json
 import os
 from pathlib import Path
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class MachineProfile(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)  # NaN or Infinity from the API: 422
     id: str = "cdlc-1035"
     name: str = "CDLC 1035 (Grbl 1.1f, servo)"
     width: float = Field(300.0, gt=0, description="Work area X in mm ($130)")

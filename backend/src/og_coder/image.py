@@ -9,7 +9,7 @@ from typing import cast
 
 import numpy as np
 from PIL import Image, ImageFilter, ImageOps
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from scipy import ndimage
 from skimage import exposure
 
@@ -19,6 +19,7 @@ IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
 
 
 class ImageParams(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)  # NaN or Infinity from the API: 422
     crop_left: float = Field(0.0, ge=0, le=95, description="ENT-5: %")
     crop_top: float = Field(0.0, ge=0, le=95, description="ENT-5: %")
     crop_right: float = Field(0.0, ge=0, le=95, description="ENT-5: %")

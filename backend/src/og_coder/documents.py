@@ -19,7 +19,7 @@ from typing import Literal, NamedTuple
 
 import numpy as np
 from PIL import Image
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from .cache import Lru
 from .cleanup import (
@@ -50,13 +50,13 @@ from .lineops import grid_region
 from .model import Drawing, Line
 from .progress import INTERRUPTIONS, Tick, interruptible, no_tick, time_limit
 from .sketch import (
-    SEED_PARAM,
     LoadedSketch,
     Sheet,
     SketchError,
     code_version,
     load_sketch,
     run_sketch,
+    seed_value,
     sketch_error,
     sketch_values,
 )
@@ -73,6 +73,7 @@ class Pen(BaseModel):
     whether the preview shows it (APE-3). Not used by the computation; unset, the preview
     picks a colour and the width of its view."""
 
+    model_config = ConfigDict(allow_inf_nan=False)  # NaN or Infinity from the API: 422
     color: str | None = Field(None, pattern=r"^#[0-9a-fA-F]{6}$")
     width: float | None = Field(None, gt=0, le=20, description="tip width, mm")
     hidden: bool = Field(False, description="APE-3: left out of the preview, not the export")
@@ -227,10 +228,6 @@ SketchCode = Callable[[str], bytes]  # file name of a sketch of the folder -> it
 
 def _no_sketches(name: str) -> bytes:
     raise KeyError(name)
-
-
-def _seed(values: dict[str, ParamValue] | None) -> int:
-    return int((values or {}).get(SEED_PARAM, 1))
 
 
 @dataclass
@@ -404,7 +401,7 @@ class Document:
             gray=gray,
             rect=rect,
             image_key=image_key,
-            seed=_seed(values),
+            seed=seed_value(values),
             sketch_code=sketch_code,
             colors=_colors(composition),
             paper=placement(page, cleanup, sheet).scale if cleanup else 1.0,
@@ -684,7 +681,7 @@ class Document:
             gray=gray,
             rect=image_frame,
             image_key=image_key,
-            seed=_seed(sketch),
+            seed=seed_value(sketch),
             sketch_code=sketch_code,
             colors=_colors(couches),
             paper=placement(image_frame, cleanup, sheet).scale if cleanup else 1.0,

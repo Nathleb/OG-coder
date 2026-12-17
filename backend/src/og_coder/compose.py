@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 import numpy as np
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .generators import ParamSpec, ParamValue, clamp_values
 from .lineops import Region, clip, region_raster, silhouette
@@ -43,11 +43,13 @@ MAX_SHIFT = 2000.0  # mm, a couche's position either way
 class Step(BaseModel):
     """An effect or a modifier and its settings."""
 
+    model_config = ConfigDict(allow_inf_nan=False)  # NaN or Infinity from the API: 422
     id: str
     params: dict[str, ParamValue] = Field(default_factory=dict)
 
 
 class Couche(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)  # NaN or Infinity from the API: 422
     uid: str = "1"  # stable id, part of the couche's seed so that reordering keeps drawings
     name: str = ""  # its output layer's name when set
     effect: Step = Field(default_factory=lambda: Step(id=SELF))

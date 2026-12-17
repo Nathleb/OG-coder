@@ -19,8 +19,10 @@ from pathlib import Path
 from typing import Literal
 
 import numpy as np
-from fastapi import FastAPI, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, Response
+from fastapi import FastAPI, HTTPException, Query, Request, UploadFile
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -409,6 +411,14 @@ def create_app(
     sketch_thumbs: SketchThumbs | None = None,
 ) -> FastAPI:
     app = FastAPI(title="OG-coder")
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid(_: Request, exc: RequestValidationError) -> JSONResponse:
+        """422 as FastAPI gives it, without the value received: a NaN or an Infinity in the
+        request would make the answer itself fail to encode (a 500)."""
+        errors = [{k: v for k, v in e.items() if k != "input"} for e in exc.errors()]
+        return JSONResponse({"detail": jsonable_encoder(errors)}, status_code=422)
+
     profiles = store or ProfileStore()
     projects = project_store or ProjectStore()
     presets = preset_store or PresetStore()
