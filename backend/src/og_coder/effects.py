@@ -406,6 +406,12 @@ def _paths(sheet: Sheet, p: P) -> list[Line]:
     ]
 
 
+# a negative spacing can cancel a letter's width: the text still moves on by a tenth of its
+# size, and an effect places at most this many letters
+MIN_ADVANCE = 0.1
+MAX_GLYPHS = 50_000
+
+
 def _text_path(sheet: Sheet, p: P, rng: np.random.Generator) -> None:
     sheet.solid = False  # a letter masks with its strokes, an O is not a disc
     from .glyphs import clean
@@ -414,24 +420,23 @@ def _text_path(sheet: Sheet, p: P, rng: np.random.Generator) -> None:
     text = clean(str(p["text"])).replace("\n", " ") or " "
     gap = float(p["tracking"])
     frame = _frame(sheet, float(p["margin"]))
+    limit = MAX_GLYPHS if p["repeat"] else min(len(text), MAX_GLYPHS)
     i = 0
     for path in _paths(sheet, p):
         seg = np.abs(np.diff(path))
         s_at = np.concatenate([[0.0], np.cumsum(seg)])
         s = 0.0
-        while True:
+        while i < limit:
             ch = text[i % len(text)]
             advance = glyph(font, ch)[1] * size
             mid = s + advance / 2
             if mid > s_at[-1]:
                 break
-            if not p["repeat"] and i >= len(text):
-                return
             k = min(int(np.searchsorted(s_at, mid)), len(path) - 1)
             a = max(k - 1, 0)
             tangent = path[k] - path[a] if k != a else path[1] - path[0]
             _place(sheet, font, ch, complex(path[k]), size, float(np.angle(tangent)))
-            s += advance + gap
+            s += max(advance + gap, MIN_ADVANCE * size)
             i += 1
     sheet._layers = {k: clip(v, _in_frame(frame)) for k, v in sheet._layers.items()}
 
@@ -527,7 +532,7 @@ def _text_wall(sheet: Sheet, p: P, rng: np.random.Generator) -> None:
     i = 0
     for y in np.arange(y0 + lead / 2, y1, lead):
         x = x0
-        while x < x1:
+        while x < x1 and i < MAX_GLYPHS:
             ch = text[i % len(text)]
             i += 1
             g = float(shade(np.array([x + size / 3]), np.array([y]))[0])
@@ -541,7 +546,7 @@ def _text_wall(sheet: Sheet, p: P, rng: np.random.Generator) -> None:
                 sheet.line(ln)
                 for k in range(1, passes):
                     sheet.line(offset(ln, 0.25 * k * (1 if k % 2 else -1)))
-            x += advance * local + float(p["tracking"])
+            x += max(advance * local + float(p["tracking"]), MIN_ADVANCE * local)
 
 
 # --- simulations -----------------------------------------------------------------------------
