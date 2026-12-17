@@ -12,6 +12,7 @@ import math
 
 from pydantic import BaseModel, Field
 
+from .gcode import plain_number
 from .glyphs import fold, text_line
 from .model import Line
 from .profiles import MachineProfile
@@ -53,8 +54,8 @@ def pressure_test_gcode(test: PressureTest, profile: MachineProfile) -> str:
     """The G-code of the pressure test, for this machine profile (machine space, Y up)."""
     lo, hi = sorted(min(max(s, 0), profile.servo_max) for s in (test.s_min, test.s_max))
     feed = test.feed or profile.feed
-    f = f"F{feed:g}"
-    dwell = f"G4 P{profile.servo_dwell:g}"
+    f = f"F{plain_number(feed)}"
+    dwell = f"G4 P{plain_number(profile.servo_dwell)}"
     w, h = profile.width, profile.height
     length = max(10.0, min(STROKE_MM, w - 2 * MARGIN_MM - 2 * LABEL_MM))
     x_label = max(0.0, (w - length - 2 * LABEL_MM) / 2)

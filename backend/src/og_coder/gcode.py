@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+import numpy as np
 from pydantic import BaseModel
 
 from .model import Layer
@@ -16,16 +17,22 @@ def _num(v: float) -> str:
     return f"{v:.3f}"
 
 
+def plain_number(v: float) -> str:
+    """A feed or a dwell as a plain number, however large or small: Grbl reads no exponent,
+    and rounding a tiny positive value to 0 would make it invalid."""
+    return np.format_float_positional(v, trim="-")
+
+
 def write_gcode(layers: list[Layer], profile: MachineProfile) -> str:
     """Layers in page coordinates (mm, Y down) to G-code in machine coordinates (Y up)."""
     h = profile.height
-    dwell = f"G4 P{profile.servo_dwell:g}"
+    dwell = f"G4 P{plain_number(profile.servo_dwell)}"
     out = ["G21", "G90", profile.pen_up, dwell]
     for index, layer in enumerate(layers, start=1):
         out.append(f"(LAYER {index})")
         # a layer may set its own servo angle (pen pressure) and drawing speed
         pen_down = profile.pen_down if layer.servo is None else f"M3 S{layer.servo}"
-        feed = f"F{profile.feed if layer.feed is None else layer.feed:g}"
+        feed = f"F{plain_number(profile.feed if layer.feed is None else layer.feed)}"
         for line in layer.lines:
             if len(line) < 2:
                 continue
@@ -49,6 +56,7 @@ _WORD = re.compile(r"([A-Z])\s*([-+]?(?:\d+\.?\d*|\.\d+))")
 _ALLOWED_G = {0, 1, 4, 21, 90}
 _ALLOWED_M = {0, 3, 5}
 _ALLOWED_LETTERS = set("GMXYFPS")
+_EXPONENT = re.compile(r"\d\.?\d*E[-+]?\d")
 
 
 def validate_gcode(text: str, profile: MachineProfile) -> list[GcodeIssue]:
@@ -72,6 +80,9 @@ def validate_gcode(text: str, profile: MachineProfile) -> list[GcodeIssue]:
             continue
         letters = {letter: float(v) for letter, v in words}
         unknown = {letter for letter, _ in words} - _ALLOWED_LETTERS
+        if _EXPONENT.search(code):  # 1E2 reads as the word E2: say what it is
+            add(n, "TST-1", "nombre écrit avec un exposant, que Grbl ne lit pas")
+            unknown -= {"E"}
         if unknown:
             add(n, "TST-1", f"mot hors du profil : {', '.join(sorted(unknown))}")
         if "M" in letters:
