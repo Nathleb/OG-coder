@@ -38,6 +38,7 @@ from pydantic import BaseModel
 from .folders import projects_dir, slugify
 from .generators import ParamSpec, ParamValue, clamp_values
 from .model import Drawing, Layer, LayerPen, Line
+from .progress import INTERRUPTIONS
 from .techniques import GENERATORS
 
 SKETCH_DIR = "Sketches"
@@ -503,7 +504,9 @@ def load_sketch(code: str, filename: str) -> LoadedSketch:
     try:
         # the user's own file, run like any script they start themselves
         exec(compile(code, filename, "exec"), namespace)
-    except Exception as exc:
+    except INTERRUPTIONS:
+        raise
+    except BaseException as exc:  # SystemExit, KeyboardInterrupt too: the sketch's own
         raise sketch_error(exc, filename) from exc
     draw = namespace.get("draw")
     if not callable(draw):
@@ -525,7 +528,9 @@ def run_sketch(
     rng = np.random.default_rng(int(given.get(SEED_PARAM, 1)))
     try:
         sketch.draw(sheet, values, rng)
-    except Exception as exc:
+    except INTERRUPTIONS:
+        raise
+    except BaseException as exc:  # SystemExit, KeyboardInterrupt too: the sketch's own
         raise sketch_error(exc, filename) from exc
     return sheet.drawing()
 

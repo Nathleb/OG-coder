@@ -48,7 +48,7 @@ from .generators import GeneratorChoice, ParamSpec, ParamValue, clamp_values
 from .image import ImageParams, fill_transparent, frame, opaque, preprocess, to_jpeg, to_png
 from .lineops import grid_region
 from .model import Drawing, Line
-from .progress import Tick, interruptible, no_tick, time_limit
+from .progress import INTERRUPTIONS, Tick, interruptible, no_tick, time_limit
 from .sketch import (
     SEED_PARAM,
     LoadedSketch,
@@ -583,9 +583,9 @@ class Document:
     ) -> Drawn:
         try:
             loaded.draw(sheet, values, rng)
-        except SketchError:
+        except (SketchError, *INTERRUPTIONS):
             raise
-        except Exception as exc:
+        except BaseException as exc:  # SystemExit, KeyboardInterrupt too: the sketch's own
             raise sketch_error(exc, name) from exc
         return Drawn(
             dict(sheet._layers), dict(sheet._names), sheet.region, sheet.solid, dict(sheet._pens)
