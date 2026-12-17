@@ -25,13 +25,16 @@ function InfoButton({ open, onToggle, label }: { open: boolean; onToggle: () => 
   )
 }
 
-/** A number typed with a decimal comma or point, shown with a comma; the arrow keys step it. */
+/** A number typed with a decimal comma or point, shown with a comma; the arrow keys step it.
+ * A typed value is kept within min and max (and whole when `integer`): the field shows it
+ * once left or validated with Entrée. */
 export function NumberInput(props: {
   value: number
   onChange: (v: number) => void
   step?: number
   min?: number
   max?: number
+  integer?: boolean
   id?: string
   label?: string
   className?: string
@@ -39,7 +42,8 @@ export function NumberInput(props: {
   const [draft, setDraft] = useState<string | null>(null)
   const step = props.step ?? 1
   const digits = Math.max(decimals(step), 2)
-  const clamp = (v: number) => Math.min(props.max ?? Infinity, Math.max(props.min ?? -Infinity, v))
+  const clamp = (v: number) =>
+    Math.min(props.max ?? Infinity, Math.max(props.min ?? -Infinity, props.integer ? Math.round(v) : v))
   return (
     <input
       id={props.id}
@@ -53,7 +57,7 @@ export function NumberInput(props: {
       onChange={(e) => {
         setDraft(e.target.value)
         const v = parseNumber(e.target.value)
-        if (v !== null) props.onChange(v)
+        if (v !== null) props.onChange(clamp(v))
       }}
       onBlur={() => setDraft(null)}
       onKeyDown={(e) => {
@@ -80,6 +84,7 @@ export function NumberField(props: {
   help?: string
   slider?: boolean // false: number only, even with a known range
   note?: string // a short equivalent shown beside the slider, e.g. a size in mm
+  integer?: boolean // a whole number (an int setting of the API)
 }) {
   const id = useId()
   const [open, setOpen] = useState(false)
@@ -99,7 +104,15 @@ export function NumberField(props: {
         <label htmlFor={id}>{props.label}</label>
         {props.help && <InfoButton open={open} onToggle={() => setOpen((o) => !o)} label={props.label} />}
         <span className="input-unit">
-          <NumberInput id={id} value={props.value} step={step} min={min} max={max} onChange={commit} />
+          <NumberInput
+            id={id}
+            value={props.value}
+            step={step}
+            min={min}
+            max={max}
+            integer={props.integer}
+            onChange={commit}
+          />
           {props.unit && <small>{props.unit}</small>}
         </span>
       </div>
@@ -234,7 +247,7 @@ export function SeedField(props: { label: string; value: number; max: number; on
         <label htmlFor={id}>{props.label}</label>
         {props.help && <InfoButton open={open} onToggle={() => setOpen((o) => !o)} label={props.label} />}
         <span className="input-unit seed">
-          <NumberInput id={id} value={props.value} step={1} min={0} max={props.max} onChange={(v) => props.onChange(Math.round(v))} />
+          <NumberInput id={id} value={props.value} step={1} min={0} max={props.max} integer onChange={props.onChange} />
           <DiceButton onClick={() => props.onChange(Math.floor(Math.random() * (props.max + 1)))} />
         </span>
       </div>
