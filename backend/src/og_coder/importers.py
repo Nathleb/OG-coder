@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import cmath
 import io
+import math
 import re
 
 import numpy as np
@@ -26,18 +28,58 @@ def import_svg(text: str) -> Drawing:
     return Drawing(layers)
 
 
-_COMMENT = re.compile(r"\(.*?\)|;.*$")
+_COMMENT = re.compile(r"\(.*?\)|;.*$", re.MULTILINE)
 _WORD = re.compile(r"([A-Z])\s*([-+]?(?:\d+\.?\d*|\.\d+))")
 _LAYER_COMMENT = re.compile(r"\(\s*LAYER\s+([^)]*)\)", re.IGNORECASE)
+_SPINDLE_ON = re.compile(r"M\s*0*[34](?![\d.])")
+ARC_TOLERANCE = 0.01  # mm, the largest gap between an arc and its chords
+MAX_ARC_POINTS = 10_000
+
+
+def _arc(
+    start: complex, end: complex, clockwise: bool, offset: complex | None, radius: float | None
+) -> list[complex]:
+    """The points of a G2 (clockwise) or G3 arc after its start, machine coordinates (Y up):
+    its centre at `offset` from the start (I, J) or found from its radius (R, negative for
+    more than half a turn), as Grbl does. Same start and end with I, J is a full circle."""
+    chord = end - start
+    if offset is None:
+        if radius is None or chord == 0:
+            return [end]
+        squared = 4 * radius * radius - abs(chord) ** 2
+        h = -math.sqrt(max(squared, 0.0)) / abs(chord)
+        if not clockwise:
+            h = -h
+        if radius < 0:
+            h = -h
+        offset = 0.5 * chord * (1 + 1j * h)
+    centre = start + offset
+    r0, r1 = abs(start - centre), abs(end - centre)
+    if r0 == 0:
+        return [end]
+    a0, a1 = cmath.phase(start - centre), cmath.phase(end - centre)
+    sweep = a1 - a0
+    if clockwise:
+        if sweep >= -1e-9:
+            sweep -= 2 * math.pi
+    elif sweep <= 1e-9:
+        sweep += 2 * math.pi
+    step = 2 * math.acos(max(1 - ARC_TOLERANCE / max(r0, r1), -1.0))
+    n = min(max(math.ceil(abs(sweep) / step), 1), MAX_ARC_POINTS)
+    t = [k / n for k in range(1, n)]
+    points = [centre + (r0 + (r1 - r0) * f) * cmath.exp(1j * (a0 + sweep * f)) for f in t]
+    return [*points, end]
 
 
 def import_gcode(text: str, sheet_height: float, z_work: float = 0.0) -> Drawing:
-    """G1 moves drawn between M3 and M5 (or at Z <= z_work) become polylines; G0 is ignored.
+    """G1 moves and G2/G3 arcs drawn between M3 and M5 (or at Z <= z_work) become polylines;
+    G0 is ignored. Words are read anywhere on a line, comments left out; G20/G21 (inches,
+    mm) and G90/G91 (absolute, relative) are followed.
 
     Machine coordinates (Y up) are converted to page coordinates with the
     sheet height of the machine profile.
     """
-    uses_spindle = re.search(r"^\s*M0?3\b", text, re.MULTILINE | re.IGNORECASE) is not None
+    uses_spindle = _SPINDLE_ON.search(_COMMENT.sub("", text.upper())) is not None
     layers: list[Layer] = []
     current_layer = Layer(1, "Calque 1")
     x = y = 0.0
@@ -93,7 +135,7 @@ def import_gcode(text: str, sheet_height: float, z_work: float = 0.0) -> Drawing
                 elif m in (5, 2, 30):
                     spindle_on = False
                     flush()
-            elif letter in "XYZ":
+            elif letter in "XYZIJR":
                 coords[letter] = num * scale
         if not coords:
             continue
@@ -104,8 +146,16 @@ def import_gcode(text: str, sheet_height: float, z_work: float = 0.0) -> Drawing
         moved = (nx, ny) != (x, y)
         if motion == 0 or not pen_down():
             flush()
+        elif motion in (2, 3) and (moved or "I" in coords or "J" in coords):
+            if poly is None:
+                poly = [complex(x, y)]
+            offset = (
+                complex(coords.get("I", 0.0), coords.get("J", 0.0))
+                if "I" in coords or "J" in coords
+                else None
+            )
+            poly.extend(_arc(complex(x, y), complex(nx, ny), motion == 2, offset, coords.get("R")))
         elif moved:
-            # G1 and arcs (approximated by their end point) while the pen is down.
             if poly is None:
                 poly = [complex(x, y)]
             poly.append(complex(nx, ny))

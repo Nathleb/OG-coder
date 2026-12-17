@@ -1,6 +1,7 @@
 """TST-1: the validator refuses what could harm the machine or the sheet."""
 
 import numpy as np
+import pytest
 
 from og_coder.gcode import validate_gcode, write_gcode
 from og_coder.importers import import_gcode
@@ -79,3 +80,19 @@ def test_stats_count_the_gcode_lines():
     total = compute_stats(Drawing(layers), PROFILE).total
     assert total.gcode_lines == write_gcode(layers, PROFILE).count("\n")
     assert total.segments == 8
+
+
+def test_gcode_import_draws_arcs_and_reads_m3_anywhere_on_a_line():
+    """ENT-3: G2/G3 arcs follow their circle (I, J or R; a full circle in one G2), M3 counts
+    wherever it stands on its line, and not inside a comment."""
+    text = (
+        "(pen up with M3 in a comment) ; M3\n"
+        "G21 G90\nG0 X10 Y20\nS1000 M3\nG2 X10 Y20 I10 J0 F500\nM5\n"
+        "G0 X0 Y0\nG1 F500 M3\nG3 X20 Y0 R10\nM5\n"
+    )
+    circle, half = import_gcode(text, sheet_height=PROFILE.height).all_lines()
+    centre = 20 + 1j * (PROFILE.height - 20)
+    np.testing.assert_allclose(np.abs(circle - centre), 10, atol=1e-6)
+    assert circle.real.max() > 29.99 and len(circle) > 50
+    # counter-clockwise from (0, 0) to (20, 0): under the chord in machine coordinates
+    assert PROFILE.height - half.imag.max() == pytest.approx(-10, abs=0.01)
