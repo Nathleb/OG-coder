@@ -167,8 +167,8 @@ export function ExportPanel(props: {
               <p className="small">
                 {props.hidden.length > 1 ? 'Ces calques sont masqués' : 'Ce calque est masqué'} dans l'aperçu, mais{' '}
                 {props.hidden.length > 1 ? 'seront tracés' : 'sera tracé'} : {props.hidden.map((la) => la.name).join(', ')}.
-                Pour ne pas {props.hidden.length > 1 ? 'les' : 'le'} tracer, retirez {props.hidden.length > 1 ? 'leurs' : 'ses'}{' '}
-                couches, ou exportez un fichier par calque et laissez le sien de côté.
+                Pour ne pas {props.hidden.length > 1 ? 'les' : 'le'} tracer, exportez un fichier par calque et laissez{' '}
+                {props.hidden.length > 1 ? 'les leurs' : 'le sien'} de côté.
               </p>
               <button onClick={() => props.onShowLayers(props.hidden.map((la) => la.id))}>
                 {props.hidden.length > 1 ? 'Les afficher' : "L'afficher"}
