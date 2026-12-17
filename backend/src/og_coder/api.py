@@ -30,7 +30,7 @@ from .folders import SLUG_LIMIT
 from .gcode import GcodeIssue, validate_gcode, write_gcode
 from .generators import GeneratorSpec, ParamSpec
 from .glyphs import fold
-from .image import IMAGE_SUFFIXES, ImageParams, frame, load_image, load_transparent, to_jpeg
+from .image import IMAGE_SUFFIXES, ImageParams, frame, load, load_image, to_jpeg
 from .importers import import_gcode, import_svg
 from .lift_target import LiftTargetResult, suggest
 from .model import Drawing, Layer, Line, line_lengths
@@ -357,9 +357,8 @@ def make_document(name: str, data: bytes, sheet_height: float) -> Document:
             drawing = import_gcode(data.decode("utf-8", "replace"), sheet_height=sheet_height)
             return Document(name, "gcode", data, drawing=drawing)
         if suffix in IMAGE_SUFFIXES:
-            return Document(
-                name, "image", data, image=load_image(data), transparent=load_transparent(data)
-            )
+            image, transparent = load(data)
+            return Document(name, "image", data, image=image, transparent=transparent)
         if suffix == ".py":
             return Document(name, "sketch", data)
     except Exception as exc:  # parser errors become a readable message

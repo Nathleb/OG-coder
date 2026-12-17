@@ -16,6 +16,7 @@ import ctypes
 import threading
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
 from pydantic import BaseModel
@@ -176,3 +177,19 @@ def time_limit(seconds: float) -> Iterator[None]:
         raise TimeoutError from None
     finally:
         timer.cancel()
+
+
+_WORKERS = ThreadPoolExecutor(2, thread_name_prefix="library")
+WAIT_TICK = 0.05  # s, between two ticks while a library call runs in a worker
+
+
+def in_worker[T](call: Callable[[], T], tick: Tick, stage: str, fraction: float | None) -> T:
+    """Run a long library call that lets go of the interpreter (scipy's distance transform,
+    its filters) in a worker, ticking meanwhile: a cancel returns at once, and the call's
+    result, when it comes, is dropped."""
+    future = _WORKERS.submit(call)
+    while True:
+        try:
+            return future.result(timeout=WAIT_TICK)
+        except TimeoutError:
+            tick(stage, fraction)

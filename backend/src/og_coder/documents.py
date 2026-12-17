@@ -349,9 +349,9 @@ class Document:
         assert isinstance(result, CleanupResult)
         return result
 
-    def gray(self, params: ImageParams) -> tuple[str, np.ndarray]:
+    def gray(self, params: ImageParams, tick: Tick = no_tick) -> tuple[str, np.ndarray]:
         assert self.image is not None
-        image = self.image if self.transparent is None else self._filled()
+        image = self.image if self.transparent is None else self._filled(tick)
         key = _key(params)
         self._params.put(key, params)
         value = self._gray.fetch(key, lambda: preprocess(image, params))
@@ -396,7 +396,7 @@ class Document:
         image_key, gray, rect = None, None, None
         if self.image is not None:
             tick("Pré-traitement de l'image", None)
-            image_key, gray = self.gray(image)
+            image_key, gray = self.gray(image, tick)
             h, w = gray.shape
             k = min(sheet[0] / w, sheet[1] / h)  # the image fills the sheet, centred
             x0, y0 = (sheet[0] - w * k) / 2, (sheet[1] - h * k) / 2
@@ -639,10 +639,10 @@ class Document:
         assert isinstance(value, np.ndarray)
         return value
 
-    def _filled(self) -> Image.Image:
+    def _filled(self, tick: Tick = no_tick) -> Image.Image:
         assert self.transparent is not None
         image = self.transparent
-        value = self._gray.fetch("filled", lambda: fill_transparent(image))
+        value = self._gray.fetch("filled", lambda: fill_transparent(image, tick))
         assert isinstance(value, Image.Image)
         return value
 
@@ -686,7 +686,7 @@ class Document:
                 image, sketch or {}, sheet, tick, composition, sketch_code, cleanup
             )
         tick("Pré-traitement de l'image", None)
-        image_key, gray = self.gray(image)
+        image_key, gray = self.gray(image, tick)
         # pixels to mm: the image fills the sheet before placement, and its couches draw on it
         h, w = gray.shape
         mm_per_px = min(sheet[0] / w, sheet[1] / h)
