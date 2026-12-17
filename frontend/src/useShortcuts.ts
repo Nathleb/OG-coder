@@ -15,6 +15,16 @@ export interface ShortcutActions {
   validate: () => void // ARC-7: V, the image at full size
 }
 
+const TEXT_INPUTS = new Set(['text', 'search', 'email', 'url', 'tel', 'password', 'number'])
+
+/** A target with its own undo of typed text (a text field, a text area, the code editor),
+ * so Ctrl+Z there undoes the typing, not the app's settings. */
+export function editsText(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  if (target instanceof HTMLInputElement) return TEXT_INPUTS.has(target.type)
+  return target instanceof HTMLTextAreaElement || target.isContentEditable || target.closest('.cm-editor') !== null
+}
+
 function typing(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false
   const tag = target.tagName

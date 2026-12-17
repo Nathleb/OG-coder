@@ -66,6 +66,7 @@ export function ImageSettings({
         label="Résolution"
         unit="px"
         step={100}
+        integer
         min={200}
         max={2000}
         value={image.resolution}
@@ -181,6 +182,7 @@ export function CleanupSettings({ cleanup, set }: { cleanup: CleanupParams; set:
           label="Lissage"
           unit="passes"
           step={1}
+          integer
           max={5}
           value={cleanup.smooth}
           onChange={set('smooth')}
@@ -239,6 +241,7 @@ export function LiftTarget({
         <NumberField
           label="Levées visées"
           step={50}
+          integer
           slider={false}
           value={target}
           onChange={setTarget}
@@ -365,8 +368,8 @@ export function MachineSettings({
               onChange={(e) => setEditProfile({ ...editProfile, name: e.target.value })}
             />
           </label>
-          <NumberField label="Zone utile X" unit="mm" step={1} value={editProfile.width} onChange={(v) => setEditProfile({ ...editProfile, width: v })} />
-          <NumberField label="Zone utile Y" unit="mm" step={1} value={editProfile.height} onChange={(v) => setEditProfile({ ...editProfile, height: v })} />
+          <NumberField label="Zone utile X" unit="mm" step={1} min={1} value={editProfile.width} onChange={(v) => setEditProfile({ ...editProfile, width: v })} />
+          <NumberField label="Zone utile Y" unit="mm" step={1} min={1} value={editProfile.height} onChange={(v) => setEditProfile({ ...editProfile, height: v })} />
           <label className="field">
             <span>Stylo baissé</span>
             <input value={editProfile.pen_down} onChange={(e) => setEditProfile({ ...editProfile, pen_down: e.target.value })} />
@@ -375,10 +378,10 @@ export function MachineSettings({
             <span>Stylo levé</span>
             <input value={editProfile.pen_up} onChange={(e) => setEditProfile({ ...editProfile, pen_up: e.target.value })} />
           </label>
-          <NumberField label="S maximal du servo ($30)" step={10} min={1} slider={false} help="Valeur S la plus haute du M3 ; un G-code qui la dépasse est refusé à l'export." value={editProfile.servo_max} onChange={(v) => setEditProfile({ ...editProfile, servo_max: v })} />
+          <NumberField label="S maximal du servo ($30)" step={10} min={1} integer slider={false} help="Valeur S la plus haute du M3 ; un G-code qui la dépasse est refusé à l'export." value={editProfile.servo_max} onChange={(v) => setEditProfile({ ...editProfile, servo_max: v })} />
           <NumberField label="Temporisation servo" unit="s" step={0.05} value={editProfile.servo_dwell} onChange={(v) => setEditProfile({ ...editProfile, servo_dwell: v })} />
-          <NumberField label="Vitesse de tracé" unit="mm/min" step={100} value={editProfile.feed} onChange={(v) => setEditProfile({ ...editProfile, feed: v })} />
-          <NumberField label="Vitesse à vide ($110)" unit="mm/min" step={100} value={editProfile.travel_speed} onChange={(v) => setEditProfile({ ...editProfile, travel_speed: v })} />
+          <NumberField label="Vitesse de tracé" unit="mm/min" step={100} min={1} value={editProfile.feed} onChange={(v) => setEditProfile({ ...editProfile, feed: v })} />
+          <NumberField label="Vitesse à vide ($110)" unit="mm/min" step={100} min={1} value={editProfile.travel_speed} onChange={(v) => setEditProfile({ ...editProfile, travel_speed: v })} />
           <p className="muted small">Un nouvel identifiant crée un nouveau profil.</p>
           <div className="row">
             <button className="primary" onClick={saveProfile}>
@@ -414,8 +417,8 @@ function PressureTest({ profile }: { profile: MachineProfile }) {
         Trois traits : A gonfle en continu (mode laser $32=1), B monte par paliers, C sert de référence. Regardez si A
         s'élargit en douceur et si B fait une tache à chaque palier.
       </p>
-      <NumberField label="S min" step={10} min={0} max={profile.servo_max} slider={false} value={sMin} onChange={setSMin} />
-      <NumberField label="S max" step={10} min={0} max={profile.servo_max} slider={false} value={sMax} onChange={setSMax} />
+      <NumberField label="S min" step={10} min={0} integer max={profile.servo_max} slider={false} value={sMin} onChange={setSMin} />
+      <NumberField label="S max" step={10} min={0} integer max={profile.servo_max} slider={false} value={sMax} onChange={setSMax} />
       <NumberField label="Vitesse" unit="mm/min" step={100} min={1} slider={false} value={feed} onChange={setFeed} />
       <button onClick={run}>Télécharger le G-code d'essai</button>
       {message && <p className="error small">{message}</p>}

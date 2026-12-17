@@ -638,14 +638,23 @@ export default function App() {
     }
   }
 
-  /** PRJ-4: the settings of an export of the notebook; its couches, pens, seed and sketch
-   * settings when it was an export of the same kind of document (an image's couches, a
-   * sketch's). */
+  /** PRJ-4: the settings of an export of the notebook, on its machine profile when it still
+   * exists; its couches, pens, seed and sketch settings when it was an export of the same
+   * kind of document (an image's couches, a sketch's, an SVG's or a G-code's pens). */
   const applyEntry = (e: NotebookEntry) => {
     const s = e.settings
     setCleanup(s.cleanup)
     setImage(s.image)
-    const kind = /\.py$/i.test(e.document) ? 'sketch' : /\.(svg|gcode|nc|ngc|gc|tap|txt)$/i.test(e.document) ? 'vector' : 'image'
+    const machine = profiles.find((p) => p.id === s.profile_id) ?? profiles.find((p) => p.name === e.profile)
+    if (machine) setProfileId(machine.id)
+    else notify(`Le profil machine « ${e.profile} » n'existe plus : la mise en page reste sur le profil en cours.`)
+    const kind = /\.py$/i.test(e.document)
+      ? 'sketch'
+      : /\.svg$/i.test(e.document)
+        ? 'svg'
+        : /\.(gcode|nc|ngc|gc|tap|txt)$/i.test(e.document)
+          ? 'gcode'
+          : 'image'
     if (doc && kind === doc.kind) {
       setComposition(s.composition ?? null)
       setPens(s.pens ?? {})

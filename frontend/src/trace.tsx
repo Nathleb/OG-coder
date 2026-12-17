@@ -65,6 +65,7 @@ export function GeneratorFields(props: {
         note={note}
         value={Number(value)}
         step={p.step ?? (p.type === 'int' ? 1 : 0.1)}
+        integer={p.type === 'int'}
         min={p.min ?? undefined}
         max={p.max ?? undefined}
         onChange={(v) => props.onChange(p.name, v)}

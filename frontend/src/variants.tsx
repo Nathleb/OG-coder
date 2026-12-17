@@ -222,6 +222,9 @@ export function VariantsPanel(props: {
             unit={target.unit}
             step={target.step}
             min={target.min ?? -1e6}
+            max={target.max ?? undefined}
+            integer={target.integer}
+            slider={false}
             value={from}
             onChange={(v) => setRange({ key: target.key, from: v, to })}
           />
@@ -230,10 +233,13 @@ export function VariantsPanel(props: {
             unit={target.unit}
             step={target.step}
             min={target.min ?? -1e6}
+            max={target.max ?? undefined}
+            integer={target.integer}
+            slider={false}
             value={to}
             onChange={(v) => setRange({ key: target.key, from, to: v })}
           />
-          <NumberField label="Variantes" step={1} min={2} max={16} value={count} onChange={setCount} />
+          <NumberField label="Variantes" step={1} min={2} max={16} integer value={count} onChange={setCount} />
         </>
       )}
       <button className="primary" onClick={show}>

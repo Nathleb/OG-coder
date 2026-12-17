@@ -1,6 +1,7 @@
 // Undo and redo over every setting (PRJ-3). A change is recorded once the settings
 // stay still for a moment, so dragging a value counts as one step.
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { editsText } from './useShortcuts'
 
 const IDLE_MS = 400
 const MAX_STEPS = 100
@@ -14,23 +15,37 @@ export function useHistory<T>(current: T, restore: (snapshot: T) => void) {
     setCan({ undo: index.current > 0, redo: index.current < stack.current.length - 1 })
   }, [])
 
+  const latest = useRef(current)
+  const pending = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const cancelPending = useCallback(() => {
+    if (pending.current !== null) clearTimeout(pending.current)
+    pending.current = null
+  }, [])
+  // records the settings as they are now, unless they are the step already on top
+  const commit = useCallback(() => {
+    cancelPending()
+    const value = latest.current
+    const top = stack.current[index.current]
+    if (top !== undefined && JSON.stringify(top) === JSON.stringify(value)) return
+    stack.current = [...stack.current.slice(0, index.current + 1), value].slice(-MAX_STEPS)
+    index.current = stack.current.length - 1
+    sync()
+  }, [sync, cancelPending])
+
   useEffect(() => {
+    latest.current = current
     if (restoring.current) {
       restoring.current = false
       return
     }
-    const timer = setTimeout(() => {
-      const top = stack.current[index.current]
-      if (top !== undefined && JSON.stringify(top) === JSON.stringify(current)) return
-      stack.current = [...stack.current.slice(0, index.current + 1), current].slice(-MAX_STEPS)
-      index.current = stack.current.length - 1
-      sync()
-    }, IDLE_MS)
-    return () => clearTimeout(timer)
-  }, [current, sync])
+    pending.current = setTimeout(commit, IDLE_MS)
+    return cancelPending
+  }, [current, commit, cancelPending])
 
   const go = useCallback(
     (delta: number) => {
+      // a change still waiting for its pause is a step of its own: undo goes back from it
+      if (pending.current !== null) commit()
       const next = index.current + delta
       if (next < 0 || next >= stack.current.length) return
       index.current = next
@@ -38,7 +53,7 @@ export function useHistory<T>(current: T, restore: (snapshot: T) => void) {
       restore(stack.current[next])
       sync()
     },
-    [restore, sync],
+    [restore, sync, commit],
   )
 
   const reset = useCallback(() => {
@@ -50,8 +65,7 @@ export function useHistory<T>(current: T, restore: (snapshot: T) => void) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey)) return
-      const target = e.target as HTMLElement
-      if (target instanceof HTMLInputElement && target.type === 'text') return // native text undo
+      if (editsText(e.target)) return // the field's own undo of the typing
       const key = e.key.toLowerCase()
       if (key === 'z' && !e.shiftKey) {
         e.preventDefault()
