@@ -51,13 +51,9 @@ def test_validator_refuses_numbers_in_exponent_notation():
     """TST-1: Grbl reads no exponent; a word like X1e2 is refused, never read as X1."""
     issues = validate_gcode("G21\nG90\nM3 S500\nG1 X1e2 Y1 F100\nM5\n", PROFILE)
     assert issues
+    assert all("exposant" in i.message for i in issues)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="#40: write_gcode formats the feed and the dwell with :g, which writes F2e+06 or "
-    "G4 P1e-05; Grbl reads no exponent and the validator refuses the whole file",
-)
 def test_feed_and_dwell_are_written_without_exponent():
     """TST-1: a valid feed or dwell, however large or small, is written as a plain number."""
     profile = PROFILE.model_copy(update={"servo_dwell": 0.00001})

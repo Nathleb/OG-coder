@@ -1,7 +1,8 @@
 """Projects (PRJ-1, PRJ-5) and presets (PRJ-2).
 
 A project is a readable folder: `project.json` with every setting, a copy of
-the input file and a thumbnail of the preview. Presets are named settings of an
+the input file (`entree.<ext>`, so no input name can clash with the thumbnail or
+the attached image) and a thumbnail of the preview. Presets are named settings of an
 image, saved by the user next to the profiles.
 
 An image saved with layers (before CMP-7) is converted when read: each layer becomes a
@@ -31,6 +32,7 @@ from .traces import Trace
 PROJECT_FILE = "project.json"
 THUMBNAIL = "apercu.png"
 ATTACHED_IMAGE = "image_jointe"  # the image attached to a sketch, with its own suffix
+INPUT_COPY = "entree"  # the copy of the input, with the input's suffix
 
 
 class LegacyLayer(BaseModel):
@@ -103,7 +105,9 @@ class Settings(BaseModel):
 class ProjectFile(BaseModel):
     version: int = 1
     name: str
-    input: str  # file name of the input copy, in the project folder
+    input: str  # the input's own file name: the document's name when reopened
+    # the input copy in the project folder; None in older projects, whose copy is `input`
+    input_file: str | None = None
     settings: Settings
     created: str
     updated: str
@@ -112,6 +116,11 @@ class ProjectFile(BaseModel):
     sketch: str | None = None
     # the image attached to a sketch (GNR-4), a file of the project folder
     sketch_image: str | None = None
+
+    @property
+    def stored(self) -> str:
+        """The file name of the input copy, in the project folder."""
+        return self.input_file or self.input
 
     @model_validator(mode="before")
     @classmethod
@@ -131,6 +140,10 @@ class ProjectInfo(BaseModel):
     updated: str
     thumbnail: bool
     sketch: str | None = None
+
+
+def _copy_name(input_name: str) -> str:
+    return INPUT_COPY + Path(input_name).suffix.lower()
 
 
 def _now() -> str:
@@ -168,10 +181,10 @@ class ProjectStore:
         names = {p.name.lower() for p in self.all()}
         base = name.strip() or "Projet"
         name, n = base, 1
-        while name.lower() in names or slugify(name).lower() in taken:
+        while name.lower() in names or slugify(base, n).lower() in taken:
             n += 1
             name = f"{base} {n}"
-        slug = slugify(name)
+        slug = slugify(base, n)
         self._folder(slug).mkdir(parents=True)
         return self._write(slug, name, input_name, data, settings, thumbnail, sketch, _now(), image)
 
@@ -188,8 +201,8 @@ class ProjectStore:
         """Saves the settings and the input of an existing project, keeping its name."""
         old, _ = self.load_file(slug)
         folder = self._folder(slug)
-        if old.input != Path(input_name).name:
-            (folder / old.input).unlink(missing_ok=True)
+        if old.stored != _copy_name(input_name):
+            (folder / old.stored).unlink(missing_ok=True)
         if old.sketch_image and image is None:
             (folder / old.sketch_image).unlink(missing_ok=True)
         return self._write(
@@ -232,8 +245,8 @@ class ProjectStore:
         image: tuple[str, bytes] | None = None,
     ) -> ProjectInfo:
         folder = self._folder(slug)
-        input_file = Path(input_name).name
-        (folder / input_file).write_bytes(data)
+        copy = _copy_name(input_name)
+        (folder / copy).write_bytes(data)
         image_file = None
         if image is not None:
             image_file = ATTACHED_IMAGE + (Path(image[0]).suffix.lower() or ".png")
@@ -245,7 +258,8 @@ class ProjectStore:
                 target.write_bytes(image[1])
         project = ProjectFile(
             name=name,
-            input=input_file,
+            input=Path(input_name).name,
+            input_file=copy,
             settings=settings,
             created=created,
             updated=_now(),
@@ -278,12 +292,12 @@ class ProjectStore:
 
     def load(self, slug: str) -> tuple[ProjectFile, bytes]:
         project, folder = self.load_file(slug)
-        return project, (folder / project.input).read_bytes()
+        return project, (folder / project.stored).read_bytes()
 
     def input_path(self, slug: str) -> Path:
         """The input copy on disk: a sketch is read from there (GNR-2)."""
         project, _ = self.load(slug)
-        return self._folder(slug) / project.input
+        return self._folder(slug) / project.stored
 
     def attached_image(self, slug: str) -> tuple[str, bytes] | None:
         """The image attached to a sketch project, if any (GNR-4)."""
