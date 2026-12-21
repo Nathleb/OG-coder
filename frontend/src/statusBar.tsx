@@ -103,7 +103,7 @@ export function DetailsDrawer(props: {
   return (
     <div className="details-drawer">
       <div className="details-col">
-        <StepsTable steps={result.steps} shown={props.shown} hasImage={result.image !== null} />
+        <StepsTable steps={result.steps} shown={props.shown} hasImage={result.images.length > 0} />
         <StatsTable
           before={result.before}
           after={result.after}

@@ -1,6 +1,6 @@
 // The settings of a technique, built from what it declares, and the zone and techniques of
 // a Gris tracé couche (CMP-6): a band of grey or a colour of the image, and one or more
-// techniques of the Tracés step, each with all its settings.
+// techniques, each with all its settings.
 import { useState } from 'react'
 import type { GeneratorChoice, GeneratorSpec, ParamSpec, ParamValue, Trace } from './api'
 import { defaults } from './couches'

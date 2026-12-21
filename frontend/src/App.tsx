@@ -3,7 +3,6 @@ import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panel
 import {
   api,
   DEFAULT_CLEANUP,
-  DEFAULT_IMAGE,
   exportFile,
   notebook,
   randomSeed,
@@ -21,6 +20,8 @@ import {
   type NotebookEntry,
   type GeneratorSpec,
   type ImageParams,
+  type SheetImage,
+  type Start,
   type Pen,
   type Preset,
   type ProjectInfo,
@@ -34,24 +35,41 @@ import {
   type ProcessResult,
 } from './api'
 import { Check, Chip, NumberField } from './fields'
-import { CompositionEditor } from './composition'
-import { defaults, drawsImage, imageCouche, imageCouches, newTrace, nextPen, SELF_COUCHE } from './couches'
+import { CouchesPanel } from './couchesPanel'
+import {
+  boundCouches,
+  boundImages,
+  defaults,
+  DRAWING,
+  drawsImage,
+  handCouche,
+  keptByChance,
+  newTrace,
+  placeKey,
+  placeOf,
+  SELF,
+  SELF_COUCHE,
+  usedImages,
+  uid,
+  withMerged,
+  withSeparated,
+} from './couches'
 import { NotebookPanel } from './notebook'
-import { SketchPanel } from './sketches'
+import { DEFAULT_BRUSH, retouched, type Brush } from './retouch'
+import { RetouchBar } from './retouchBar'
 import { sketchTitle } from './text'
 import { SHORT_OVERLAY } from './geometry'
 import { LayerPens } from './pens'
 import { Preview, type PreviewHandle, type PreviewOptions, type View } from './Preview'
-import { CleanupSettings, ImageSettings, LiftTarget, MachineSettings } from './panels'
+import { CleanupSettings, LiftTarget, MachineSettings } from './panels'
 import { CompareHeader } from './compare'
 import { CropEditor } from './crop'
 import { ExportPanel } from './exportPanel'
 import { LayoutSettings } from './layout'
 import { Toast, type ToastAction, type ToastMessage } from './toast'
-import { TracesHead } from './projects'
 import { CALIBRATION_SKETCH, Home } from './home'
 import { DetailsDrawer, StatusBar } from './statusBar'
-import { firstStep, stepsFor, viewFor, viewLabel, type StepId } from './steps'
+import { firstStep, STEPS, viewFor, viewLabel, type StepId } from './steps'
 import { TopBar, type SaveState } from './topbar'
 import { presetVariant, type Look, type Variant } from './looks'
 import { VariantsGrid, VariantsPanel } from './variants'
@@ -71,8 +89,10 @@ const ACCEPT = '.svg,.gcode,.nc,.ngc,.gc,.tap,.txt,.png,.jpg,.jpeg,.webp,.bmp,.t
 const LAST_PROJECT = 'og-last-project' // the project reopened on reload
 const SAVE_PAUSE_MS = 1000 // settings save after this pause
 
+const NEW_SHEET: Partial<CleanupParams> = { fit: false, scale: 100, rotation: 0, offset_x: 0, offset_y: 0 }
+
 const stemOf = (name: string) => name.replace(/\.[^.]+$/, '')
-const NEW_SKETCH: Record<SketchKind, string> = { blank: 'sketch', shader: 'shader', composition: 'composition' }
+const NEW_SKETCH: Record<SketchKind, string> = { blank: 'sketch', shader: 'shader' }
 
 export default function App() {
   const [profiles, setProfiles] = useState<MachineProfile[]>([])
@@ -80,7 +100,7 @@ export default function App() {
   const [editProfile, setEditProfile] = useState<MachineProfile | null>(null)
   const [doc, setDoc] = useState<ImportResult | null>(null)
   const [cleanup, setCleanup] = useState<CleanupParams>(DEFAULT_CLEANUP)
-  const [image, setImage] = useState<ImageParams>(DEFAULT_IMAGE)
+  const [images, setImages] = useState<Record<string, SheetImage>>({}) // CMP-7: by key
   const [generators, setGenerators] = useState<GeneratorSpec[]>([])
   const [result, setResult] = useState<ProcessResult | null>(null)
   const [busy, setBusy] = useState(false)
@@ -107,7 +127,6 @@ export default function App() {
   const [entries, setEntries] = useState<NotebookEntry[]>([])
   const [sketchFiles, setSketchFiles] = useState<SketchFile[]>([])
   const [sketchInfo, setSketchInfo] = useState<SketchInfo | null>(null)
-  const [imageRev, setImageRev] = useState(0) // changes when a sketch gets another image
   // the title of a sketch file: its TITLE, with accents, else made from the file name
   const titles = useRef(new Map<string, string>())
   useEffect(() => {
@@ -141,7 +160,9 @@ export default function App() {
   } | null>(null)
   const [compare, setCompare] = useState(true)
   const [compareView, setCompareView] = useState<View | null>(null) // zoom and pan of both sides
-  const [cropping, setCropping] = useState(false) // ENT-5: the crop editor in the preview area
+  const [cropping, setCropping] = useState<string | null>(null) // ENT-5: the image being cropped, by key
+  const [brush, setBrush] = useState<Brush>(DEFAULT_BRUSH) // CMP-10
+  const [retouching, setRetouching] = useState(false) // the brush is in hand
   const [step, setStep] = useState<StepId>('cleanup')
   const [machineOpen, setMachineOpen] = useState(false)
   const [variants, setVariants] = useState<Variant[] | null>(null) // APE-8
@@ -154,6 +175,7 @@ export default function App() {
   const [moveMode, setMoveMode] = useState(false)
   const [moveCouche, setMoveCouche] = useState(false) // CMP-8: dragging moves the selected couche
   const [simulate, setSimulate] = useState(false)
+  const [settled, setSettled] = useState(0) // when the settings of the result were sent
   const previewHandle = useRef<PreviewHandle>(null)
   // the details drawer under the preview, open or not, kept between sessions
   const [detailsOpen, setDetailsOpenState] = useState(() => localStorage.getItem('og-details') === '1')
@@ -176,16 +198,17 @@ export default function App() {
   const goTo = useCallback((id: StepId) => {
     setStep(id)
     setViewStep(viewFor(id))
-    setCropping(false) // the crop editor belongs to the image step
+    setCropping(null) // the crop editor and the brush belong to the couches
+    setRetouching(false)
   }, [])
 
   const snapshot = useMemo(
-    () => ({ cleanup, image, sketch, composition, pens }),
-    [cleanup, image, sketch, composition, pens],
+    () => ({ cleanup, images, sketch, composition, pens }),
+    [cleanup, images, sketch, composition, pens],
   )
   const restore = useCallback((snap: Omit<typeof snapshot, 'pens'> & { pens?: Record<string, Pen> }) => {
     setCleanup(snap.cleanup)
-    setImage(snap.image)
+    setImages(snap.images)
     setSketch(snap.sketch)
     setComposition(snap.composition)
     if (snap.pens) setPens(snap.pens)
@@ -209,7 +232,7 @@ export default function App() {
     [],
   )
   const closeToast = useCallback(() => setToast(null), [])
-  const closeCrop = useCallback(() => setCropping(false), [])
+  const closeCrop = useCallback(() => setCropping(null), [])
 
   // PLA-1: leaving the fit mode keeps the drawing where it is, as a free size and offsets
   const placementNow = useRef<ProcessResult['placement']>(null)
@@ -232,19 +255,27 @@ export default function App() {
       return { ...f, offset_x: round2(f.offset_x + dx), offset_y: round2(f.offset_y + dy) }
     })
 
-  /** CMP-8: a couche dragged in the preview, by mm of the composition (Y up); the sketch
-   * alone becomes the one couche of its composition. */
+  /** The couches changed; a fitted drawing leaves the fit where it is, instead of jumping to
+   * the new extent of what it shows. */
+  const changeCouches = (next: Couche[] | null) => {
+    if (placeKey(next) !== placeKey(composition)) setCleanup(freeOf)
+    setComposition(next)
+  }
+  // the couches as the outline shows them: a sketch alone is the one couche of its sheet
+  const sheetCouches = composition ?? (doc?.kind === 'sketch' ? [SELF_COUCHE] : [])
+
+  /** CMP-8: a couche dragged in the preview, by mm of the composition (Y up). */
   const moveCoucheBy = (id: string, dx: number, dy: number) =>
-    setComposition((cs) =>
-      (cs ?? (doc?.kind === 'sketch' ? [SELF_COUCHE] : [])).map((c) =>
+    changeCouches(
+      sheetCouches.map((c) =>
         c.uid === id ? { ...c, dx: round2((c.dx ?? 0) + dx), dy: round2((c.dy ?? 0) + dy) } : c,
       ),
     )
 
   const set = <K extends keyof CleanupParams>(key: K) => (v: CleanupParams[K]) =>
     setCleanup((c) => ({ ...c, [key]: v }))
-  const setImg = <K extends keyof ImageParams>(key: K) => (v: ImageParams[K]) =>
-    setImage((c) => ({ ...c, [key]: v }))
+  const setImageParams = (key: string, f: (p: ImageParams) => ImageParams) =>
+    setImages((all) => (all[key] ? { ...all, [key]: { ...all[key], params: f(all[key].params) } } : all))
 
   useEffect(() => {
     api
@@ -287,8 +318,8 @@ export default function App() {
   const shotResult = shot?.results[shotKey] ?? null
   const comparing = Boolean(shot && compare)
   const settings: Settings = useMemo(
-    () => ({ profile_id: profileId, cleanup, image, sketch, composition, pens }),
-    [profileId, cleanup, image, sketch, composition, pens],
+    () => ({ profile_id: profileId, cleanup, images: usedImages(images, composition), sketch, composition, pens }),
+    [profileId, cleanup, images, sketch, composition, pens],
   )
   // what the computation reads: the pens and the preview's hidden layers change no line
   const computeKey = JSON.stringify({ ...settings, pens: undefined })
@@ -308,12 +339,14 @@ export default function App() {
   const previewOptions = { ...preview, visible: layerVisible, pens: layerPens, imageOnly: viewStep === 'image' }
   const sketchVersion = sketchInfo?.version
   const fileStem = project?.name ?? (doc ? stemOf(doc.name) : 'dessin') // EXP-4: PNG file name
-  // size on the paper of one pixel of the working image, to show px settings in mm
-  const mmPerPx =
-    result?.image && doc?.size
-      ? (result.image.rect[2] - result.image.rect[0]) /
-        ((image.resolution * doc.size[0]) / Math.max(doc.size[0], doc.size[1]))
-      : null
+  /** Size on the paper of one pixel of the image of a couche, to show px settings in mm. */
+  const mmPerPx = (c: Couche): number | null => {
+    const view = result?.images.find((im) => im.couche === c.uid)
+    const params = c.image ? images[c.image]?.params : undefined
+    if (!view || !params) return null
+    const [x0, y0, x1, y1] = view.rect
+    return Math.max(x1 - x0, y1 - y0) / params.resolution
+  }
 
   useEffect(() => {
     document.title = project ? `${project.name} · OG-coder` : 'OG-coder'
@@ -337,14 +370,15 @@ export default function App() {
     }
   }, [project])
 
-  // ARC-7: the settings of the image and its techniques, and those the user validated: an
+  // ARC-7: the settings of the images and their techniques, and those the user validated: an
   // image is computed at full size only once validated (or at the Export step); until then a
   // change shows the quick preview, on a smaller image
-  const sourceKey = doc ? `${doc.doc_id}:${JSON.stringify([computeSettings.image, computeSettings.composition])}` : ''
+  const sourceKey = doc ? `${doc.doc_id}:${JSON.stringify([computeSettings.images, computeSettings.composition])}` : ''
   const [validated, setValidated] = useState('')
   const validate = useCallback(() => setValidated(sourceKey), [sourceKey])
   // the export draws the full size: its step shows it
-  const full = doc?.kind !== 'image' || validated === sourceKey || step === 'export'
+  const traced = (composition ?? []).some((c) => c.visible && drawsImage(c))
+  const full = !traced || validated === sourceKey || step === 'export'
 
   // Every change of a setting recomputes the cleanup, debounced, cancelling the previous call.
   // The server answers a quick preview with the full result when it already has it, or when
@@ -357,10 +391,12 @@ export default function App() {
       abort.current = ctrl
       setBusy(true)
       const step = viewStep === 'image' ? null : viewStep
+      const sent = performance.now()
       api
         .process(doc.doc_id, computeSettings, step, ctrl.signal, '', !full)
         .then((r) => {
           setResult(r)
+          setSettled(sent)
           setError(null)
           setRefused(null)
         })
@@ -419,8 +455,7 @@ export default function App() {
   }
 
   // --- automatic saving: every open document is a project ----------------------------------
-  // imageRev: a sketch's attached image is saved with its project, so a new one saves too
-  const settingsKey = `${JSON.stringify(settings)}|${sketchVersion ?? ''}|${imageRev}`
+  const settingsKey = `${JSON.stringify(settings)}|${sketchVersion ?? ''}`
   const hasResult = result !== null
   const latest = useRef({ doc, project, settings, key: settingsKey, hasResult })
   useEffect(() => {
@@ -476,25 +511,21 @@ export default function App() {
   }
 
   const importFrom = useCallback(
-    async (load: () => Promise<ImportResult>, startWith: Couche[] | null = null, name: string | null = null) => {
+    async (load: () => Promise<ImportResult>, name: string | null = null) => {
       await persist()
       setError(null)
       setLift(null)
-      setCropping(false)
       try {
         const res = await load()
-        const sheet = profile ?? { width: 300, height: 210 }
-        const b = res.bounds
-        const outside = b !== null && (b[0] < 0 || b[1] < 0 || b[2] > sheet.width || b[3] > sheet.height)
         setResult(null)
-        setCleanup((c) => ({ ...c, fit: res.kind === 'image' || (res.kind === 'svg' && outside) }))
+        setCleanup((c) => ({ ...c, ...NEW_SHEET }))
         setPreview((p) => ({ ...p, visible: {} }))
-        goTo(firstStep(res))
+        const couches = res.kind === 'sheet' ? res.start.composition : null
+        goTo(firstStep(couches))
         setVariants(null)
         setSimulate(false)
         setSketch({ seed: 1 })
-        // CMP-7: an image opens with a Gris tracé couche of its image
-        const couches = startWith ?? (res.kind === 'image' ? imageCouches(generators) : null)
+        setImages(res.start.images)
         setComposition(couches)
         setPens({})
         setSelectedCouche(couches?.[0]?.uid ?? null)
@@ -512,7 +543,7 @@ export default function App() {
         setError((e as Error).message)
       }
     },
-    [profile, resetHistory, goTo, persist, generators],
+    [resetHistory, goTo, persist],
   )
 
   const openProject = useCallback(
@@ -520,23 +551,21 @@ export default function App() {
       await persist()
       setError(null)
       setLift(null)
-      setCropping(false)
       try {
         const opened = await api.openProject(slug)
         const st = opened.settings
         if (st.profile_id && profiles.some((p) => p.id === st.profile_id)) setProfileId(st.profile_id)
         setCleanup(st.cleanup)
-        setImage(st.image)
+        setImages(st.images)
         setSketch(st.sketch ?? { seed: 1 })
-        const couches =
-          st.composition ?? (opened.document.kind === 'image' ? imageCouches(generators) : null)
+        const couches = st.composition ?? (opened.document.kind === 'sheet' ? [] : null)
         setComposition(couches)
         setPens(st.pens ?? {})
         setSelectedCouche(couches?.[0]?.uid ?? null)
         setChosenPreset('')
         setSketchInfo(null)
         setPreview((p) => ({ ...p, visible: {} }))
-        goTo(firstStep(opened.document))
+        goTo(firstStep(couches))
         setVariants(null)
         setSimulate(false)
         resetHistory()
@@ -552,7 +581,7 @@ export default function App() {
         else setError((e as Error).message)
       }
     },
-    [profiles, resetHistory, goTo, persist, generators],
+    [profiles, resetHistory, goTo, persist],
   )
 
   // the last open project comes back on reload, once the profiles are known
@@ -577,6 +606,7 @@ export default function App() {
     setVariants(null)
     setSimulate(false)
     setMoveMode(false)
+    setRetouching(false)
     setFullscreen(false)
     forgetDocument()
     localStorage.removeItem(LAST_PROJECT)
@@ -612,13 +642,10 @@ export default function App() {
     else void importFrom(() => sketches.open(name))
   }
   const createSketch = (kind: SketchKind) =>
-    void importFrom(() => sketches.create(NEW_SKETCH[kind], kind), kind === 'composition' ? [] : null)
+    void importFrom(() => sketches.create(NEW_SKETCH[kind], kind))
+  const createSheet = () => void importFrom(() => api.newSheet('Feuille', []), 'Feuille')
   const openExample = (ex: CompositionExample) =>
-    void importFrom(
-      () => sketches.create(ex.name, 'composition'),
-      ex.couches.map((c) => ({ ...c })),
-      ex.name,
-    )
+    void importFrom(() => api.newSheet(ex.name, ex.couches), ex.name)
   /** CMP-5: a new composition drawn at random, opened like an example. */
   const openRandom = async () => {
     try {
@@ -627,39 +654,119 @@ export default function App() {
       setError((e as Error).message)
     }
   }
-  const setSketchImage = async (file: File | null) => {
+
+  // --- couches of the open sheet (CMP-7, CMP-9, CMP-10) -----------------------------------------
+  const setLayers = (next: Couche[], select?: string | null) => {
+    changeCouches(next)
+    if (select) setSelectedCouche(select)
+  }
+  /** An output layer nothing draws on yet: a new couche of the user's gets a pen of its own. */
+  const freePen = Math.max(0, ...sheetCouches.map((c) => c.pen), ...(result?.layers ?? []).map((la) => la.id)) + 1
+  /** CMP-7: a file becomes a couche on top of the others, its image under a key of its own. */
+  const addFile = async (file: File) => {
     if (!doc) return
     try {
-      setSketchInfo(file ? await sketches.setImage(doc.doc_id, file) : await sketches.dropImage(doc.doc_id))
-      setSketch((v) => ({ ...v })) // recompute with or without the image
-      setImageRev((r) => r + 1)
+      const start: Start = await api.addFile(file, profileId)
+      const couche = start.composition[0]
+      const key = `image-${uid()}`
+      const image = couche.image ? start.images[couche.image] : null
+      if (image) setImages((all) => ({ ...all, [key]: image }))
+      const added = { ...couche, uid: uid(), image: image ? key : null, pen: couche.pen ? freePen : 0 }
+      setLayers([added, ...sheetCouches], added.uid)
+      goTo('couches')
+      notify(`« ${file.name} » ajouté sur la feuille`)
     } catch (e) {
       setError((e as Error).message)
     }
   }
+  /** Another image for the couches that read this one, their treatment kept but the crop. */
+  const replaceImage = async (couche: Couche, file: File) => {
+    try {
+      const fresh = Object.values((await api.addFile(file, profileId)).images)[0]
+      if (!fresh) return setError(`« ${file.name} » n'est pas une image.`)
+      const key = couche.image && images[couche.image] ? couche.image : `image-${uid()}`
+      const params = images[key]?.params ?? fresh.params
+      setImages((all) => ({
+        ...all,
+        [key]: { ...fresh, params: { ...params, crop_left: 0, crop_top: 0, crop_right: 0, crop_bottom: 0 } },
+      }))
+      setLayers(sheetCouches.map((c) => (c.uid === couche.uid ? { ...c, image: key } : c)))
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+  /** CMP-9: these couches become one couche of plain lines, in the place of the topmost. */
+  const mergeCouches = async (chosen: Couche[], all = false) => {
+    if (!doc || !chosen.length) return
+    const uids = chosen.map((c) => c.uid)
+    abort.current?.abort()
+    const ctrl = new AbortController()
+    abort.current = ctrl // the merge takes the place of the computation in progress
+    setBusy(true)
+    try {
+      const name = chosen.length === 1 ? coucheName(chosen[0]).slice(0, 60) : 'Fusion'
+      const merged = await api.merge(doc.doc_id, { ...settings, composition: sheetCouches }, uids, name)
+      if (latest.current.doc?.doc_id !== doc.doc_id) return
+      history.commit() // the merge is a step of its own for Ctrl+Z
+      setLayers(withMerged(sheetCouches, uids, merged), merged.uid)
+      const undo = { label: 'Annuler', run: history.undo }
+      if (chosen.length === 1) notify('Couche figée : il n’en reste que les traits, à leur place', [undo])
+      else if (chosen.length > 2 && !all) {
+        notify(`${chosen.length} couches fusionnées : un cache ou un masque agit sur tout ce qui est dessous`, [undo])
+      } else notify(`${chosen.length} couches fusionnées en une`, [undo])
+    } catch (e) {
+      if ((e as Error).message !== 'Calcul annulé.') setError((e as Error).message)
+    } finally {
+      if (abort.current === ctrl) {
+        setBusy(false)
+        setProgress(null)
+      }
+    }
+  }
+  /** CMP-10: a gesture of the eraser or the pencil, one step of the history each. */
+  const retouch = (points: number[]) => {
+    if (!result) return
+    const done = retouched(sheetCouches, selected, result, brush, points)
+    if (!done) {
+      return notify(
+        brush.all || brush.tool === 'draw'
+          ? 'Rien à retoucher ici : le dessin se calcule encore, ou aucune couche n’est tracée.'
+          : `« ${activeCoucheName} » n’est pas tracée : choisissez une autre couche, ou gommez « Tout ».`,
+      )
+    }
+    history.commit()
+    setLayers(done.couches, done.select)
+  }
+  const takeBrush = (tool: Brush['tool'] | null) => {
+    setRetouching(tool !== null)
+    if (tool) setBrush((b) => ({ ...b, tool }))
+    setMoveMode(false)
+    setMoveCouche(false)
+    setSimulate(false)
+    setCompare(false)
+  }
+  const drawByHand = () => {
+    const own = handCouche(freePen)
+    setLayers([own, ...sheetCouches], own.uid)
+    takeBrush('draw')
+  }
 
   /** PRJ-4: the settings of an export of the notebook, on its machine profile when it still
-   * exists; its couches, pens, seed and sketch settings when it was an export of the same
-   * kind of document (an image's couches, a sketch's, an SVG's or a G-code's pens). */
+   * exists; its couches with their images, pens and seed too, unless they draw a sketch the
+   * open document does not have. */
   const applyEntry = (e: NotebookEntry) => {
     const s = e.settings
-    setCleanup(s.cleanup)
-    setImage(s.image)
     const machine = profiles.find((p) => p.id === s.profile_id) ?? profiles.find((p) => p.name === e.profile)
     if (machine) setProfileId(machine.id)
     else notify(`Le profil machine « ${e.profile} » n'existe plus : la mise en page reste sur le profil en cours.`)
-    const kind = /\.py$/i.test(e.document)
-      ? 'sketch'
-      : /\.svg$/i.test(e.document)
-        ? 'svg'
-        : /\.(gcode|nc|ngc|gc|tap|txt)$/i.test(e.document)
-          ? 'gcode'
-          : 'image'
-    if (doc && kind === doc.kind) {
-      setComposition(s.composition ?? null)
-      setPens(s.pens ?? {})
-      setSketch(s.sketch ?? {}) // GNR-3: the seed and the settings of the sketch
-    }
+    setCleanup(s.cleanup)
+    const couches = s.composition ?? null
+    const ofSketch = couches === null || couches.some((c) => c.effect.id === SELF)
+    if (ofSketch && (!isSketch || !/\.py$/i.test(e.document))) return
+    setImages(boundImages(s.images, images, composition))
+    setComposition(couches && boundCouches(couches, s.images, composition))
+    setPens(s.pens ?? {})
+    setSketch(s.sketch ?? {}) // GNR-3: the seed and the settings of the sketch
   }
 
   /** Puts a whole look in place, with a toast that can put the previous one back. */
@@ -682,20 +789,20 @@ export default function App() {
   // CMP-5, GNR-3: chance drawn again. A composition draws its couches again, the locked ones
   // kept (or only their settings); a sketch alone takes a new seed. Ctrl+Z goes back.
   const reroll = async (settingsOnly: boolean) => {
-    if (!isSketch) return
+    if (!canReroll) return
     if (composition === null) {
       setSketch((p) => ({ ...p, seed: randomSeed() }))
       return
     }
     try {
-      setComposition(await api.rerollComposition(randomSeed(), composition, settingsOnly))
+      changeCouches(await api.rerollComposition(randomSeed(), composition, settingsOnly))
     } catch (e) {
       setError((e as Error).message)
     }
   }
   /** Nine draws side by side in the variants grid; a click adopts one. */
   const rerollBoard = async (settingsOnly: boolean) => {
-    if (!isSketch) return
+    if (!canReroll) return
     try {
       const seeds = Array.from({ length: 9 }, () => randomSeed())
       const board: Variant[] =
@@ -722,12 +829,23 @@ export default function App() {
   // APE-8, PRJ-2: a preset keeps the placement, and a tuned cleanup (see presetVariant)
   const applyPreset = (preset: Preset) => {
     const v = presetVariant(snapshot, preset)
-    takeLook(v.look, `Préréglage appliqué : ${preset.name} · ${v.note}`, preset.name)
+    const missing = Object.values(v.look.images).some((im) => !im.asset)
+    const more = missing ? ' · choisissez l’image de ses couches' : ''
+    takeLook(v.look, `Préréglage appliqué : ${preset.name} · ${v.note}${more}`, preset.name)
   }
 
   const savePreset = async (name: string) => {
+    // the open sketch belongs to its document; the image of the selected couche, or the first,
+    // is left open, to be the one of the sheet the preset is applied to
+    const couches = (composition ?? []).filter((c) => c.effect.id !== SELF)
+    if (!couches.length) return notify('Rien à enregistrer : un préréglage garde des couches, et la feuille n’en a pas.')
+    const used = usedImages(images, couches)
+    const free = (selected?.image && used[selected.image] ? used[selected.image] : Object.values(used)[0])?.asset
+    const kept = Object.fromEntries(
+      Object.entries(used).map(([k, im]) => [k, im.asset === free ? { ...im, asset: '', name: '' } : im]),
+    )
     try {
-      setPresets(await api.savePreset({ name, cleanup, image, composition: composition ?? [], pens }))
+      setPresets(await api.savePreset({ name, cleanup, images: kept, composition: couches, pens }))
       setChosenPreset(name)
       notify(`Préréglage « ${name} » enregistré`)
     } catch (e) {
@@ -760,27 +878,27 @@ export default function App() {
     )
   }
 
-  // GEN-12: the couches of the image become one Gris tracé couche per dominant colour, with
-  // the techniques of the first, each on its own output layer in its colour; effects stay
-  const separateColors = async (count: number) => {
-    if (!doc) return
+  // GEN-12: the couches that trace this image become one couche per dominant colour, with the
+  // techniques of the one chosen, at its place, each on its own output layer in its colour
+  const separateColors = async (couche: Couche, count: number) => {
+    const image = couche.image ? images[couche.image] : undefined
+    if (!image) return
     try {
-      const colors = await api.palette(doc.doc_id, image, count)
-      const couches = composition ?? []
-      const first = couches.find(drawsImage)?.trace ?? newTrace(generators, true)
-      const others = couches.filter((c) => !drawsImage(c))
-      const pen = nextPen(others)
-      const separated = colors.map((color, i) =>
-        imageCouche(`couleur-${i + 1}-${Date.now().toString(36)}`, `Couleur ${i + 1}`, pen + i, {
-          ...first,
-          darker_than: 100,
-          lighter_than: 0,
-          color,
-        }),
-      )
-      setComposition([...separated, ...others])
+      const colors = await api.palette(image.asset, image.params, count)
+      const same = (c: Couche) => drawsImage(c) && c.image === couche.image
+      const others = sheetCouches.filter((c) => !same(c))
+      const pen = Math.max(0, ...others.map((c) => c.pen)) + 1
+      const trace = couche.trace ?? newTrace(generators, true)
+      const separated = colors.map((color, i): Couche => ({
+        ...couche,
+        ...placeOf(couche),
+        uid: uid(),
+        name: `Couleur ${i + 1}`,
+        pen: pen + i,
+        trace: { ...trace, darker_than: 100, lighter_than: 0, color },
+      }))
+      setLayers(withSeparated(sheetCouches, same, separated), separated[0]?.uid)
       setPens((ps) => ({ ...ps, ...Object.fromEntries(colors.map((color, i) => [pen + i, { ...ps[pen + i], color }])) }))
-      if (separated[0]) setSelectedCouche(separated[0].uid)
     } catch (e) {
       setError((e as Error).message)
     }
@@ -847,9 +965,11 @@ export default function App() {
     setProfileId(list[0]?.id ?? '')
   }
 
-  const steps = doc ? stepsFor(doc) : []
+  const steps = doc ? STEPS : []
   const current = steps.find((s) => s.id === step) ? step : (steps[0]?.id ?? null)
   const isSketch = doc?.kind === 'sketch'
+  // CMP-5: a seed to draw again, or effects chance may change
+  const canReroll = composition === null ? isSketch : composition.length === 0 || composition.some((c) => !keptByChance(c))
   const showsPreview = result !== null && !variants
 
   // EXP-5: the export step asks the validator first, so the button can say why it waits
@@ -907,13 +1027,17 @@ export default function App() {
       if (fullscreen || showsPreview) setFullscreen(!fullscreen)
     },
     reroll: (settingsOnly) => void reroll(settingsOnly),
+    erase: () => {
+      if (result && !variants) takeBrush(retouching ? null : 'erase')
+    },
     validate: () => {
       if (!full) validate()
     },
     escape: () => {
       setShortcutsOpen(false)
       setMachineOpen(false)
-      setFullscreen(false)
+      if (retouching) takeBrush(null)
+      else setFullscreen(false)
     },
   })
 
@@ -921,7 +1045,7 @@ export default function App() {
   const viewOptions = result
     ? [
         { id: 'result', label: 'Dessin' },
-        ...(result.image ? [{ id: 'image', label: 'Image traitée' }] : []),
+        ...(result.images.length ? [{ id: 'image', label: 'Image traitée' }] : []),
         ...result.steps.filter((s) => s.id !== 'result').map((s) => ({ id: s.id, label: viewLabel(s.id, s.label) })),
       ]
     : []
@@ -931,14 +1055,15 @@ export default function App() {
   }
 
   // CMP-8: the couche the outline shows selected, which the preview can drag
-  const shownCouches = composition ?? (isSketch ? [SELF_COUCHE] : [])
-  const selected = shownCouches.find((c) => c.uid === selectedCouche) ?? shownCouches[0]
+  const selected = sheetCouches.find((c) => c.uid === selectedCouche) ?? sheetCouches[0]
   const activeCouche = selected?.uid ?? null
   const coucheName = (c: Couche) =>
     c.name ||
-    (c.effect.id === SELF_COUCHE.effect.id
+    (c.effect.id === SELF
       ? titleOf(doc?.name ?? '')
-      : (catalogue?.effects.find((e) => e.id === c.effect.id)?.name ?? c.effect.id))
+      : c.effect.id === DRAWING
+        ? 'Dessin'
+        : (catalogue?.effects.find((e) => e.id === c.effect.id)?.name ?? c.effect.id))
   const activeCoucheName = selected ? coucheName(selected) : ''
 
   const preview1 = result && (
@@ -955,6 +1080,9 @@ export default function App() {
       moveCouche={moveCouche && activeCouche !== null}
       simulate={simulate}
       onSimulateEnd={() => setSimulate(false)}
+      brush={retouching ? brush : null}
+      onStroke={retouch}
+      settled={settled}
       theme={theme}
       view={comparing ? compareView : undefined}
       onView={comparing ? setCompareView : undefined}
@@ -982,7 +1110,7 @@ export default function App() {
           ))}
         </select>
       </label>
-      {result.image && viewStep !== 'image' && (
+      {result.images.length > 0 && viewStep !== 'image' && (
         <label className="opacity" title="Opacité de l'image sous les tracés">
           <span>Image</span>
           <input
@@ -1023,10 +1151,10 @@ export default function App() {
           on={preview.showRemoved}
           onChange={(v) => setPreview((p) => ({ ...p, showRemoved: v }))}
         />
-        <Popover button={<Icon name="more" />} title="Autres options d'affichage" buttonClassName="icon" className="view-more">
-          {() => (
+        <Popover button={<Icon name="more" />} title="Autres options d'affichage, et la feuille en PNG" buttonClassName="icon" className="view-more">
+          {(close) => (
             <>
-              {result.image && viewStep !== 'image' && (
+              {result.images.length > 0 && viewStep !== 'image' && (
                 <label className="opacity-in-menu">
                   <span>Opacité de l'image</span>
                   <input
@@ -1051,7 +1179,7 @@ export default function App() {
                 value={preview.penWidth}
                 onChange={(v) => setPreview((p) => ({ ...p, penWidth: v }))}
               />
-              {result.image && (
+              {result.images.length > 0 && (
                 <Check
                   label="Image importée, sans les réglages"
                   checked={preview.originalImage}
@@ -1071,6 +1199,16 @@ export default function App() {
                   />
                 </>
               )}
+              <button
+                className="menu-item"
+                onClick={() => {
+                  close()
+                  previewHandle.current?.savePng()
+                }}
+                title="La feuille en PNG d'environ 250 ppp, sans les repères d'aide"
+              >
+                Télécharger la feuille en PNG
+              </button>
             </>
           )}
         </Popover>
@@ -1087,6 +1225,7 @@ export default function App() {
           className={`icon${moveMode ? ' on' : ''}`}
           onClick={() => {
             setMoveMode((m) => !m)
+            setRetouching(false)
             setMoveCouche(false)
           }}
           aria-pressed={moveMode}
@@ -1100,6 +1239,7 @@ export default function App() {
             className={`icon${moveCouche ? ' on' : ''}`}
             onClick={() => {
               setMoveCouche((m) => !m)
+              setRetouching(false)
               setMoveMode(false)
             }}
             aria-pressed={moveCouche}
@@ -1110,9 +1250,21 @@ export default function App() {
           </button>
         )}
         <button
+          className={`icon text${retouching ? ' on' : ''}`}
+          onClick={() => takeBrush(retouching ? null : 'erase')}
+          aria-pressed={retouching}
+          title="Retoucher à la main : gomme, lasso, crayon (G)"
+          aria-label="Retoucher"
+        >
+          <Icon name="eraser" />
+        </button>
+        <button
           className={`icon${simulate ? ' on' : ''}`}
           disabled={!timing}
-          onClick={() => setSimulate((s) => !s)}
+          onClick={() => {
+            setSimulate((s) => !s)
+            setRetouching(false)
+          }}
           aria-pressed={simulate}
           title="Simuler : rejoue le tracé dans l'ordre réel, aux vitesses de la machine"
           aria-label="Simuler"
@@ -1147,7 +1299,7 @@ export default function App() {
             <Icon name="compare" />
           </button>
         )}
-        {isSketch && (
+        {canReroll && (
           <span className="reroll">
             <button
               className="text-button"
@@ -1219,9 +1371,7 @@ export default function App() {
               presets={presets}
               generators={generators}
               sketchParams={isSketch ? (sketchInfo?.params ?? []) : null}
-              hasImage={doc!.kind === 'image' || Boolean(sketchInfo?.has_image)}
-              isImage={doc!.kind === 'image'}
-              preferGroup={current === 'image' ? 'Image' : current === 'cleanup' ? 'Nettoyage' : current === 'sketch' ? 'Sketch' : ''}
+              preferGroup={current === 'cleanup' ? 'Nettoyage' : isSketch && current === 'couches' ? 'Sketch' : ''}
               onShow={(v) => {
                 close()
                 setVariants(v)
@@ -1231,9 +1381,6 @@ export default function App() {
         </Popover>
       </span>
       <span className="tool-group">
-        <button className="text-button" onClick={() => previewHandle.current?.savePng()} title="Télécharger la feuille en PNG d'environ 250 ppp, sans les repères d'aide">
-          PNG
-        </button>
         <button
           className="icon"
           onClick={() => setFullscreen(!fullscreen)}
@@ -1242,7 +1389,7 @@ export default function App() {
         >
           <Icon name={fullscreen ? 'exitFit' : 'fullscreen'} />
         </button>
-        {isSketch && (
+        {isSketch && current !== 'couches' && (
           <button
             className={`text-button${codeOpen ? ' on' : ''}`}
             onClick={() => setCodeOpen(!codeOpen)}
@@ -1342,6 +1489,7 @@ export default function App() {
     </div>
   )
 
+  const addsCouche = doc !== null // a file dropped on an open sheet joins it
   const stepTitle = steps.find((s) => s.id === current)?.label
 
   return (
@@ -1358,8 +1506,11 @@ export default function App() {
         e.preventDefault()
         setDragging(false)
         const file = e.dataTransfer.files[0]
-        if (file) openFile(file)
+        if (!file) return
+        if (addsCouche && !/\.py$/i.test(file.name)) void addFile(file)
+        else openFile(file)
       }}
+      data-drop={addsCouche ? 'Déposez pour ajouter une couche à la feuille' : 'Déposez le fichier pour l’ouvrir'}
     >
       <TopBar
         busy={busy}
@@ -1460,6 +1611,7 @@ export default function App() {
               onOpenProject={(slug) => void openProject(slug)}
               onDeleteProject={(p) => void deleteProject(p)}
               onOpenSketch={openSketch}
+              onNewSheet={createSheet}
               onNewSketch={createSketch}
               onExample={openExample}
               onRandom={() => void openRandom()}
@@ -1470,26 +1622,55 @@ export default function App() {
         <Group orientation="horizontal" className="workspace" id="og-main" {...mainLayout}>
           <Panel id="side" defaultSize={320} minSize={290} maxSize="50%">
             <aside className="sidebar">
-              {stepTitle && current !== 'sketch' && current !== 'traces' && (
-                <h1 className="step-title">{stepTitle}</h1>
-              )}
-              {current === 'sketch' && (
-                <SketchPanel
-                  info={sketchInfo}
+              {stepTitle && current !== 'couches' && <h1 className="step-title">{stepTitle}</h1>}
+              {current === 'couches' && (
+                <CouchesPanel
+                  head={{
+                    presets,
+                    generators,
+                    chosen: chosenPreset,
+                    onApply: applyPreset,
+                    onSave: (name) => void savePreset(name),
+                    onDelete: (name) => void deletePreset(name),
+                  }}
+                  sketch={
+                    isSketch
+                      ? {
+                          info: sketchInfo,
+                          file: doc.name,
+                          title: titleOf(doc.name),
+                          editorOpen: codeOpen,
+                          onEditor: () => setCodeOpen(!codeOpen),
+                        }
+                      : null
+                  }
                   values={sketch}
-                  onChange={setSketch}
-                  onImage={setSketchImage}
-                  editorOpen={codeOpen}
-                  onEditor={() => setCodeOpen(!codeOpen)}
-                  file={doc.name}
-                  title={project?.name ?? titleOf(doc.name)}
-                  composition={composition}
-                  onComposition={setComposition}
-                  catalogue={catalogue}
-                  sketchFiles={sketchFiles}
-                  selected={selectedCouche}
-                  onSelect={setSelectedCouche}
-                  imageUrl={result?.image?.original_url ?? null}
+                  onValues={setSketch}
+                  editor={{
+                    couches: composition,
+                    onChange: changeCouches,
+                    images,
+                    onImage: setImageParams,
+                    onImageCopy: (key, image) => setImages((all) => ({ ...all, [key]: image })),
+                    onImageFile: (couche, file) => void replaceImage(couche, file),
+                    onAddFile: (file) => void addFile(file),
+                    onDraw: drawByHand,
+                    onMerge: (chosen, all) => void mergeCouches(chosen, all),
+                    onReroll: () => void reroll(false),
+                    freePen,
+                    cropping,
+                    onCrop: setCropping,
+                    catalogue,
+                    sketchFiles,
+                    selected: activeCouche,
+                    onSelect: setSelectedCouche,
+                    generators,
+                    mmPerPx,
+                    pens,
+                    onPen: setLayerPen,
+                    onSeparate: separateColors,
+                    onCompare: compareTechniques,
+                  }}
                   penList={
                     result && result.layers.length > 0 ? (
                       <LayerPens
@@ -1502,63 +1683,7 @@ export default function App() {
                       />
                     ) : null
                   }
-                  imageSettings={
-                    <ImageSettings
-                      image={image}
-                      setImage={setImage}
-                      setImg={setImg}
-                      onCrop={sketchInfo?.has_image ? () => setCropping(!cropping) : undefined}
-                      cropping={cropping}
-                    />
-                  }
-                  generators={generators}
-                  pens={pens}
-                  onPen={setLayerPen}
                 />
-              )}
-
-              {current === 'image' && (
-                <section>
-                  <ImageSettings
-                    image={image}
-                    setImage={setImage}
-                    setImg={setImg}
-                    onCrop={() => setCropping(!cropping)}
-                    cropping={cropping}
-                  />
-                </section>
-              )}
-
-              {current === 'traces' && (
-                <>
-                  <TracesHead
-                    title={stepTitle ?? 'Tracés'}
-                    presets={presets}
-                    generators={generators}
-                    chosen={chosenPreset}
-                    onApply={applyPreset}
-                    onSave={(name) => void savePreset(name)}
-                    onDelete={(name) => void deletePreset(name)}
-                  />
-                  <section>
-                    <CompositionEditor
-                      couches={composition ?? []}
-                      onChange={(c) => setComposition(c ?? [])}
-                      catalogue={catalogue}
-                      self={null}
-                      sketchFiles={sketchFiles}
-                      selected={selectedCouche}
-                      onSelect={setSelectedCouche}
-                      generators={generators}
-                      mmPerPx={mmPerPx}
-                      hasImage
-                      pens={pens}
-                      onPen={setLayerPen}
-                      onSeparate={separateColors}
-                      onCompare={compareTechniques}
-                    />
-                  </section>
-                </>
               )}
 
               {current === 'cleanup' && (
@@ -1636,11 +1761,11 @@ export default function App() {
             <main className="work">
               {errorBanner}
               <div className="view-area">
-                {cropping && (current === 'image' || current === 'sketch') && (doc.kind === 'image' || sketchInfo?.has_image) ? (
+                {cropping && images[cropping] ? (
                   <CropEditor
-                    docId={doc.doc_id}
-                    image={image}
-                    onCrop={(c) => setImage((i) => ({ ...i, ...c }))}
+                    asset={images[cropping].asset}
+                    image={images[cropping].params}
+                    onCrop={(c) => setImageParams(cropping, (p) => ({ ...p, ...c }))}
                     onClose={closeCrop}
                   />
                 ) : variants ? (
@@ -1655,6 +1780,9 @@ export default function App() {
                 ) : (
                   <>
                     {toolbar}
+                    {retouching && result && (
+                      <RetouchBar brush={brush} onChange={setBrush} couche={activeCoucheName} onClose={() => takeBrush(null)} />
+                    )}
                     <div className="view-body">
                       {isSketch && codeOpen && !fullscreen ? (
                         <Group orientation="horizontal" className="code-split" id="og-code" {...codeLayout}>

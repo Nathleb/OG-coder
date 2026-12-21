@@ -1,27 +1,45 @@
-// The couches of a sketch or an image (CMP-1, CMP-7), stacked like layers in a paint
-// program. Each couche draws an effect (the open sketch, another sketch, a built-in effect;
-// in an image, the Gris tracé couches of its image), goes through its modifiers, and draws,
-// covers or masks the couches below it. The outline lists the couches in compact rows, the
-// inspector under it shows the settings of the selected one.
-import { useState } from 'react'
-import { api, randomSeed, sketches, type Couche, type CoucheMode, type EffectCatalogue, type EffectSpec, type GeneratorSpec, type ParamSpec, type ParamValue, type Pen, type SketchFile, type Step } from './api'
-import { drawsImage, FIELD, IMAGE_SOURCE, newTrace, nextPen, SELF_COUCHE, traceSummary, uid } from './couches'
+// The couches of a sheet (CMP-1, CMP-7), stacked like layers in a paint program. Each couche
+// draws an image, an effect, a sketch, the lines of a file or lines made by hand, goes through
+// its modifiers, and draws, covers or masks the couches below it. The outline lists the
+// couches in compact rows, the inspector under it shows the settings of the selected one.
+import { useRef, useState } from 'react'
+import { api, sketches, type Couche, type CoucheMode, type EffectCatalogue, type EffectSpec, type GeneratorSpec, type ImageParams, type ParamSpec, type ParamValue, type Pen, type SheetImage, type SketchFile, type Step } from './api'
+import {
+  canFreeze,
+  DRAWING,
+  drawsImage,
+  FIELD,
+  IMAGE_SOURCE,
+  isOwn,
+  keptByChance,
+  mergeDown,
+  newCouche,
+  newPen,
+  newTrace,
+  nextPen,
+  readsImage,
+  SELF,
+  SELF_COUCHE,
+  SKETCH_PREFIX,
+  traceSummary,
+  uid,
+  usedImages,
+} from './couches'
 import { ChoiceField, DiceButton, NumberField, SeedField, Segmented } from './fields'
 import { MoreMenu } from './floating'
 import { LAYER_COLORS } from './geometry'
 import { CardPicker, Thumb, type PickItem, type ThumbSource } from './picker'
 import { firstSentence, fr } from './text'
 import { thumbId, thumbSrcSet, thumbUrl, useThumbIndex, type ThumbIndex } from './thumbs'
+import { ImageBlock } from './imageBlock'
 import { GeneratorFields, TraceEditor } from './trace'
 import { Icon, type IconName } from './ui'
 
-const SELF = 'self'
-const SKETCH_PREFIX = 'sketch:'
 const SKETCHES_CATEGORY = 'Sketches'
 const MAX_SEED = 99999
 const PENS = 24
+const COUCHE_FILES = 'image/*,.svg,.gcode,.nc,.ngc,.gc,.tap,.txt'
 const MAX_SHIFT = 2000 // mm, as the server bounds it
-const COLOR_COUNTS = Array.from({ length: 11 }, (_, i) => i + 2)
 
 const MODES: { id: CoucheMode; label: string; icon: IconName; help: string }[] = [
   { id: 'draw', label: 'Tracer', icon: 'modeDraw', help: 'ses traits s’ajoutent à ceux du dessous.' },
@@ -33,10 +51,14 @@ const MODE_HELP =
   'La surface d’une couche : l’intérieur de ses formes fermées et l’épaisseur de ses traits (un texte : ses traits seuls), élargie de l’écart. ' +
   MODES.map((m) => `${m.label} : ${m.help}`).join(' ')
 
-function newCouche(effect: string): Couche {
-  return { uid: uid(), effect: { id: effect, params: {} }, mode: 'draw', gap: 1, pen: 0, seed: 0, visible: true, modifiers: [] }
+/** What draws the couches that are lines rather than an effect. */
+const DRAWING_SPEC: EffectSpec = {
+  id: DRAWING,
+  name: 'Dessin',
+  category: '',
+  description: 'Des traits à leur place : ceux d’un fichier, de couches fusionnées, ou tracés à la main avec le crayon.',
+  params: [],
 }
-
 
 /** Whether a setting of a couche's effect acts: the scale of a computed grey does not when
  * the grey is the image. */
@@ -51,11 +73,15 @@ function penColor(pen: number, pens: Record<string, Pen>, c: Couche): string {
 
 /** CMP-8: whether a couche is moved from where its effect draws it. */
 function moved(c: Couche): boolean {
-  return Boolean(c.dx || c.dy)
+  return Boolean(c.dx || c.dy || (c.scale ?? 100) !== 100 || c.rotation)
 }
 
-function positionText(c: Couche): string {
-  return `${fr(c.dx ?? 0, 1)} ; ${fr(c.dy ?? 0, 1)} mm`
+function placeText(c: Couche): string[] {
+  return [
+    ...(c.dx || c.dy ? [`déplacée ${fr(c.dx ?? 0, 1)} ; ${fr(c.dy ?? 0, 1)} mm`] : []),
+    ...((c.scale ?? 100) !== 100 ? [`${fr(c.scale ?? 100, 1)} %`] : []),
+    ...(c.rotation ? [`${fr(c.rotation, 1)}°`] : []),
+  ]
 }
 
 function move<T>(list: T[], i: number, delta: number): T[] {
@@ -71,6 +97,7 @@ interface Pictures {
   index: ThumbIndex | null
   files: SketchFile[]
   self: string // file of the open sketch
+  images: Record<string, SheetImage>
 }
 
 function effectThumb(id: string, pics: Pictures): ThumbSource | null {
@@ -81,6 +108,13 @@ function effectThumb(id: string, pics: Pictures): ThumbSource | null {
   }
   if (pics.index && !pics.index.effects.includes(id)) return null
   return { src: thumbUrl('effects', id), srcSet: thumbSrcSet('effects', id) }
+}
+
+/** The picture of a couche: its image when it traces one, else what its effect draws. */
+function coucheThumb(c: Couche, pics: Pictures): ThumbSource | null {
+  if (c.effect.id === DRAWING) return null
+  const image = drawsImage(c) && c.image ? pics.images[c.image] : undefined
+  return image?.asset ? { src: api.sourceUrl(image.asset, image.params, 200), ink: false } : effectThumb(c.effect.id, pics)
 }
 
 function modifierThumb(id: string, index: ThumbIndex | null): ThumbSource | null {
@@ -109,45 +143,40 @@ export interface SelfSketch {
 export function CompositionEditor(props: {
   couches: Couche[] | null // null: the sketch alone
   onChange: (couches: Couche[] | null) => void
+  images: Record<string, SheetImage>
+  onImage: (key: string, params: (p: ImageParams) => ImageParams) => void
+  onAddFile: (file: File) => void // CMP-7: a couche of an image, an SVG or a G-code
+  onImageFile: (couche: Couche, file: File) => void // another image for this couche
+  onDraw: () => void // CMP-10: an empty couche, the pencil in hand
+  onMerge: (couches: Couche[], all?: boolean) => void // CMP-9
+  onReroll: () => void // CMP-5
+  freePen: number // an output layer nothing draws on yet
+  cropping: string | null // the image being cropped, by key
+  onCrop: (key: string | null) => void
+  onImageCopy: (key: string, image: SheetImage) => void
   catalogue: EffectCatalogue | null
-  self: SelfSketch | null // null: the couches of an image (CMP-7)
+  self: SelfSketch | null // null: a sheet without a sketch of its own
   sketchFiles: SketchFile[]
   selected: string | null // uid of the selected couche
   onSelect: (uid: string) => void
   generators: GeneratorSpec[] // the techniques of a Gris tracé couche (CMP-6)
-  mmPerPx: number | null // an image's pixel on paper
-  hasImage: boolean // a colour of the image can be a zone (GEN-12)
+  mmPerPx: (couche: Couche) => number | null // a pixel of its image on paper
   pens: Record<string, Pen> // STY-2: the pens of the output layers
   onPen: (id: number, pen: Pen) => void
-  onSeparate?: (count: number) => Promise<void> // GEN-12, in an image
-  onCompare?: (couche: string, technique: number | null) => void // every technique on the image
+  onSeparate: (couche: Couche, count: number) => Promise<void> // GEN-12
+  onCompare: (couche: string, technique: number | null) => void // every technique on the image
 }) {
   const { catalogue } = props
-  const inImage = props.self === null
-  const couches = props.couches ?? (inImage ? [] : [SELF_COUCHE])
+  const couches = props.couches ?? (props.self ? [SELF_COUCHE] : [])
+  const images = usedImages(props.images, couches)
   const index = useThumbIndex()
-  const pics: Pictures = { index, files: props.sketchFiles, self: props.self?.file ?? '' }
-  const [colorCount, setColorCount] = useState(3)
-  const [separating, setSeparating] = useState(false)
+  const pics: Pictures = { index, files: props.sketchFiles, self: props.self?.file ?? '', images }
+  const file = useRef<HTMLInputElement>(null)
   const [picking, setPicking] = useState<Picking | null>(null)
   const [openModifier, setOpenModifier] = useState<number | null>(0)
   const effects = catalogue?.effects ?? []
   const modifiers = catalogue?.modifiers ?? []
   const set = (next: Couche[]) => props.onChange(next)
-  const [drawing, setDrawing] = useState(false)
-  /** CMP-5: draw the couches again at random, the locked ones kept (Ctrl+Z goes back). */
-  const drawRandom = async () => {
-    setDrawing(true)
-    try {
-      const next = await api.rerollComposition(randomSeed(), couches, false)
-      set(next)
-      if (next[0]) props.onSelect(next[0].uid)
-    } catch {
-      // the server did not answer: the couches stay as they were
-    } finally {
-      setDrawing(false)
-    }
-  }
   const at = Math.max(0, couches.findIndex((c) => c.uid === props.selected))
   const couche = couches[at] as Couche | undefined
   const update = (c: Couche) => set(couches.map((x, k) => (k === at ? c : x)))
@@ -160,7 +189,7 @@ export function CompositionEditor(props: {
     params: props.self.params,
   }
   const specOf = (id: string): EffectSpec | undefined =>
-    id === SELF ? (selfSpec ?? undefined) : effects.find((e) => e.id === id)
+    id === SELF ? (selfSpec ?? undefined) : id === DRAWING ? DRAWING_SPEC : effects.find((e) => e.id === id)
   const nameOf = (id: string) => specOf(id)?.name ?? id.replace(SKETCH_PREFIX, '')
   const titleOf = (c: Couche) => c.name || nameOf(c.effect.id)
 
@@ -168,17 +197,12 @@ export function CompositionEditor(props: {
   const folder = effects.filter(
     (e) => e.category === SKETCHES_CATEGORY && e.id !== SKETCH_PREFIX + (props.self?.file ?? ''),
   )
-  // in an image, its Gris tracé comes first: the image traced by techniques
   const own = selfSpec ? [item(selfSpec, effectThumb(SELF, pics))] : []
-  const field = builtIn.filter((e) => inImage && e.id === FIELD)
   const effectTabs = [
     {
       id: 'effects',
       label: 'Effets',
-      items: [
-        ...own,
-        ...[...field, ...builtIn.filter((e) => !field.includes(e))].map((e) => item(e, effectThumb(e.id, pics))),
-      ],
+      items: [...own, ...builtIn.map((e) => item(e, effectThumb(e.id, pics)))],
     },
     {
       id: 'sketches',
@@ -204,18 +228,30 @@ export function CompositionEditor(props: {
     empty: 'Aucun exemple.',
   }
 
-  /** A couche of this effect: in an image, on an output layer of its own; a Gris tracé
-   * couche gets its zone and techniques, of the image when in an image. */
+  /** A couche with this effect. What it can follow is the image of the couche, or the one
+   * already on the sheet; a Gris tracé couche starts by tracing it. */
   const withEffect = (c: Couche, id: string): Couche => {
-    if (id !== FIELD) return { ...c, effect: { id, params: {} }, trace: undefined }
-    const params: Record<string, ParamValue> = inImage ? { field: IMAGE_SOURCE, margin: 0 } : {}
-    return { ...c, effect: { id, params }, trace: newTrace(props.generators, inImage) }
+    const image = c.image ?? couche?.image ?? Object.keys(images)[0] ?? null
+    if (id === FIELD) {
+      const params: Record<string, ParamValue> = image ? { field: IMAGE_SOURCE, margin: 0 } : {}
+      return { ...c, effect: { id, params }, image, trace: newTrace(props.generators, image !== null), asset: null }
+    }
+    const effect = { id, params: {} }
+    const reads = id !== SELF && !id.startsWith(SKETCH_PREFIX) && readsImage(effect, specOf(id))
+    return { ...c, effect, image: reads ? image : null, trace: undefined, asset: null }
   }
   const addCouche = (id: string) => {
-    const fresh = withEffect({ ...newCouche(id), pen: inImage ? nextPen(couches) : 0 }, id)
+    const fresh = withEffect({ ...newCouche(id), pen: newPen(couches) }, id)
     set([fresh, ...couches])
     props.onSelect(fresh.uid)
   }
+  /** CMP-4: the couches of an example, above the images and the drawings already there. */
+  const startFrom = (example: Couche[]) => {
+    const kept = couches.filter(isOwn)
+    set([...example.map((c) => ({ ...c, uid: uid(), pen: kept.length ? props.freePen - 1 + (c.pen || 1) : c.pen })), ...kept])
+    props.onSelect('')
+  }
+  const visible = couches.filter((c) => c.visible)
 
   const rows = couches.map((c, i) => {
     const mode = MODES.find((m) => m.id === c.mode)
@@ -246,7 +282,7 @@ export function CompositionEditor(props: {
         >
           <Icon name={c.visible ? 'eye' : 'eyeOff'} />
         </button>
-        {!inImage && (
+        {!isOwn(c) && (
           <button
             type="button"
             className={`icon lock${c.locked ? ' on' : ''}`}
@@ -264,7 +300,7 @@ export function CompositionEditor(props: {
         {c.pen > 0 || c.trace?.color ? (
           <span className="layer-dot" style={{ background: penColor(c.pen, props.pens, c) }} aria-hidden="true" />
         ) : null}
-        <Thumb thumb={effectThumb(c.effect.id, pics)} className="mini" />
+        {c.effect.id === DRAWING ? <span className="mini thumb own-lines" aria-hidden="true"><Icon name="pencil" /></span> : <Thumb thumb={coucheThumb(c, pics)} className="mini" />}
         <span className="row-text">
           <span className="row-name">{titleOf(c)}</span>
           <span className="row-sub">
@@ -272,7 +308,8 @@ export function CompositionEditor(props: {
             {[
               ...(c.trace ? [traceSummary(c.trace, props.generators)] : []),
               ...c.modifiers.map((m) => modifiers.find((x) => x.id === m.id)?.name ?? m.id),
-              ...(moved(c) ? [`déplacée ${positionText(c)}`] : []),
+              ...placeText(c),
+              ...(c.edits?.length ? [`${c.edits.length} retouche${c.edits.length > 1 ? 's' : ''}`] : []),
             ].join(' · ')}
           </span>
         </span>
@@ -282,13 +319,19 @@ export function CompositionEditor(props: {
             {
               label: 'Dupliquer',
               onClick: () => {
-                const copy = { ...c, uid: uid(), ...(inImage ? { pen: nextPen(couches), name: c.name ? `${c.name} (copie)` : '' } : {}) }
+                const copy = { ...c, uid: uid(), ...(c.pen > 0 ? { pen: nextPen(couches) } : {}), name: c.name ? `${c.name} (copie)`.slice(0, 60) : '' }
                 set([...couches.slice(0, i + 1), copy, ...couches.slice(i + 1)])
                 props.onSelect(copy.uid)
               },
             },
             { label: 'Monter (par-dessus)', disabled: i === 0, onClick: () => set(move(couches, i, -1)) },
             { label: 'Descendre', disabled: i === couches.length - 1, onClick: () => set(move(couches, i, 1)) },
+            {
+              label: 'Fusionner avec celle du dessous',
+              disabled: mergeDown(couches, c.uid) === null,
+              onClick: () => props.onMerge(mergeDown(couches, c.uid) ?? []),
+            },
+            { label: 'Figer en simples traits', disabled: !canFreeze(c), onClick: () => props.onMerge([c]) },
             {
               label: 'Supprimer',
               danger: true,
@@ -308,80 +351,70 @@ export function CompositionEditor(props: {
     <div className="composition">
       <div className="outline-head">
         <h2>Couches</h2>
+        <MoreMenu
+          title="Actions des couches"
+          actions={[
+            { label: 'Tout fusionner en une couche de traits', disabled: visible.length < 2, onClick: () => props.onMerge(visible, true) },
+            ...(props.couches !== null && props.self
+              ? [{ label: 'Revenir au sketch seul, sans couches', onClick: () => props.onChange(null) }]
+              : []),
+          ]}
+        />
+      </div>
+      <input
+        ref={file}
+        type="file"
+        accept={COUCHE_FILES}
+        hidden
+        onChange={(e) => {
+          const picked = e.target.files?.[0]
+          if (picked) props.onAddFile(picked)
+          e.target.value = ''
+        }}
+      />
+      <div className="add-couche" role="group" aria-label="Ajouter une couche">
+        <button type="button" onClick={() => file.current?.click()} title="Ajouter une image, un SVG ou un G-code (ou le déposer sur la fenêtre)">
+          <Icon name="image" /> Image, SVG…
+        </button>
         <button
           type="button"
-          className="ghost small-add"
           onClick={(e) => setPicking({ kind: 'add', anchor: e.currentTarget, tab: 'effects' })}
-          title="Une couche de plus, par-dessus les autres"
+          title="Ajouter un effet ou un sketch du dossier"
         >
-          <Icon name="plus" size={13} /> Couche
+          <Icon name="plus" /> Effet
         </button>
-        {props.couches !== null && !inImage && (
-          <MoreMenu
-            title="Actions des couches"
-            actions={[{ label: 'Revenir au sketch seul, sans couches', onClick: () => props.onChange(null) }]}
-          />
-        )}
+        <button type="button" onClick={props.onDraw} title="Ajouter une couche vide et y tracer au crayon">
+          <Icon name="pencil" /> Crayon
+        </button>
       </div>
       {couches.length === 0 ? (
-        <p className="muted small outline-empty">
-          {inImage ? 'Aucune couche : ajoutez un Gris tracé de l’image, ou un effet.' : 'Aucune couche : ajoutez un effet, ou partez d’un exemple.'}
-        </p>
+        <p className="muted small outline-empty">La feuille est vide : ajoutez une image, un effet ou un trait de crayon.</p>
       ) : (
         <div className="outline" role="listbox" aria-label="Couches">
           {rows}
         </div>
       )}
-      {inImage ? (
-        <div className="outline-actions">
-          <span className="split-button">
-            <button
-              type="button"
-              disabled={separating || !props.onSeparate}
-              onClick={() => {
-                setSeparating(true)
-                void props.onSeparate?.(colorCount).finally(() => setSeparating(false))
-              }}
-              title="Remplace les couches de l'image par une couche Gris tracé par couleur dominante de l'image, le papier mis à part, avec les techniques de la première. Les effets restent. Ctrl+Z revient en arrière."
-            >
-              {separating ? 'Séparation…' : 'Séparer les couleurs'}
-            </button>
-            <select
-              value={colorCount}
-              onChange={(e) => setColorCount(Number(e.target.value))}
-              aria-label="Nombre de couleurs"
-              title="Nombre de couleurs"
-            >
-              {COLOR_COUNTS.map((n) => (
-                <option key={n} value={n}>
-                  {n}
-                </option>
-              ))}
-            </select>
-          </span>
-        </div>
-      ) : (
-        <div className="outline-actions">
-          <button
-            type="button"
-            className="wide"
-            onClick={(e) => setPicking({ kind: 'add', anchor: e.currentTarget, tab: 'examples' })}
-            title="Remplacer les couches par une composition toute faite (Ctrl+Z revient en arrière)"
-          >
-            Partir d’un exemple…
-          </button>
+      <div className="outline-actions">
+        <button
+          type="button"
+          className="wide"
+          onClick={(e) => setPicking({ kind: 'add', anchor: e.currentTarget, tab: 'examples' })}
+          title="Mettre une composition toute faite à la place des effets ; les images et les dessins restent (Ctrl+Z revient en arrière)"
+        >
+          Partir d’un exemple…
+        </button>
+        {(couches.length === 0 || couches.some((c) => !keptByChance(c))) && (
           <DiceButton
-            onClick={() => {
-              if (!drawing) void drawRandom()
-            }}
-            label="Relancer le hasard (R) : retire les couches non verrouillées, effets, modificateurs et réglages (Ctrl+Z revient en arrière)"
+            onClick={props.onReroll}
+            label="Relancer le hasard (R) : retire les effets non verrouillés, leurs modificateurs et leurs réglages ; les images et les dessins restent (Ctrl+Z revient en arrière)"
           />
-        </div>
-      )}
+        )}
+      </div>
       <p className="help">
-        {inImage
-          ? 'Les couches s’empilent, la première de la liste par-dessus. Une couche Gris tracé trace l’image dans sa zone (une bande de gris ou une couleur) par ses techniques ; on peut empiler des effets et des sketchs dessus ou dessous, les transformer par des modificateurs, et cacher ou masquer les couches du dessous. Ctrl+Z revient en arrière.'
-          : 'Les couches s’empilent, la première de la liste par-dessus. Chacune trace un effet (ce sketch, un autre sketch du dossier, un effet intégré), le transforme par ses modificateurs dans l’ordre, puis trace, cache ou masque les couches du dessous. Ctrl+Z revient en arrière.'}
+        Les couches s’empilent, la première de la liste par-dessus. Chacune a sa source (une image, un effet, un
+        sketch, un SVG, vos traits), ses modificateurs, sa taille et sa place, puis trace, cache ou masque les couches
+        du dessous. Le menu ⋯ d’une couche la fusionne avec celle du dessous : il n’en reste que les traits, à leur
+        place. La gomme et le crayon sont au-dessus du dessin (touche G). Ctrl+Z revient en arrière.
       </p>
 
       {couche && (
@@ -391,16 +424,22 @@ export function CompositionEditor(props: {
           spec={specOf(couche.effect.id)}
           name={nameOf(couche.effect.id)}
           thumb={effectThumb(couche.effect.id, pics)}
+          images={images}
+          sharedBy={couches.filter((c) => c.image && c.image === couche.image).length}
+          onImage={props.onImage}
+          onImageCopy={props.onImageCopy}
+          onImageFile={(f) => props.onImageFile(couche, f)}
+          cropping={props.cropping}
+          onCrop={props.onCrop}
+          onSeparate={(count) => props.onSeparate(couche, count)}
           modifiers={modifiers}
           thumbIndex={index}
           self={props.self}
-          inImage={inImage}
           generators={props.generators}
-          mmPerPx={inImage && drawsImage(couche) ? props.mmPerPx : null}
-          hasImage={props.hasImage}
+          mmPerPx={drawsImage(couche) ? props.mmPerPx(couche) : null}
           pens={props.pens}
           onPen={props.onPen}
-          onCompare={props.onCompare && inImage && drawsImage(couche) ? (t) => props.onCompare?.(couche.uid, t) : undefined}
+          onCompare={drawsImage(couche) ? (t) => props.onCompare(couche.uid, t) : undefined}
           onChange={update}
           onChangeEffect={(anchor) => setPicking({ kind: 'change', anchor })}
           onAddModifier={(anchor) => setPicking({ kind: 'modifier', anchor })}
@@ -413,17 +452,14 @@ export function CompositionEditor(props: {
         <CardPicker
           anchor={picking.anchor}
           title={picking.kind === 'add' ? 'Ajouter une couche' : 'Changer l’effet de la couche'}
-          tabs={picking.kind === 'add' && !inImage ? [...effectTabs, exampleTab] : effectTabs}
+          tabs={picking.kind === 'add' ? [...effectTabs, exampleTab] : effectTabs}
           tab={picking.kind === 'add' ? picking.tab : couche?.effect.id.startsWith(SKETCH_PREFIX) ? 'sketches' : 'effects'}
           value={picking.kind === 'change' ? couche?.effect.id : undefined}
           onClose={() => setPicking(null)}
           onPick={(id, tab) => {
             if (tab === 'examples') {
               const ex = catalogue?.examples[Number(id)]
-              if (!ex) return
-              const next = ex.couches.map((c) => ({ ...c }))
-              set(next)
-              if (next[0]) props.onSelect(next[0].uid)
+              if (ex) startFrom(ex.couches)
             } else if (picking.kind === 'add') {
               addCouche(id)
             } else if (couche && couche.effect.id !== id) {
@@ -464,10 +500,16 @@ function CoucheInspector(props: {
   modifiers: EffectSpec[]
   thumbIndex: ThumbIndex | null
   self: SelfSketch | null
-  inImage: boolean
+  images: Record<string, SheetImage>
+  sharedBy: number
+  onImage: (key: string, params: (p: ImageParams) => ImageParams) => void
+  onImageCopy: (key: string, image: SheetImage) => void
+  onImageFile: (file: File) => void
+  cropping: string | null
+  onCrop: (key: string | null) => void
+  onSeparate: (count: number) => Promise<void>
   generators: GeneratorSpec[]
   mmPerPx: number | null
-  hasImage: boolean
   pens: Record<string, Pen>
   onPen: (id: number, pen: Pen) => void
   onCompare?: (technique: number | null) => void
@@ -480,12 +522,19 @@ function CoucheInspector(props: {
   const { couche: c, spec } = props
   const self = c.effect.id === SELF ? props.self : null
   const values = self ? self.values : c.effect.params
-  const setParam = (name: string, v: ParamValue) =>
-    self
-      ? self.onChange({ ...self.values, [name]: v })
-      : props.onChange({ ...c, effect: { ...c.effect, params: { ...c.effect.params, [name]: v } } })
-  // in an image, a Gris tracé couche of the image draws on its pixels: no seed of its own
-  const ofImage = props.inImage && drawsImage(c)
+  const setParam = (name: string, v: ParamValue) => {
+    if (self) return self.onChange({ ...self.values, [name]: v })
+    const next = { ...c, effect: { ...c.effect, params: { ...c.effect.params, [name]: v } } }
+    // a grey that becomes the image takes the one on the sheet, one that no longer is leaves it
+    if (name === 'field' && Number(v) === IMAGE_SOURCE) next.image = c.image ?? Object.keys(props.images)[0] ?? null
+    else if (name === 'field' && !c.trace?.color) next.image = null
+    props.onChange(next)
+  }
+  const drawing = c.effect.id === DRAWING
+  const isSketch = c.effect.id === SELF || c.effect.id.startsWith(SKETCH_PREFIX)
+  const reads = readsImage(c.effect, spec)
+  // a couche that traces its image does it on its pixels: no seed of its own
+  const ofImage = drawsImage(c)
   const pen = c.pen > 0 ? (props.pens[c.pen] ?? {}) : null
   const setModifier = (k: number, step: Step) => props.onChange({ ...c, modifiers: c.modifiers.map((x, i) => (i === k ? step : x)) })
   const open = props.openModifier !== null && props.openModifier < c.modifiers.length ? props.openModifier : null
@@ -505,17 +554,35 @@ function CoucheInspector(props: {
           title="Le nom de la couche, et de son calque quand elle a son propre calque"
         />
       </div>
-      <button
-        type="button"
-        className="technique-change effect-change"
-        onClick={(e) => props.onChangeEffect(e.currentTarget)}
-        title="Changer l’effet de la couche"
-      >
-        <Thumb thumb={props.thumb} className="mini" />
-        <span className="technique-name">{props.name}</span>
-        <span className="chevron" aria-hidden="true" />
-      </button>
+      {!drawing && (
+        <button
+          type="button"
+          className="technique-change effect-change"
+          onClick={(e) => props.onChangeEffect(e.currentTarget)}
+          title="Changer l’effet de la couche"
+        >
+          <Thumb thumb={props.thumb} className="mini" />
+          <span className="technique-name">{props.name}</span>
+          <span className="chevron" aria-hidden="true" />
+        </button>
+      )}
       {spec && <p className="technique-desc">{spec.description}</p>}
+      {reads && (
+        <ImageBlock
+          couche={c}
+          images={props.images}
+          sharedBy={props.sharedBy}
+          required={!isSketch}
+          onChange={props.onChange}
+          onCopy={props.onImageCopy}
+          onParams={props.onImage}
+          onFile={props.onImageFile}
+          cropping={props.cropping}
+          onCrop={props.onCrop}
+          onSeparate={props.onSeparate}
+        />
+      )}
+      <h3 className="inspector-sub">Tracé</h3>
       <Segmented
         label="Mode"
         value={c.mode}
@@ -572,51 +639,13 @@ function CoucheInspector(props: {
           />
         </>
       )}
-      <div className="couche-position">
-        <NumberField
-          label="Position X (→)"
-          unit="mm"
-          step={0.5}
-          min={-MAX_SHIFT}
-          max={MAX_SHIFT}
-          slider={false}
-          value={c.dx ?? 0}
-          onChange={(v) => props.onChange({ ...c, dx: v })}
-          help="Déplace la couche vers la droite sur la feuille, après ses modificateurs ; sa surface (cache, masque) la suit. Le reste de la composition ne bouge pas. Dans l’aperçu : le bouton « Déplacer la couche » de la barre d’outils, ou Alt + glisser."
-        />
-        <NumberField
-          label="Position Y (↑)"
-          unit="mm"
-          step={0.5}
-          min={-MAX_SHIFT}
-          max={MAX_SHIFT}
-          slider={false}
-          value={c.dy ?? 0}
-          onChange={(v) => props.onChange({ ...c, dy: v })}
-          help={
-            ofImage
-              ? 'Déplace la couche vers le haut. Ses traits bougent, l’image reste en place : la couche trace toujours la même partie de l’image.'
-              : 'Déplace la couche vers le haut de la feuille ; une valeur négative la déplace vers le bas.'
-          }
-        />
-        {moved(c) && (
-          <button
-            type="button"
-            className="ghost"
-            onClick={() => props.onChange({ ...c, dx: 0, dy: 0 })}
-            title="Remettre la couche là où son effet la trace"
-          >
-            <Icon name="restore" size={13} /> Remettre en place
-          </button>
-        )}
-      </div>
-      {!self && !ofImage && (
+      {!self && !ofImage && !drawing && (
         <SeedField
           label="Graine de la couche"
           value={c.seed}
           max={MAX_SEED}
           onChange={(v) => props.onChange({ ...c, seed: v })}
-          help="S’ajoute à la graine du sketch : deux couches du même effet diffèrent."
+          help="S’ajoute à la graine de la feuille : deux couches du même effet diffèrent."
         />
       )}
       {spec && spec.params.length > 0 && (
@@ -629,13 +658,91 @@ function CoucheInspector(props: {
       )}
       {c.effect.id === FIELD && (
         <TraceEditor
-          trace={c.trace ?? newTrace(props.generators, props.inImage)}
+          trace={c.trace ?? newTrace(props.generators, ofImage)}
           onChange={(trace) => props.onChange({ ...c, trace })}
           generators={props.generators}
           mmPerPx={props.mmPerPx}
-          withColor={props.hasImage}
+          withColor={Boolean(c.image)}
           onCompare={props.onCompare}
         />
+      )}
+
+      <h3 className="inspector-sub">Place et taille</h3>
+      <div className="couche-position">
+        <NumberField
+          label="Position X (→)"
+          unit="mm"
+          step={0.5}
+          min={-MAX_SHIFT}
+          max={MAX_SHIFT}
+          slider={false}
+          value={c.dx ?? 0}
+          onChange={(v) => props.onChange({ ...c, dx: v })}
+          help="Déplace la couche vers la droite sur la feuille, après ses modificateurs ; sa surface (cache, masque) et son image la suivent. Le reste de la composition ne bouge pas. Dans l’aperçu : le bouton « Déplacer la couche » de la barre d’outils, ou Alt + glisser."
+        />
+        <NumberField
+          label="Position Y (↑)"
+          unit="mm"
+          step={0.5}
+          min={-MAX_SHIFT}
+          max={MAX_SHIFT}
+          slider={false}
+          value={c.dy ?? 0}
+          onChange={(v) => props.onChange({ ...c, dy: v })}
+          help="Déplace la couche vers le haut de la feuille ; une valeur négative la déplace vers le bas."
+        />
+        <NumberField
+          label="Taille"
+          unit="%"
+          step={1}
+          min={1}
+          max={2000}
+          slider={false}
+          value={c.scale ?? 100}
+          onChange={(v) => props.onChange({ ...c, scale: v })}
+          help={
+            ofImage
+              ? 'La taille de l’image et de ses traits ; 100 % : l’image aussi grande que la feuille le permet.'
+              : 'Agrandit ou réduit les traits de la couche autour du centre de la feuille (un dessin : autour de son propre centre).'
+          }
+        />
+        <NumberField
+          label="Rotation (↺)"
+          unit="°"
+          step={5}
+          min={-360}
+          max={360}
+          slider={false}
+          value={c.rotation ?? 0}
+          onChange={(v) => props.onChange({ ...c, rotation: v })}
+          help="Tourne la couche dans le sens inverse des aiguilles d’une montre, son image avec elle."
+        />
+        {moved(c) && (
+          <button
+            type="button"
+            className="ghost"
+            onClick={() => props.onChange({ ...c, dx: 0, dy: 0, scale: 100, rotation: 0 })}
+            title="Remettre la couche là où son effet la trace"
+          >
+            <Icon name="restore" size={13} /> Remettre en place
+          </button>
+        )}
+      </div>
+      {c.edits && c.edits.length > 0 && (
+        <>
+          <h3 className="inspector-sub">Retouches à la main</h3>
+          <div className="retouches">
+            <span className="muted small">
+              {c.edits.length} coup{c.edits.length > 1 ? 's' : ''} de gomme ou de crayon
+            </span>
+            <button type="button" onClick={() => props.onChange({ ...c, edits: c.edits?.slice(0, -1) })} title="Retirer la dernière retouche de cette couche">
+              Retirer la dernière
+            </button>
+            <button type="button" className="danger" onClick={() => props.onChange({ ...c, edits: [] })} title="Retirer toutes les retouches de cette couche">
+              Toutes
+            </button>
+          </div>
+        </>
       )}
 
       <h3 className="inspector-sub">Modificateurs</h3>

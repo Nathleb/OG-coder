@@ -1,7 +1,7 @@
-// Presets (PRJ-2): the user's own named settings, applied to any image. The ⋯ menu of the
-// Tracés step starts from one (a card picker, like the techniques'), saves the current
+// Presets (PRJ-2): the user's own named settings, applied to any sheet. The ⋯ menu of the
+// Couches step starts from one (a card picker, like the techniques'), saves the current
 // settings as a preset or deletes one.
-import { useRef, useState } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import type { GeneratorSpec, Preset } from './api'
 import { MoreMenu } from './floating'
 import { CardPicker, type PickItem } from './picker'
@@ -28,10 +28,12 @@ function presetItems(presets: Preset[], generators: GeneratorSpec[]): PickItem[]
   })
 }
 
-/** The head of the Tracés step: its title and ⋯ menu, which starts from a preset (a card
+/** The head of the Couches step: its title and ⋯ menu, which starts from a preset (a card
  * picker), saves the current settings as one or deletes a personal one. */
-export function TracesHead(props: {
+export function CouchesHead(props: {
   title: string
+  file?: string // of a sketch
+  extra?: ReactNode // beside the title
   presets: Preset[]
   generators: GeneratorSpec[]
   chosen: string
@@ -53,7 +55,10 @@ export function TracesHead(props: {
   return (
     <>
       <div className="step-head" ref={head}>
-        <h1 className="step-title">{props.title}</h1>
+        <h1 className="step-title" title={props.file}>
+          {props.title}
+        </h1>
+        {props.extra}
         <MoreMenu
         title="Préréglages"
         actions={[

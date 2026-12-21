@@ -85,5 +85,6 @@ export function useHistory<T>(current: T, restore: (snapshot: T) => void) {
     canUndo: can.undo,
     canRedo: can.redo,
     reset,
+    commit, // what waits for its pause becomes a step now
   }
 }

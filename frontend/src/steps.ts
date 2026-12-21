@@ -1,8 +1,9 @@
-// Steps of the workflow: the kind of the open document decides them, and the sidebar shows
-// one step at a time. Cleanup, layout and export are shared by every kind.
-import type { ImportResult } from './api'
+// Steps of the workflow, the same for every document: a sheet of couches, cleaned, laid out,
+// exported. The sidebar shows one step at a time.
+import type { Couche } from './api'
+import { DRAWING } from './couches'
 
-export type StepId = 'image' | 'traces' | 'sketch' | 'cleanup' | 'placement' | 'export'
+export type StepId = 'couches' | 'cleanup' | 'placement' | 'export'
 
 export interface StepDef {
   id: StepId
@@ -10,36 +11,22 @@ export interface StepDef {
   short: string // shown when the top bar is narrow
 }
 
-const SHARED: StepDef[] = [
+export const STEPS: StepDef[] = [
+  { id: 'couches', label: 'Couches', short: 'Couches' },
   { id: 'cleanup', label: 'Nettoyage', short: 'Nettoyage' },
   { id: 'placement', label: 'Mise en page', short: 'Page' },
   { id: 'export', label: 'Export', short: 'Export' },
 ]
 
-export function stepsFor(doc: ImportResult): StepDef[] {
-  if (doc.kind === 'image') {
-    return [
-      { id: 'image', label: 'Image', short: 'Image' },
-      { id: 'traces', label: 'Tracés', short: 'Tracés' },
-      ...SHARED,
-    ]
-  }
-  if (doc.kind === 'sketch') return [{ id: 'sketch', label: 'Sketch', short: 'Sketch' }, ...SHARED]
-  return SHARED // SVG and G-code are already lines
-}
-
-/** The step a freshly opened document starts on. */
-export function firstStep(doc: ImportResult): StepId {
-  if (doc.kind === 'sketch') return 'sketch'
-  if (doc.kind === 'image') return 'traces'
-  return 'cleanup'
+/** The step a freshly opened document starts on: the lines of an SVG or a G-code alone are
+ * there to be cleaned. */
+export function firstStep(couches: Couche[] | null): StepId {
+  return couches?.length === 1 && couches[0].effect.id === DRAWING && !couches[0].edits?.length ? 'cleanup' : 'couches'
 }
 
 /** APE-7: what the preview shows when a step opens; null is the cleaned drawing. */
 export function viewFor(step: StepId): string | null {
-  if (step === 'image') return 'image'
-  if (step === 'traces' || step === 'sketch') return 'input'
-  return null
+  return step === 'couches' ? 'input' : null
 }
 
 /** Name of a view of the preview: the drawing, the processed image or a pipeline step. */

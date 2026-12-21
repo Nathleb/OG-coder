@@ -1,12 +1,13 @@
 // A look: the settings that make a render, the machine aside (APE-5, APE-8). Presets and
 // variants are looks; the variants grid marks the one in use.
-import type { CleanupParams, Couche, ImageParams, ParamValue, Pen, Preset } from './api'
+import type { CleanupParams, Couche, ParamValue, Pen, Preset, SheetImage } from './api'
 import { DEFAULT_CLEANUP } from './api'
+import { boundCouches, boundImages } from './couches'
 
 /** The settings that make a render, the machine aside. */
 export interface Look {
   cleanup: CleanupParams
-  image: ImageParams
+  images: Record<string, SheetImage>
   sketch: Record<string, ParamValue>
   composition?: Couche[] | null // CMP-1, CMP-7
   pens?: Record<string, Pen> // STY-2: a preset brings the pens of its couches
@@ -43,8 +44,8 @@ export function presetVariant(look: Look, preset: Preset): Variant {
     look: {
       ...look,
       cleanup,
-      image: preset.image,
-      composition: preset.composition,
+      images: boundImages(preset.images, look.images, look.composition),
+      composition: boundCouches(preset.composition, preset.images, look.composition),
       pens: { ...look.pens, ...preset.pens },
     },
   }

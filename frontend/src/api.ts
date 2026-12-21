@@ -117,21 +117,38 @@ export interface Trace {
   generators: GeneratorChoice[]
 }
 
+/** An image on the sheet and its treatment; the couches that name it share them. */
+export interface SheetImage {
+  asset: string // its file; '' is the image of the document a preset is applied to
+  name: string
+  params: ImageParams
+}
+
 /** Everything the backend needs to recompute a document. */
 export interface Settings {
   profile_id: string
   cleanup: CleanupParams
-  image: ImageParams
+  images: Record<string, SheetImage> // by the key the couches name them with
   sketch: Record<string, ParamValue> // GNR-3: sketch parameters and the seed
-  // CMP-1, CMP-7: the couches of a sketch or an image; null draws the sketch alone
+  // CMP-1: the couches of the sheet; null draws the sketch alone
   composition?: Couche[] | null
   pens?: Record<string, Pen> // STY-2, APE-3: the pen of each output layer, by layer id
 }
 
 /** CMP-1: an effect or a modifier and its settings. */
 export interface Step {
-  id: string // 'self', 'sketch:<file>.py' or a built-in effect; a modifier id
+  // 'self', 'sketch:<file>.py', 'drawing' (the lines of a file, or made by hand) or a
+  // built-in effect; a modifier id
+  id: string
   params: Record<string, ParamValue>
+}
+
+/** CMP-10: a gesture that retouched a couche, in the couche's own space. */
+export type RetouchTool = 'erase' | 'strokes' | 'lasso' | 'draw'
+export interface Edit {
+  tool: RetouchTool
+  size: number // width of the brush, mm
+  points: number[] // flat [x0, y0, x1, y1, ...]
 }
 
 export type CoucheMode = 'draw' | 'cover' | 'clip' | 'cut'
@@ -149,7 +166,12 @@ export interface Couche {
   locked?: boolean // CMP-5: a new draw at random keeps it
   modifiers: Step[]
   trace?: Trace | null // CMP-6: a Gris tracé couche's zone and techniques
-  dx?: number // CMP-8: its position after its modifiers, mm rightwards
+  image?: string | null // the image it reads, a key of the document's images
+  asset?: string | null // the file of a drawing couche; null: made by hand
+  edits?: Edit[] // CMP-10
+  scale?: number // CMP-8: its size, %
+  rotation?: number // degrees, anticlockwise
+  dx?: number // its position after its modifiers, mm rightwards
   dy?: number // mm upwards
 }
 
@@ -187,13 +209,17 @@ export interface MachineProfile {
   travel_speed: number
 }
 
+/** CMP-7: the couches a document opens with, or those of a file added to it. */
+export interface Start {
+  images: Record<string, SheetImage>
+  composition: Couche[]
+}
+
 export interface ImportResult {
   doc_id: string
   name: string
-  kind: 'svg' | 'gcode' | 'image' | 'sketch'
-  layers: number
-  bounds: [number, number, number, number] | null
-  size: [number, number] | null
+  kind: 'sheet' | 'sketch' // a sketch: a sheet with a Python file of its own
+  start: Start
 }
 
 export interface LayerStats {
@@ -234,12 +260,21 @@ export interface Placement {
   height: number
 }
 
+/** The image of a couche: processed, imported with the same framing, and its rect in mm,
+ * page space, before it turns by `angle` (radians, page space) about the rect centre. */
+export interface ImageView {
+  couche: string
+  image: string
+  url: string
+  original_url: string
+  rect: [number, number, number, number]
+  angle: number
+}
+
 export interface ProcessResult {
   sheet: [number, number]
   placement: Placement | null
-  // processed grey image, the imported one with the same framing, and its rect in mm, page
-  // space, before it turns by `angle` (radians, page space) about the rect centre
-  image: { url: string; original_url: string; rect: [number, number, number, number]; angle: number } | null
+  images: ImageView[] // the lowest first
   bounds: [number, number, number, number] | null // x min, y min, x max, y max, machine mm
   before: Stats
   after: Stats
@@ -250,7 +285,8 @@ export interface ProcessResult {
   step: string // the step shown
   draft?: boolean // computed on a smaller image: a quick preview, the full one follows
   couches?: CoucheGhost[] // CMP-8: each couche's lines, light, for dragging it
-  scale?: [number, number] // the placement's complex scale: a shift d on the sheet is d / k before it
+  scale: [number, number] // the placement's complex scale: a shift d on the sheet is d / k before it
+  shift: [number, number] // where it puts the origin, mm
   warnings?: string[] // OPT-5: the optimisation steps abandoned past their time budget
 }
 
@@ -259,6 +295,9 @@ export interface ProcessResult {
 export interface CoucheGhost {
   uid: string
   layers: LayerGeometry[]
+  // a point p of the couche's own space is at p * scale + shift on the sheet (complex)
+  scale: [number, number]
+  shift: [number, number]
 }
 
 /** APE-8: a small preview of the document under other settings. */
@@ -283,11 +322,11 @@ export interface OpenedProject {
   name: string
 }
 
-/** PRJ-2: named settings of an image: its couches and their pens. */
+/** PRJ-2: named settings: couches, the treatment of their images and their pens. */
 export interface Preset {
   name: string
   cleanup: CleanupParams
-  image: ImageParams
+  images: Record<string, SheetImage>
   composition: Couche[]
   pens?: Record<string, Pen>
 }
@@ -380,6 +419,12 @@ function post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> 
   })
 }
 
+function upload<T>(path: string, file: File, profileId: string): Promise<T> {
+  const form = new FormData()
+  form.append('file', file)
+  return call<T>(`${path}?profile_id=${encodeURIComponent(profileId)}`, { method: 'POST', body: form })
+}
+
 /** A seed for a random draw. */
 export const randomSeed = () => Math.floor(Math.random() * 1_000_000)
 
@@ -426,24 +471,24 @@ export const api = {
     }),
   deleteProfile: (id: string) =>
     call<MachineProfile[]>(`/api/profiles/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  importFile: (file: File, profileId: string) => {
-    const form = new FormData()
-    form.append('file', file)
-    return call<ImportResult>(`/api/import?profile_id=${encodeURIComponent(profileId)}`, {
-      method: 'POST',
-      body: form,
-    })
-  },
+  /** A new sheet with the couche of this file. */
+  importFile: (file: File, profileId: string) => upload<ImportResult>('/api/import', file, profileId),
+  /** The couche of a file, to add to the open sheet. */
+  addFile: (file: File, profileId: string) => upload<Start>('/api/assets', file, profileId),
+  newSheet: (name: string, composition: Couche[]) => post<ImportResult>('/api/sheets', { name, composition }),
+  /** CMP-9: these couches as one couche of plain lines, where they are drawn. */
+  merge: (docId: string, settings: Settings, uids: string[], name: string) =>
+    post<Couche>('/api/merge', { doc_id: docId, ...settings, uids, name }),
   /** `job`: a second computation of the document at once (the snapshot), not cancelling the first. */
   process: (docId: string, settings: Settings, step: string | null, signal?: AbortSignal, job = '', draft = false) =>
     post<ProcessResult>('/api/process', { doc_id: docId, ...settings, step, job, draft }, signal),
   exportCheck: (docId: string, settings: Settings, split: boolean, signal?: AbortSignal) =>
     post<ExportCheck>('/api/export/check', { doc_id: docId, ...settings, split_layers: split }, signal),
   /** ENT-5: the imported image turned and mirrored, not cropped, to crop it on. */
-  sourceUrl: (docId: string, image: ImageParams) =>
-    `/api/source/${docId}.jpg?rotate=${image.rotate}&mirror_x=${image.mirror_x}&mirror_y=${image.mirror_y}`,
-  palette: (docId: string, image: ImageParams, count: number) =>
-    post<string[]>('/api/palette', { doc_id: docId, image, count }),
+  sourceUrl: (asset: string, image: ImageParams, size = 1600) =>
+    `/api/source/${asset}.jpg?rotate=${image.rotate}&mirror_x=${image.mirror_x}&mirror_y=${image.mirror_y}&size=${size}`,
+  palette: (asset: string, image: ImageParams, count: number) =>
+    post<string[]>('/api/palette', { asset, image, count }),
   variant: (docId: string, settings: Settings, grid: string, signal?: AbortSignal) =>
     post<VariantResult>(`/api/variant?grid=${encodeURIComponent(grid)}`, { doc_id: docId, ...settings }, signal),
   cancelVariant: (docId: string, grid: string) =>
@@ -468,8 +513,8 @@ export interface NotebookEntry {
   thumbnail: boolean
 }
 
-/** What a new sketch starts from: a blank sheet, a shader, or a composition of couches. */
-export type SketchKind = 'blank' | 'shader' | 'composition'
+/** What a new sketch starts from: a blank file or a shader. */
+export type SketchKind = 'blank' | 'shader'
 
 /** GNR-2: a sketch file of the Sketches folder. */
 export interface SketchFile {
@@ -484,14 +529,12 @@ export interface SketchInfo {
   version: string
   params: ParamSpec[]
   error: string | null
-  has_image: boolean
-  image_size: [number, number] | null
 }
 
 export const sketches = {
   list: () => call<SketchFile[]>('/api/sketches'),
   create: (name: string, kind: SketchKind = 'blank') =>
-    post<ImportResult>('/api/sketches', { name, shader: kind === 'shader', composition: kind === 'composition' }),
+    post<ImportResult>('/api/sketches', { name, shader: kind === 'shader' }),
   code: (docId: string) => call<{ code: string; version: string }>(`/api/sketch/${docId}/code`),
   saveCode: (docId: string, code: string) =>
     call<SketchInfo>(`/api/sketch/${docId}/code`, {
@@ -504,12 +547,6 @@ export const sketches = {
   thumbnailUrl: (name: string, updated?: number) =>
     `/api/sketches/${encodeURIComponent(name)}/thumbnail${updated === undefined ? '' : `?v=${updated}`}`,
   info: (docId: string) => call<SketchInfo>(`/api/sketch/${docId}`),
-  setImage: (docId: string, file: File) => {
-    const form = new FormData()
-    form.append('file', file)
-    return call<SketchInfo>(`/api/sketch/${docId}/image`, { method: 'POST', body: form })
-  },
-  dropImage: (docId: string) => call<SketchInfo>(`/api/sketch/${docId}/image`, { method: 'DELETE' }),
 }
 
 export const notebook = {

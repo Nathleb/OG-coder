@@ -4,6 +4,7 @@ import { ProgressBar } from './progressBar'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CleanupParams, GeneratorSpec, ImageParams, Preset, Trace, VariantResult } from './api'
 import { api } from './api'
+import { usedImages } from './couches'
 import { NumberField } from './fields'
 import { duration, LAYER_COLORS } from './geometry'
 import { presetVariant, sameLook, type Look, type Variant } from './looks'
@@ -44,7 +45,6 @@ function targetsFor(
   look: Look,
   generators: GeneratorSpec[],
   sketchParams: { name: string; label: string; unit: string; min: number | null; max: number | null; step: number | null; type: string }[] | null,
-  hasImage: boolean,
 ): Target[] {
   const out: Target[] = []
   if (sketchParams) {
@@ -98,12 +98,16 @@ function targetsFor(
       })
     }
   }
-  if (hasImage) {
+  const images = Object.entries(usedImages(look.images, look.composition))
+  for (const [key, image] of images) {
     for (const [field, label, unit, min, max, step] of IMAGE_TARGETS) {
       out.push({
-        key: `image:${field}`, group: 'Image', label, unit, min, max, step, integer: field === 'resolution',
-        get: (l) => Number(l.image[field]),
-        set: (l, v) => ({ ...l, image: { ...l.image, [field]: v } }),
+        key: `image:${key}:${field}`, group: images.length > 1 ? `Image · ${image.name}` : 'Image', label, unit, min, max, step, integer: field === 'resolution',
+        get: (l) => Number(l.images[key]?.params[field] ?? 0),
+        set: (l, v) => ({
+          ...l,
+          images: { ...l.images, [key]: { ...l.images[key], params: { ...l.images[key].params, [field]: v } } },
+        }),
       })
     }
   }
@@ -138,17 +142,15 @@ export function VariantsPanel(props: {
   presets: Preset[]
   generators: GeneratorSpec[]
   sketchParams: Parameters<typeof targetsFor>[2]
-  hasImage: boolean
-  isImage: boolean // an image document: presets apply (PRJ-2)
   preferGroup: string
   onShow: (variants: Variant[]) => void
 }) {
   const { look } = props
   const targets = useMemo(
-    () => targetsFor(look, props.generators, props.sketchParams, props.hasImage),
-    [look, props.generators, props.sketchParams, props.hasImage],
+    () => targetsFor(look, props.generators, props.sketchParams),
+    [look, props.generators, props.sketchParams],
   )
-  const canPresets = props.isImage && props.presets.length > 0
+  const canPresets = props.presets.length > 0
   const [source, setSource] = useState<'presets' | 'sweep'>(canPresets ? 'presets' : 'sweep')
   const [key, setKey] = useState<string>('')
   const target =

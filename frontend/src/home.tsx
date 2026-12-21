@@ -1,4 +1,4 @@
-// The home screen, shown when no document is open: start from a file or a new sketch, reopen
+// The home screen, shown when no document is open: start from a file, an empty sheet or a new sketch, reopen
 // a recent project, or open a sketch of the workshop gallery or a composition example.
 import { useState } from 'react'
 import { api, sketches, type CompositionExample, type ProjectInfo, type SketchFile, type SketchKind } from './api'
@@ -68,6 +68,7 @@ export function Home(props: {
   onOpenProject: (slug: string) => void
   onDeleteProject: (project: ProjectInfo) => void
   onOpenSketch: (name: string) => void
+  onNewSheet: () => void
   onNewSketch: (kind: SketchKind) => void
   onExample: (example: CompositionExample) => void
   onRandom: () => void
@@ -95,6 +96,10 @@ export function Home(props: {
             />
           </label>
           <div className="home-actions">
+            <h2>Nouvelle feuille</h2>
+            <button onClick={props.onNewSheet} title="Une feuille où empiler des images, des effets et vos propres traits, sans code">
+              <Icon name="plus" /> Feuille vide
+            </button>
             <h2>Nouveau sketch</h2>
             <button onClick={() => props.onNewSketch('blank')} title="Un sketch Python qui dessine des traits">
               <Icon name="plus" /> Vide
@@ -104,9 +109,6 @@ export function Home(props: {
               title="Un sketch qui donne un gris en chaque point, tracé ensuite par une technique"
             >
               <Icon name="plus" /> Shader
-            </button>
-            <button onClick={() => props.onNewSketch('composition')} title="Des couches d'effets empilées, sans code">
-              <Icon name="plus" /> Composition
             </button>
             <h2>Machine</h2>
             <button

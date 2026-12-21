@@ -47,7 +47,7 @@ type Grip = 'move' | 'new' | `${'' | 'n' | 's'}${'' | 'w' | 'e'}`
 const GRIPS: Grip[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
 
 export function CropEditor(props: {
-  docId: string
+  asset: string
   image: ImageParams
   onCrop: (crop: Crop) => void
   onClose: () => void
@@ -60,7 +60,7 @@ export function CropEditor(props: {
   const drag = useRef<{ grip: Grip; start: [number, number]; from: Rect } | null>(null)
   const committed = rectOf(image)
   const rect = draft ?? committed
-  const url = api.sourceUrl(props.docId, image)
+  const url = api.sourceUrl(props.asset, image)
 
   useEffect(() => {
     const el = box.current

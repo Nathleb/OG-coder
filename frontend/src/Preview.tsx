@@ -2,11 +2,13 @@
 // animated simulation (APE-4) and PNG of the sheet (EXP-4). Its buttons live in the toolbar of
 // the work area, which drives it through `handle` and the move and simulate props.
 import { useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
-import type { Pen, ProcessResult } from './api'
+import type { ImageView, Pen, ProcessResult } from './api'
 
 import { clock, LAYER_COLORS, lineLength, SHORT_OVERLAY, SMALL_LINE_MM } from './geometry'
 import { buildTimeline, drawAt, type Timeline, type Timing } from './simulation'
+import type { Brush } from './retouch'
 import { thumbnailSource } from './thumbnail'
+import { editsText } from './useShortcuts'
 
 const CSS_PX_PER_MM = 96 / 25.4 // scale 1 assumes the browser's 96 px per inch
 const PNG_PX_PER_MM = 10 // EXP-4: about 250 dpi
@@ -88,19 +90,39 @@ function buildPaths(result: ProcessResult) {
   return { layers, small, removed, joined, travel, back }
 }
 
-/** Loads an image; keeps the previous one on screen until the next is ready. */
-function useImage(url: string | undefined): HTMLImageElement | null {
-  const [loaded, setLoaded] = useState<{ url: string; img: HTMLImageElement } | null>(null)
+/** One picture of the sheet: an image lies under several couches when they share it. */
+function distinct(images: ImageView[]): ImageView[] {
+  const seen = new Set<string>()
+  return images.filter((im) => {
+    const key = `${im.url}|${im.rect.map((v) => v.toFixed(3)).join()}|${im.angle.toFixed(5)}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
+/** Loads images; the previous ones stay until the next are all ready. The list returned is
+ * the same one between two loads. */
+function useImages(urls: string[]): (HTMLImageElement | null)[] {
+  const [loaded, setLoaded] = useState<(HTMLImageElement | null)[]>([])
+  const key = urls.join('\n')
   useEffect(() => {
-    if (!url) return
-    const img = new Image()
-    img.onload = () => setLoaded({ url, img })
-    img.src = url
+    let stop = false
+    void Promise.all(
+      (key ? key.split('\n') : []).map(async (url) => {
+        const img = new Image()
+        img.src = url
+        // one that expired: the next result brings another
+        return img.decode().then(() => img, () => null)
+      }),
+    ).then((next) => {
+      if (!stop) setLoaded(next)
+    })
     return () => {
-      img.onload = null
+      stop = true
     }
-  }, [url])
-  return url ? (loaded?.img ?? null) : null
+  }, [key])
+  return loaded
 }
 
 /** Pixels of an image, read once, for the pipette. */
@@ -119,6 +141,7 @@ type Paths = ReturnType<typeof buildPaths>
 
 /** CMP-8: the lines of a couche being dragged, by output layer, and how far it has moved. */
 interface Ghost {
+  uid: string
   paths: Map<number, Path2D>
   dx: number // mm, page space
   dy: number
@@ -151,7 +174,7 @@ interface Scene {
   result: ProcessResult
   paths: Paths
   options: PreviewOptions
-  bitmap: HTMLImageElement | null
+  images: { view: ImageView; bitmap: HTMLImageElement | null }[] // the lowest first
   shift: { dx: number; dy: number } | null
   ghost?: Ghost | null
   px: number // one screen pixel in mm
@@ -170,7 +193,7 @@ function layerWidth(id: number, options: PreviewOptions): number {
 
 /** Draws the sheet and its lines, in mm (the transform is set by the caller). */
 function drawScene(ctx: CanvasRenderingContext2D, scene: Scene) {
-  const { result, paths, options, bitmap, shift, ghost, px, sim } = scene
+  const { result, paths, options, images, shift, ghost, px, sim } = scene
   const [sheetW, sheetH] = result.sheet
   ctx.fillStyle = '#ffffff'
   ctx.fillRect(0, 0, sheetW, sheetH)
@@ -181,13 +204,15 @@ function drawScene(ctx: CanvasRenderingContext2D, scene: Scene) {
   ctx.lineJoin = 'round'
   if (shift) ctx.translate(shift.dx, shift.dy)
   const opacity = options.imageOnly ? 1 : options.imageOpacity
-  if (bitmap && result.image && opacity > 0) {
-    // PLA-1: the image turns with the lines, about the centre of its rect
-    const [ix0, iy0, ix1, iy1] = result.image.rect
+  for (const { view, bitmap } of opacity > 0 ? images : []) {
+    if (!bitmap) continue
+    // PLA-1: an image turns with its lines, about the centre of its rect
+    const [ix0, iy0, ix1, iy1] = view.rect
+    const moved = ghost?.uid === view.couche ? ghost : null
     ctx.save()
     ctx.globalAlpha = opacity
-    ctx.translate((ix0 + ix1) / 2, (iy0 + iy1) / 2)
-    if (result.image.angle) ctx.rotate(result.image.angle)
+    ctx.translate((ix0 + ix1) / 2 + (moved?.dx ?? 0), (iy0 + iy1) / 2 + (moved?.dy ?? 0))
+    if (view.angle) ctx.rotate(view.angle)
     ctx.drawImage(bitmap, -(ix1 - ix0) / 2, -(iy1 - iy0) / 2, ix1 - ix0, iy1 - iy0)
     ctx.restore()
   }
@@ -263,6 +288,18 @@ function drawScene(ctx: CanvasRenderingContext2D, scene: Scene) {
   if (shift) ctx.translate(-shift.dx, -shift.dy)
 }
 
+const MAX_POINTS = 20_000 // numbers of one gesture, below what the server takes
+
+/** CMP-10: a gesture over the drawing until the computation shows what it did. */
+function Gesture({ brush, points, px, live = false }: { brush: Brush; points: number[]; px: number; live?: boolean }) {
+  const pairs: string[] = []
+  for (let i = 0; i < points.length; i += 2) pairs.push(`${points[i]} ${points[i + 1]}`)
+  // a click alone: a segment of no length, which the round caps make a dot
+  const d = `M${pairs.join('L')}${pairs.length === 1 ? `L${pairs[0]}` : ''}${brush.tool === 'lasso' ? 'Z' : ''}`
+  const width = brush.tool === 'draw' ? Math.max(0.3, px) : brush.tool === 'lasso' ? 1.2 * px : brush.size
+  return <path className={`gesture ${brush.tool}${live ? ' live' : ''}`} d={d} strokeWidth={width} />
+}
+
 interface Pending {
   result: ProcessResult // the shift only applies until the next result arrives
   dx: number
@@ -288,6 +325,9 @@ export function Preview({
   simulate = false,
   onSimulateEnd,
   theme,
+  brush = null,
+  onStroke,
+  settled = 0,
 }: {
   result: ProcessResult
   options: PreviewOptions
@@ -305,6 +345,9 @@ export function Preview({
   moveCouche?: boolean // dragging moves the selected couche
   simulate?: boolean // APE-4: the simulation runs while true
   onSimulateEnd?: () => void // the simulation bar was closed
+  brush?: Brush | null // CMP-10: the retouching tool in hand
+  onStroke?: (points: number[]) => void // a gesture on the sheet, mm of the page
+  settled?: number // when the settings of this result were sent: the gestures it already shows
   theme?: string // redraws the table colour when the theme changes
 }) {
   const wrapRef = useRef<HTMLDivElement>(null)
@@ -320,14 +363,19 @@ export function Preview({
   const ghostOf = useMemo(() => ghostPaths(result, held?.couche), [result, held?.couche])
   // a couche without lines of its own in the result (the sketch alone) moves like the drawing
   const ghost = useMemo(
-    () => (held?.couche && ghostOf ? { paths: ghostOf, dx: held.dx, dy: held.dy } : null),
+    () => (held?.couche && ghostOf ? { uid: held.couche, paths: ghostOf, dx: held.dx, dy: held.dy } : null),
     [held, ghostOf],
   )
   const shift = held && !ghost ? held : null
-  const processed = useImage(result.image?.url)
-  const original = useImage(result.image?.original_url)
-  const bitmap = options.originalImage ? (original ?? processed) : processed
-  const grey = useMemo(() => pixels(processed), [processed])
+  const views = useMemo(() => distinct(result.images), [result])
+  const processed = useImages(views.map((v) => v.url))
+  const original = useImages(options.originalImage ? views.map((v) => v.original_url) : [])
+  const images = useMemo(
+    () => views.map((view, i) => ({ view, bitmap: original[i] ?? processed[i] ?? null })),
+    [views, processed, original],
+  )
+  const top = processed[views.length - 1] ?? null
+  const grey = useMemo(() => pixels(top), [top])
   const [probe, setProbe] = useState<number | null>(null)
   const [sheetW, sheetH] = result.sheet
   // APE-4: the simulation restarts from the beginning each time it is turned on
@@ -385,6 +433,33 @@ export function Preview({
     cy: (size.h / 2 - y) / scale,
   })
 
+  // CMP-10: the gesture in progress and those the result does not show yet
+  const [stroke, setStroke] = useState<number[] | null>(null)
+  const [strokes, setStrokes] = useState<{ at: number; brush: Brush; points: number[] }[]>([])
+  const [pointer, setPointer] = useState<{ x: number; y: number } | null>(null) // mm
+  const [space, setSpace] = useState(false) // held: the brush lets the view move
+  const brushOn = brush !== null
+  useEffect(() => {
+    if (!brushOn) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code !== 'Space' || editsText(e.target)) return
+      e.preventDefault()
+      setSpace(e.type === 'keydown')
+    }
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('keyup', onKey)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('keyup', onKey)
+    }
+  }, [brushOn])
+  const shownStrokes = strokes.filter((s) => s.at > settled)
+  const mmAt = (e: { clientX: number; clientY: number }) => {
+    const rect = canvasRef.current!.getBoundingClientRect()
+    return { x: (e.clientX - rect.left - current.x) / current.scale, y: (e.clientY - rect.top - current.y) / current.scale }
+  }
+  const round = (v: number) => Math.round(v * 1000) / 1000
+
   const scaleOne = () => setView({ ...shown, scale: CSS_PX_PER_MM })
 
   useEffect(() => {
@@ -410,13 +485,13 @@ export function Preview({
     ctx.fillRect(0, 0, sheetW, sheetH)
     ctx.restore()
     const simScene = timeline && sim ? { timeline, t: sim.t } : null
-    drawScene(ctx, { result, paths, options, bitmap, shift, ghost, px, sim: simScene })
+    drawScene(ctx, { result, paths, options, images, shift, ghost, px, sim: simScene })
     // machine origin, bottom-left corner
     ctx.fillStyle = '#e63946'
     ctx.beginPath()
     ctx.arc(0, sheetH, 3 * px, 0, Math.PI * 2)
     ctx.fill()
-  }, [current, size, paths, options, result, sheetW, sheetH, shift, ghost, bitmap, timeline, sim, theme])
+  }, [current, size, paths, options, result, sheetW, sheetH, shift, ghost, images, timeline, sim, theme])
 
   // PRJ-5: the thumbnail of a saved project is the whole sheet, whatever the zoom
   useEffect(() => {
@@ -429,14 +504,14 @@ export function Preview({
       const ctx = canvas.getContext('2d')
       if (!ctx) return null
       ctx.setTransform(k, 0, 0, k, 0, 0)
-      drawScene(ctx, { result, paths, options: clean(options), bitmap, shift: null, px: 1 / k, sim: null })
+      drawScene(ctx, { result, paths, options: clean(options), images, shift: null, px: 1 / k, sim: null })
       return canvas
     }
     thumbnailSource.draw = draw
     return () => {
       if (thumbnailSource.draw === draw) thumbnailSource.draw = null
     }
-  }, [role, result, paths, options, bitmap, sheetW, sheetH])
+  }, [role, result, paths, options, images, sheetW, sheetH])
 
   // EXP-4: the whole sheet as it is shown, at about 250 dpi
   const savePng = () => {
@@ -447,7 +522,7 @@ export function Preview({
     const ctx = canvas.getContext('2d')
     if (!ctx) return
     ctx.setTransform(k, 0, 0, k, 0, 0)
-    drawScene(ctx, { result, paths, options: clean(options), bitmap, shift: null, px: 1 / k, sim: null })
+    drawScene(ctx, { result, paths, options: clean(options), images, shift: null, px: 1 / k, sim: null })
     canvas.toBlob((blob) => {
       if (!blob) return
       const url = URL.createObjectURL(blob)
@@ -471,20 +546,28 @@ export function Preview({
     setView(viewOf(scale, cx - (cx - current.x) * k, cy - (cy - current.y) * k))
   }
   const onPointerDown = (e: React.PointerEvent) => {
-    const sheet = Boolean(onMove) && (moveMode || e.shiftKey)
-    const layer = Boolean(onMoveCouche && couche) && (moveCouche || e.altKey)
+    if (brush && e.button === 0 && !space) {
+      const p = mmAt(e)
+      setStroke([round(p.x), round(p.y)])
+      ;(e.target as Element).setPointerCapture(e.pointerId)
+      return
+    }
+    if (e.button === 1) e.preventDefault()
+    const sheet = !brush && Boolean(onMove) && (moveMode || e.shiftKey)
+    const layer = !brush && Boolean(onMoveCouche && couche) && (moveCouche || e.altKey)
     drag.current = { x: e.clientX, y: e.clientY, move: layer && !e.shiftKey ? 'couche' : sheet ? 'sheet' : null }
     ;(e.target as Element).setPointerCapture(e.pointerId)
   }
-  // PRE-5: grey of the processed image under the pointer
+  // PRE-5: grey of the uppermost processed image under the pointer
   const probeAt = (e: React.PointerEvent) => {
-    if (!grey || !result.image) return setProbe(null)
+    const under = views[views.length - 1]
+    if (!grey || !under) return setProbe(null)
     const rect = canvasRef.current!.getBoundingClientRect()
     const x = (e.clientX - rect.left - current.x) / current.scale - (shift?.dx ?? 0)
     const y = (e.clientY - rect.top - current.y) / current.scale - (shift?.dy ?? 0)
-    const [ix0, iy0, ix1, iy1] = result.image.rect
+    const [ix0, iy0, ix1, iy1] = under.rect
     // back into the image before it turned
-    const a = -(result.image.angle ?? 0)
+    const a = -under.angle
     const ox = (ix0 + ix1) / 2
     const oy = (iy0 + iy1) / 2
     const ux = ox + (x - ox) * Math.cos(a) - (y - oy) * Math.sin(a)
@@ -497,6 +580,20 @@ export function Preview({
 
   const onPointerMove = (e: React.PointerEvent) => {
     probeAt(e)
+    if (brush) setPointer(mmAt(e))
+    if (stroke) {
+      // every position the pointer went through, the ones too close to each other left out
+      const events = e.nativeEvent.getCoalescedEvents?.() ?? []
+      const step = Math.max(0.8 / current.scale, 0.05)
+      const next = [...stroke]
+      for (const ev of events.length ? events : [e]) {
+        const p = mmAt(ev)
+        const n = next.length
+        if (n < MAX_POINTS && Math.hypot(p.x - next[n - 2], p.y - next[n - 1]) >= step) next.push(round(p.x), round(p.y))
+      }
+      if (next.length > stroke.length) setStroke(next)
+      return
+    }
     if (!drag.current) return
     const dx = e.clientX - drag.current.x
     const dy = e.clientY - drag.current.y
@@ -510,6 +607,14 @@ export function Preview({
     }
   }
   const onPointerUp = () => {
+    if (stroke) {
+      setStroke(null)
+      if (brush && (brush.tool !== 'lasso' || stroke.length >= 6)) {
+        setStrokes([...shownStrokes, { at: performance.now(), brush, points: stroke }])
+        onStroke?.(stroke)
+      }
+      return
+    }
     const move = drag.current?.move
     if (held && (held.dx || held.dy)) {
       if (move === 'sheet' && onMove && !held.couche) {
@@ -521,6 +626,9 @@ export function Preview({
     }
     drag.current = null
   }
+
+  const rings = brush?.tool === 'erase' || brush?.tool === 'strokes'
+  const cursor = brush ? (space ? 'grab' : rings ? 'none' : 'crosshair') : moveMode || moveCouche ? 'move' : undefined
 
   return (
     <div className="preview" data-role={role}>
@@ -566,13 +674,30 @@ export function Preview({
       <div ref={wrapRef} className="preview-canvas">
         <canvas
           ref={canvasRef}
-          style={{ width: size.w, height: size.h, cursor: moveMode || moveCouche ? 'move' : undefined }}
+          style={{ width: size.w, height: size.h, cursor }}
           onWheel={onWheel}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
-          onPointerLeave={() => setProbe(null)}
+          onPointerCancel={onPointerUp}
+          onPointerLeave={() => {
+            setProbe(null)
+            setPointer(null)
+          }}
         />
+        {(shownStrokes.length > 0 || brush) && (
+          <svg className="retouch-overlay" width={size.w} height={size.h} aria-hidden="true">
+            <g transform={`translate(${current.x} ${current.y}) scale(${current.scale})`}>
+              {shownStrokes.map((s) => (
+                <Gesture key={s.at} brush={s.brush} points={s.points} px={1 / current.scale} />
+              ))}
+              {brush && stroke && <Gesture brush={brush} points={stroke} px={1 / current.scale} live />}
+              {brush && rings && pointer && !space && (
+                <circle className="brush-ring" cx={pointer.x} cy={pointer.y} r={brush.size / 2} strokeWidth={1.2 / current.scale} />
+              )}
+            </g>
+          </svg>
+        )}
         <div className="preview-scale" aria-live="off">
           {Math.round((current.scale / CSS_PX_PER_MM) * 100)} % · feuille {sheetW} × {sheetH} mm
           {probe !== null && (

@@ -1393,7 +1393,7 @@ main.work {
 }
 
 .app.dragging main::after {
-  content: 'Déposez le fichier pour l’ouvrir';
+  content: attr(data-drop);
   position: absolute;
   inset: 10px;
   display: grid;
@@ -3954,4 +3954,110 @@ button.icon.dice:hover:not(:disabled) {
 .outline-row .icon.lock.on,
 .outline-row:hover .icon.lock {
   opacity: 1;
+}
+
+/* --- retouching by hand (CMP-10) ------------------------------------------------------------- */
+.retouch-bar {
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  min-height: 44px;
+}
+
+.retouch-bar .setting {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+
+.retouch-bar .setting .field {
+  margin: 0;
+  gap: 8px;
+}
+
+.retouch-bar .segmented {
+  margin: 0;
+}
+
+.retouch-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.gesture {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* the sheet is always white, whatever the paper of the interface */
+.gesture.erase {
+  stroke: rgba(255, 255, 255, 0.92);
+}
+
+.gesture.strokes {
+  stroke: rgba(230, 57, 70, 0.35);
+}
+
+.gesture.lasso {
+  stroke: #e63946;
+  fill: rgba(255, 255, 255, 0.85);
+}
+
+.gesture.lasso.live {
+  fill: rgba(230, 57, 70, 0.12);
+}
+
+.gesture.draw {
+  stroke: #1d3557;
+}
+
+.brush-ring {
+  fill: none;
+  stroke: #e63946;
+}
+
+.retouches {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+/* the sources of a new couche, side by side */
+.add-couche {
+  display: flex;
+  gap: 6px;
+  margin: 4px 0 8px;
+}
+
+.add-couche > button {
+  flex: 1;
+  padding-inline: 6px;
+  white-space: nowrap;
+  font-size: 12.5px;
+}
+
+.thumb.own-lines {
+  display: grid;
+  place-items: center;
+  color: #333;
+}
+
+:root[data-theme='dark'] .thumb.own-lines {
+  color: var(--muted);
+}
+
+.attached-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.shared-image {
+  margin: 6px 0;
+}
+
+.inspector .split-button {
+  margin: 6px 0;
 }
