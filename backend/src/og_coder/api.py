@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import contextlib
 import gc
-import hashlib
 import io
 import re
 import threading
@@ -15,6 +14,7 @@ import zipfile
 from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Literal
 
@@ -26,27 +26,44 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from .assets import Asset, AssetStore, UnknownFormat
 from .cache import give_back
 from .calibration import PressureTest, pressure_test_gcode
 from .cleanup import CleanupResult, Step, Transform, placement_info, simplify_many
-from .compose import EXAMPLES, SKETCH_PREFIX, Couche, Example, Parts, random_example, reroll
-from .documents import Document, Source, draft_settings, image_couches, load_with_limit
+from .compose import (
+    EXAMPLES,
+    SKETCH_PREFIX,
+    Couche,
+    Example,
+    Parts,
+    random_example,
+    reroll,
+)
+from .documents import (
+    Document,
+    Source,
+    Start,
+    draft_settings,
+    drawing_couche,
+    load_with_limit,
+    start_with,
+)
 from .effects import EffectSpec, effect_specs
 from .folders import SLUG_LIMIT
 from .gcode import GcodeIssue, validate_gcode, write_gcode
 from .generators import GeneratorSpec, ParamSpec
 from .glyphs import fold
-from .image import IMAGE_SUFFIXES, ImageParams, frame, load, load_image, to_jpeg
-from .importers import import_gcode, import_svg
+from .image import ImageParams, frame, to_jpeg
+from .legacy import upgrade
 from .lift_target import LiftTargetResult, suggest
 from .model import Drawing, Layer, Line, line_lengths
 from .modifiers import modifier_specs
 from .notebook import Notebook, NotebookEntry
+from .picture import Picture
 from .profiles import MachineProfile, ProfileStore
 from .progress import STOPPED, Jobs, Progress, Tick, no_tick
-from .projects import Preset, PresetStore, ProjectInfo, ProjectStore, Settings
+from .projects import VERSION, Files, Preset, PresetStore, ProjectInfo, ProjectStore, Settings
 from .sketch import (
-    COMPOSITION_TEMPLATE,
     SHADER_TEMPLATE,
     TEMPLATE,
     SketchError,
@@ -74,10 +91,8 @@ GHOST_POINTS = 20_000  # at most, per couche: past it, one line in so many is ke
 class ImportResult(BaseModel):
     doc_id: str
     name: str
-    kind: str
-    layers: int
-    bounds: tuple[float, float, float, float] | None
-    size: tuple[int, int] | None = None  # image width and height, px
+    kind: Literal["sheet", "sketch"]
+    start: Start = Field(default_factory=Start)  # the couches it opens with
 
 
 class ProcessRequest(Settings):
@@ -86,8 +101,13 @@ class ProcessRequest(Settings):
     # a second computation of the same document at once (the snapshot of APE-5) runs as its
     # own job, so the two do not cancel each other
     job: str = ""
-    # a quick preview: an image document is computed on a smaller image (draft_settings)
+    # a quick preview: the images are traced at a smaller size (draft_settings)
     draft: bool = False
+
+
+class MergeRequest(ProcessRequest):
+    uids: list[str] = Field(min_length=1)  # the couches to merge
+    name: str = "Fusion"
 
 
 class RerollRequest(BaseModel):
@@ -106,6 +126,8 @@ class LayerGeometry(BaseModel):
 
 
 class ImageView(BaseModel):
+    couche: str  # the couche that reads it, by uid
+    image: str  # its key in the images of the document
     url: str  # preprocessed grey image, PNG
     original_url: str  # the imported image with the same framing, JPEG (PRE-6)
     rect: tuple[float, float, float, float]  # x0, y0, x1, y1 on the page, mm, before turning
@@ -135,16 +157,20 @@ class Placement(BaseModel):
 
 class CoucheGhost(BaseModel):
     """CMP-8: the lines of a couche, light, placed on the sheet, before the couches above it
-    cover or mask them: what the preview moves while the couche is dragged."""
+    cover or mask them: what the preview moves while the couche is dragged. A point p of the
+    couche's own space is at p * scale + shift on the sheet (complex numbers): the retouches
+    (CMP-10) are kept in that space."""
 
     uid: str
     layers: list[LayerGeometry]
+    scale: tuple[float, float]
+    shift: tuple[float, float]
 
 
 class ProcessResult(BaseModel):
     sheet: tuple[float, float]
     placement: Placement | None
-    image: ImageView | None
+    images: list[ImageView]  # the lowest first
     bounds: tuple[float, float, float, float] | None  # x min, y min, x max, y max, machine mm
     before: Stats
     after: Stats
@@ -157,6 +183,7 @@ class ProcessResult(BaseModel):
     couches: list[CoucheGhost] = Field(default_factory=list)
     # the placement's scale and turn, a complex k: a shift d on the sheet is d / k before it
     scale: tuple[float, float] = (1.0, 0.0)
+    shift: tuple[float, float] = (0.0, 0.0)  # where it puts the origin, mm
     # OPT-5: the optimisation steps abandoned past their time budget, in plain words
     warnings: list[str] = Field(default_factory=list)
 
@@ -174,7 +201,7 @@ class LiftTargetRequest(ProcessRequest):
 
 
 class PaletteRequest(BaseModel):
-    doc_id: str
+    asset: str
     image: ImageParams
     count: int = Field(4, ge=1, le=12, description="GEN-12: colours besides the paper")
 
@@ -188,11 +215,15 @@ class NoteRequest(BaseModel):
     note: str
 
 
+class NewSheetRequest(BaseModel):
+    name: str = Field(min_length=1)
+    composition: list[Couche] = Field(default_factory=list)
+
+
 class NewSketchRequest(BaseModel):
     name: str = Field(min_length=1)
     profile_id: str | None = None
     shader: bool = False  # start from the shader template rather than a blank sheet
-    composition: bool = False  # CMP-1: a sketch that draws nothing, for couches only
 
 
 class EffectCatalogue(BaseModel):
@@ -215,8 +246,6 @@ class SketchInfo(BaseModel):
     version: str  # changes when the file is saved
     params: list[ParamSpec]
     error: str | None
-    has_image: bool
-    image_size: tuple[int, int] | None
 
 
 class SaveProjectRequest(BaseModel):
@@ -306,14 +335,18 @@ def _json(model: BaseModel) -> Response:
     return Response(model.model_dump_json(), media_type="application/json")
 
 
+def _pair(z: complex) -> tuple[float, float]:
+    return (complex(z).real, complex(z).imag)
+
+
 def _ghosts(parts: Parts, transform: Transform, tick: Tick = no_tick) -> list[CoucheGhost]:
     """CMP-8: each couche's lines placed, simplified, and thinned past GHOST_POINTS."""
     out = []
     ticks: Tick = lambda _stage, _fraction: tick("Statistiques", 0.8)  # noqa: E731
-    for uid, layers in parts.items():
+    for uid, part in parts.items():
         placed = {
             k: simplify_many([ln * transform.k + transform.t for ln in v], GHOST_TOLERANCE, ticks)
-            for k, v in layers.items()
+            for k, v in part.layers.items()
         }
         count = sum(len(ln) for v in placed.values() for ln in v)
         every = max(1, -(-count // GHOST_POINTS))
@@ -321,7 +354,12 @@ def _ghosts(parts: Parts, transform: Transform, tick: Tick = no_tick) -> list[Co
             LayerGeometry.model_construct(id=k, name="", lines=_flat(v[::every], 2))
             for k, v in placed.items()
         ]
-        out.append(CoucheGhost.model_construct(uid=uid, layers=geometry))
+        whole = part.transform.then(transform.k, transform.t)
+        out.append(
+            CoucheGhost.model_construct(
+                uid=uid, layers=geometry, scale=_pair(whole.k), shift=_pair(whole.t)
+            )
+        )
     return out
 
 
@@ -372,34 +410,8 @@ def _attachment(stem: str, suffix: str) -> dict[str, str]:
     }
 
 
-def make_document(name: str, data: bytes, sheet_height: float) -> Document:
-    """Read an imported file; raises HTTPException with a readable message."""
-    suffix = Path(name).suffix.lower()
-    try:
-        if suffix == ".svg":
-            return Document(name, "svg", data, drawing=import_svg(data.decode("utf-8", "replace")))
-        if suffix in (".gcode", ".nc", ".ngc", ".gc", ".tap", ".txt"):
-            drawing = import_gcode(data.decode("utf-8", "replace"), sheet_height=sheet_height)
-            return Document(name, "gcode", data, drawing=drawing)
-        if suffix in IMAGE_SUFFIXES:
-            image, transparent = load(data)
-            return Document(name, "image", data, image=image, transparent=transparent)
-        if suffix == ".py":
-            return Document(name, "sketch", data)
-    except Exception as exc:  # parser errors become a readable message
-        raise HTTPException(422, f"Lecture impossible : {exc}") from exc
-    raise HTTPException(415, f"Format non pris en charge : {suffix or name}")
-
-
 def _import_result(doc_id: str, doc: Document) -> ImportResult:
-    return ImportResult(
-        doc_id=doc_id,
-        name=doc.name,
-        kind=doc.kind,
-        layers=len(doc.drawing.layers) if doc.drawing else 1,
-        bounds=doc.drawing.bounds() if doc.drawing else None,
-        size=doc.image.size if doc.image else None,
-    )
+    return ImportResult(doc_id=doc_id, name=doc.name, kind=doc.kind, start=doc.start)
 
 
 def create_app(
@@ -409,6 +421,7 @@ def create_app(
     notebook: Notebook | None = None,
     sketch_store: SketchStore | None = None,
     sketch_thumbs: SketchThumbs | None = None,
+    asset_store: AssetStore | None = None,
 ) -> FastAPI:
     app = FastAPI(title="OG-coder")
 
@@ -425,10 +438,11 @@ def create_app(
     carnet = notebook or Notebook()
     sketches = sketch_store or SketchStore()
     thumbs = sketch_thumbs or SketchThumbs()
+    assets = asset_store or AssetStore()
     sessions: OrderedDict[str, Document] = OrderedDict()  # the most recently used last
-    # the same file opened again (a reload, a project reopened) finds its document and its
-    # caches: nothing is recomputed. A sketch is found by its file, read at each computation.
-    by_content: dict[tuple[str, str, str], str] = {}
+    # the same file or project opened again (a reload) finds its document and its caches:
+    # nothing is recomputed. A sketch is found by its file, read at each computation.
+    known: dict[str, str] = {}  # what a document was opened from -> its id
     sessions_lock = threading.Lock()
     jobs = Jobs()
 
@@ -440,46 +454,54 @@ def create_app(
             sessions.move_to_end(doc_id)
             return doc
 
-    def source(req: ProcessRequest, profile: MachineProfile, tick: Tick = no_tick) -> Source:
-        doc = session(req.doc_id)
-        image, couches = drafted(req)
+    def sheet_of(req: ProcessRequest) -> tuple[float, float]:
+        profile = profiles.get(req.profile_id)
+        return (profile.width, profile.height)
+
+    def sketch_code(name: str) -> bytes:
+        return sketches.path(name).read_bytes()
+
+    def drawn[T](job: Callable[[], T]) -> T:
+        """What a couche cannot draw, as a readable answer."""
         try:
-            return doc.source(
-                image,
-                (profile.width, profile.height),
-                tick,
-                req.sketch,
-                couches,
-                lambda name: sketches.path(name).read_bytes(),
-                req.cleanup,
-            )
+            return job()
         except KeyError as exc:
             raise HTTPException(422, str(exc)) from exc
         except SketchError as exc:
             raise HTTPException(422, f"Sketch : {exc}") from exc
 
-    def sheet_of(req: ProcessRequest) -> tuple[float, float]:
-        profile = profiles.get(req.profile_id)
-        return (profile.width, profile.height)
+    def source(
+        req: ProcessRequest, profile: MachineProfile, tick: Tick = no_tick, draft: bool = False
+    ) -> tuple[Source, bool]:
+        """The drawing before cleanup, and whether it is a quick preview: never for an export
+        or its estimates, which do not ask for one (ARC-7)."""
+        doc, sheet = session(req.doc_id), (profile.width, profile.height)
+        images, couches = doc.resolved(req.images, req.composition)
 
-    def drafted(req: ProcessRequest) -> tuple[ImageParams, list[Couche] | None]:
-        """The image settings and couches to compute: smaller for a quick preview, never for
-        an export or its estimates (ARC-7)."""
-        final = isinstance(req, ExportRequest | LiftTargetRequest)
-        doc = session(req.doc_id)
-        if req.draft and not final and doc.kind == "image":
+        def job() -> tuple[Source, bool]:
+            use, stack = images, couches
             # the full result already known (a reload) costs less than a quick preview
-            if doc.computed(req.image, req.composition, sheet_of(req), req.cleanup):
-                return req.image, req.composition
-            return draft_settings(req.image, image_couches(req.composition))
-        return req.image, req.composition
+            if draft and couches and not doc.computed(images, couches, sheet, req.cleanup):
+                use, stack = draft_settings(images, couches)
+            src = doc.source(
+                sheet,
+                tick,
+                images=use,
+                sketch=req.sketch,
+                composition=stack,
+                sketch_code=sketch_code,
+                cleanup=req.cleanup,
+            )
+            return src, use is not images
+
+        return drawn(job)
 
     def clean(
-        req: ProcessRequest, profile: MachineProfile, tick: Tick = no_tick
-    ) -> tuple[Source, CleanupResult]:
-        src = source(req, profile, tick)
+        req: ProcessRequest, profile: MachineProfile, tick: Tick = no_tick, draft: bool = False
+    ) -> tuple[Source, CleanupResult, bool]:
+        src, drafted = source(req, profile, tick, draft)
         sheet = (profile.width, profile.height)
-        return src, session(req.doc_id).cleaned(src, req.cleanup, sheet, tick)
+        return src, session(req.doc_id).cleaned(src, req.cleanup, sheet, tick), drafted
 
     def record(
         req: ExportRequest,
@@ -554,38 +576,43 @@ def create_app(
     def generators() -> list[GeneratorSpec]:
         return [g.spec for g in GENERATORS.values()]
 
-    @app.get("/api/original/{doc_id}/{key}.jpg", include_in_schema=False)
-    def original(doc_id: str, key: str) -> Response:
-        jpeg = session(doc_id).original(key)
+    def picture(asset_id: str) -> Picture:
+        try:
+            return assets.picture(asset_id)
+        except KeyError as exc:
+            raise HTTPException(404, "Image introuvable.") from exc
+
+    @app.get("/api/original/{asset_id}/{key}.jpg", include_in_schema=False)
+    def original(asset_id: str, key: str) -> Response:
+        jpeg = picture(asset_id).original(key)
         if jpeg is None:
             raise HTTPException(404, "Image expirée : relancez le calcul.")
         return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "max-age=3600"})
 
-    @app.get("/api/source/{doc_id}.jpg", include_in_schema=False)
+    @app.get("/api/source/{asset_id}.jpg", include_in_schema=False)
     def source_image(
-        doc_id: str, rotate: int = 0, mirror_x: bool = False, mirror_y: bool = False
+        asset_id: str,
+        rotate: int = 0,
+        mirror_x: bool = False,
+        mirror_y: bool = False,
+        size: int = Query(1600, ge=200, le=2000),
     ) -> Response:
-        """ENT-5: the imported image turned and mirrored but not cropped, to crop it on."""
-        img = session(doc_id).image
-        if img is None:
-            raise HTTPException(404, "Pas d'image.")
-        params = ImageParams(rotate=rotate, mirror_x=mirror_x, mirror_y=mirror_y, resolution=1600)
-        jpeg = to_jpeg(frame(img, params))
+        """ENT-5: the imported image turned and mirrored but not cropped, to crop it on, or
+        small, to show it in the settings."""
+        params = ImageParams(rotate=rotate, mirror_x=mirror_x, mirror_y=mirror_y, resolution=size)
+        jpeg = to_jpeg(frame(picture(asset_id).image, params))
         return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "max-age=3600"})
 
-    @app.get("/api/image/{doc_id}/{key}.png", include_in_schema=False)
-    def image(doc_id: str, key: str) -> Response:
-        png = session(doc_id).png(key)
+    @app.get("/api/image/{asset_id}/{key}.png", include_in_schema=False)
+    def image(asset_id: str, key: str) -> Response:
+        png = picture(asset_id).png(key)
         if png is None:
             raise HTTPException(404, "Image expirée : relancez le calcul.")
         return Response(png, media_type="image/png", headers={"Cache-Control": "max-age=3600"})
 
     @app.post("/api/palette")
     def palette(req: PaletteRequest) -> list[str]:
-        doc = session(req.doc_id)
-        if doc.image is None:
-            raise HTTPException(422, "La séparation des couleurs demande une image.")
-        return doc.palette(req.image, req.count)
+        return picture(req.asset).palette(req.image, req.count)
 
     @app.get("/api/profiles")
     def list_profiles() -> list[MachineProfile]:
@@ -599,55 +626,70 @@ def create_app(
     def delete_profile(profile_id: str) -> list[MachineProfile]:
         return profiles.delete(profile_id)
 
-    @app.post("/api/import")
-    async def import_file(file: UploadFile, profile_id: str | None = None) -> ImportResult:
+    async def add_file(file: UploadFile, profile: MachineProfile) -> tuple[Asset, Start]:
+        """A file of the user's in the store, and the couche it gives."""
         name = file.filename or "dessin"
         data = await file.read()
-        doc = make_document(name, data, profiles.get(profile_id).height)
-        if doc.kind == "sketch":  # GNR-2: it joins the sketches folder, where it is edited
-            doc.path = sketches.create(name, data.decode("utf-8", "replace"))
-            doc.name = doc.path.name
-        return register(doc)
+        sheet = (profile.width, profile.height)
+        try:
+            asset = assets.add(name, data, profile.height)
+            return asset, start_with(asset, assets, sheet)
+        except UnknownFormat as exc:
+            suffix = Path(name).suffix.lower()
+            raise HTTPException(415, f"Format non pris en charge : {suffix or name}") from exc
+        except Exception as exc:  # parser errors become a readable message
+            raise HTTPException(422, f"Lecture impossible : {exc}") from exc
 
-    def same_sketch(doc: Document) -> str | None:
-        """The open document of the same sketch file with the same attached image: its code
-        is read again at each computation, so it serves the reopened one, caches included."""
-        if doc.path is None:
-            return None
-        path = doc.path.resolve()
-        for doc_id, other in sessions.items():
-            if (
-                other.kind == "sketch"
-                and other.path is not None
-                and other.path.resolve() == path
-                and other.name == doc.name
-                and other.image_file == doc.image_file
-            ):
-                return doc_id
-        return None
+    @app.post("/api/import")
+    async def import_file(file: UploadFile, profile_id: str | None = None) -> ImportResult:
+        """CMP-7: a new sheet with the couche of this file."""
+        profile = profiles.get(profile_id)
+        name = file.filename or "dessin"
+        if Path(name).suffix.lower() == ".py":  # GNR-2: it joins the folder, where it is edited
+            code = (await file.read()).decode("utf-8", "replace")
+            return open_file_sketch(sketches.create(name, code))
+        asset, start = await add_file(file, profile)
+        doc = Document(name, "sheet", assets, start=start)
+        return register(doc, f"file:{asset.id}:{name}")
 
-    def register(doc: Document) -> ImportResult:
-        key = (doc.kind, doc.name, hashlib.sha1(doc.data).hexdigest())
+    @app.post("/api/assets")
+    async def add_asset(file: UploadFile, profile_id: str | None = None) -> Start:
+        """CMP-7: the couche of a file, to add to the open sheet."""
+        return (await add_file(file, profiles.get(profile_id)))[1]
+
+    @app.post("/api/sheets")
+    def new_sheet(req: NewSheetRequest) -> ImportResult:
+        """ENT-4: an empty sheet, or one that starts with these couches."""
+        doc = Document(req.name, "sheet", assets, start=Start(composition=req.composition))
+        return register(doc, None)
+
+    def register(doc: Document, key: str | None) -> ImportResult:
+        """Keeps an open document; `key` says what it was opened from, to find it again."""
         freed: list[Document] = []
         with sessions_lock:
-            found = same_sketch(doc) if doc.kind == "sketch" else by_content.get(key)
+            found = known.get(key) if key else None
             if found is not None and found in sessions:
                 sessions.move_to_end(found)
+                sessions[found].start = doc.start
                 return _import_result(found, sessions[found])
             doc_id = uuid.uuid4().hex
             sessions[doc_id] = doc
-            if doc.kind != "sketch":
-                by_content[key] = doc_id
+            if key:
+                known[key] = doc_id
             while len(sessions) > MAX_DOCUMENTS:
                 old_id, old = sessions.popitem(last=False)
-                for k in [k for k, v in by_content.items() if v == old_id]:
-                    del by_content[k]
+                for k in [k for k, v in known.items() if v == old_id]:
+                    del known[k]
                 freed.append(old)
         for old in freed:  # a computation still running on it keeps what it holds
             old.release()
-        if freed or doc.kind == "image":  # its decoding buffers are free now
+        if freed:
             give_back()
         return _import_result(doc_id, doc)
+
+    def open_file_sketch(path: Path) -> ImportResult:
+        doc = Document(path.name, "sketch", assets, data=path.read_bytes(), path=path)
+        return register(doc, f"sketch:{path.resolve()}")
 
     @app.get("/api/sketches")
     def list_sketches() -> list[SketchFile]:
@@ -706,11 +748,8 @@ def create_app(
     @app.post("/api/sketches")
     def new_sketch(req: NewSketchRequest) -> ImportResult:
         """ENT-4: a new sketch on a blank sheet, opened at once."""
-        template = (
-            COMPOSITION_TEMPLATE if req.composition else SHADER_TEMPLATE if req.shader else TEMPLATE
-        )
-        path = sketches.create(req.name, template)
-        return register(Document(path.name, "sketch", path.read_bytes(), path=path))
+        template = SHADER_TEMPLATE if req.shader else TEMPLATE
+        return open_file_sketch(sketches.create(req.name, template))
 
     @app.post("/api/sketches/{name}/open")
     def open_sketch(name: str) -> ImportResult:
@@ -718,7 +757,7 @@ def create_app(
             path = sketches.path(name)
         except KeyError as exc:
             raise HTTPException(404, "Sketch introuvable.") from exc
-        return register(Document(path.name, "sketch", path.read_bytes(), path=path))
+        return open_file_sketch(path)
 
     def sketch_info(doc: Document) -> SketchInfo:
         try:
@@ -731,8 +770,6 @@ def create_app(
             version=version,
             params=params,
             error=error,
-            has_image=doc.image is not None,
-            image_size=doc.image.size if doc.image else None,
         )
 
     def sketch_doc(doc_id: str) -> Document:
@@ -760,24 +797,6 @@ def create_app(
         doc.data = data
         return sketch_info(doc)
 
-    @app.post("/api/sketch/{doc_id}/image")
-    async def set_sketch_image(doc_id: str, file: UploadFile) -> SketchInfo:
-        """GNR-4: the image the sketch reads with sheet.gray."""
-        doc = sketch_doc(doc_id)
-        data = await file.read()
-        try:
-            image = load_image(data)
-        except Exception as exc:
-            raise HTTPException(422, f"Image illisible : {exc}") from exc
-        doc.set_image(image, (file.filename or "image.png", data))
-        return sketch_info(doc)
-
-    @app.delete("/api/sketch/{doc_id}/image")
-    def drop_sketch_image(doc_id: str) -> SketchInfo:
-        doc = sketch_doc(doc_id)
-        doc.set_image(None, None)
-        return sketch_info(doc)
-
     @app.get("/api/projects")
     def list_projects() -> list[ProjectInfo]:
         return projects.all()
@@ -787,23 +806,35 @@ def create_app(
         """Creates a project (no slug) or saves an existing one; the interface saves the open
         document this way after each pause in the settings."""
         doc = session(req.doc_id)
-        data = doc.code() if doc.kind == "sketch" else doc.data
+        code = doc.code() if doc.kind == "sketch" else None
         followed = None  # the sketch of the sketches folder the document follows
         in_folder = doc.path is not None and doc.path.parent.resolve() == sketches.root.resolve()
         if doc.kind == "sketch" and doc.path is not None and in_folder:
             followed = doc.path.name
         thumbnail = _png(req.thumbnail)
-        attached = doc.image_file if doc.kind == "sketch" else None
+        images, couches = doc.resolved(req.settings.images, req.settings.composition)
+        settings = req.settings.model_copy(update={"images": images, "composition": couches})
+        files = used_files(settings)
         try:
             if req.slug:
                 return projects.update(
-                    req.slug, doc.name, data, req.settings, thumbnail, followed, attached
+                    req.slug, doc.name, code, settings, thumbnail, followed, files
                 )
-            return projects.create(
-                req.name, doc.name, data, req.settings, thumbnail, followed, attached
-            )
+            info = projects.create(req.name, doc.name, code, settings, thumbnail, followed, files)
         except (KeyError, OSError, ValueError) as exc:
             raise HTTPException(404, f"Enregistrement impossible : {exc}") from exc
+        if doc.kind == "sheet":  # reopened (a reload), the project finds this document
+            with sessions_lock:
+                known[f"project:{info.slug}"] = req.doc_id
+        return info
+
+    def used_files(settings: Settings) -> Files:
+        """The files of the couches; one the store lost is left out, its couche says so."""
+        found = []
+        for asset_id in sorted(settings.used_assets()):
+            with contextlib.suppress(KeyError):
+                found.append((assets.get(asset_id), partial(assets.read, asset_id)))
+        return found
 
     @app.post("/api/projects/{slug}/rename")
     def rename_project(slug: str, req: RenameProjectRequest) -> ProjectInfo:
@@ -817,6 +848,9 @@ def create_app(
             for doc in list(sessions.values()):
                 if doc.path is not None and doc.path.is_relative_to(old):
                     doc.path = new / doc.path.relative_to(old)
+            with sessions_lock:
+                if f"project:{slug}" in known:
+                    known[f"project:{info.slug}"] = known.pop(f"project:{slug}")
         return info
 
     @app.delete("/api/projects/{slug}")
@@ -840,25 +874,33 @@ def create_app(
     @app.post("/api/projects/{slug}/open")
     def open_project(slug: str) -> OpenedProject:
         try:
-            project, data = projects.load(slug)
+            project, folder = projects.load_file(slug)
+            for asset, data in projects.files(slug):
+                assets.put(asset, data)
+            settings = project.settings
+            if project.version < VERSION:
+                profile = profiles.get(settings.profile_id)
+                sheet = (profile.width, profile.height)
+                settings = upgrade(
+                    project, lambda name: (folder / name).read_bytes(), assets, sheet
+                )
+            code = (folder / project.stored).read_bytes() if project.is_sketch else b""
         except (KeyError, OSError, ValueError) as exc:
             raise HTTPException(404, f"Projet illisible : {exc}") from exc
-        height = profiles.get(project.settings.profile_id).height
-        doc = make_document(project.input, data, height)
-        if doc.kind == "sketch":  # GNR-2: the file followed is the sketch of the folder,
-            doc.path = projects.input_path(slug)  # or else the project's copy
+        if not project.is_sketch:
+            start = Start(images=settings.images, composition=settings.composition or [])
+            doc = Document(project.input, "sheet", assets, start=start)
+            result = register(doc, f"project:{slug}")
+        else:  # GNR-2: the file followed is the sketch of the folder, or the project's copy
+            doc = Document(project.input, "sketch", assets, data=code, path=folder / project.stored)
             if project.sketch:
-                try:
+                with contextlib.suppress(KeyError, OSError):
                     doc.path = sketches.path(project.sketch)
                     doc.name = doc.path.name
                     doc.data = doc.path.read_bytes()
-                except (KeyError, OSError):
-                    pass
-            attached = projects.attached_image(slug)
-            if attached is not None:  # GNR-4: the image the sketch was given comes back
-                with contextlib.suppress(Exception):  # a damaged copy: the sketch opens without
-                    doc.set_image(load_image(attached[1]), attached)
-        return OpenedProject(document=register(doc), settings=project.settings, name=project.name)
+            assert doc.path is not None
+            result = register(doc, f"sketch:{doc.path.resolve()}")
+        return OpenedProject(document=result, settings=settings, name=project.name)
 
     @app.get("/api/presets")
     def list_presets() -> list[Preset]:
@@ -887,27 +929,62 @@ def create_app(
         finally:
             jobs.finish(key, job)
 
+    @app.post("/api/merge")
+    def merge(req: MergeRequest) -> Couche:
+        """CMP-9: the couches `uids` as one couche of plain lines, where they are drawn, at
+        full size. It takes the place of the others in the composition."""
+        profile = profiles.get(req.profile_id)
+        doc = session(req.doc_id)
+        job = jobs.start(req.doc_id)
+        try:
+            drawing = drawn(
+                lambda: doc.merged(
+                    set(req.uids),
+                    (profile.width, profile.height),
+                    job.tick,
+                    images=req.images,
+                    sketch=req.sketch,
+                    composition=req.composition,
+                    sketch_code=sketch_code,
+                    cleanup=req.cleanup,
+                )
+            )
+        except STOPPED as exc:
+            raise HTTPException(409, "Calcul annulé.") from exc
+        finally:
+            jobs.finish(req.doc_id, job)
+        if _empty(drawing):
+            raise HTTPException(422, "Ces couches ne tracent rien : il n'y a rien à fusionner.")
+        asset = assets.add_drawing(req.name, drawing)
+        couche = drawing_couche("fusion-" + uuid.uuid4().hex[:8], req.name, asset.id)
+        layer = drawing.layers[0]
+        if len(drawing.layers) == 1 and layer.servo is None and layer.feed is None:
+            couche.pen = layer.id  # its pen is then set like any couche's
+        return couche
+
     def _process(req: ProcessRequest, tick: Tick) -> ProcessResult:
         profile = profiles.get(req.profile_id)
         sheet = (profile.width, profile.height)
-        draft = drafted(req)[0] is not req.image  # decided before the computation fills the cache
-        src, result = clean(req, profile, tick)
+        src, result, draft = clean(req, profile, tick, req.draft)
         tick("Statistiques", None)
         # "before" is the input cut at its frame and placed, on the same scale as "after",
         # so lengths compare; what it has past the sheet is what the sheet's edge cuts (PLA-3)
         placed = result.placed
         bounds = placed.bounds()  # the drawing, before the cut at the sheet's edge
-        view = None
-        image_rect = src.image_rect or src.frame
-        if src.image_key and image_rect:
-            view = ImageView(
-                url=f"/api/image/{req.doc_id}/{src.image_key}.png",
-                original_url=f"/api/original/{req.doc_id}/{src.image_key}.jpg",
-                rect=result.transform.frame(image_rect),
-                angle=result.transform.angle,
+        views = []
+        for img in src.images:
+            whole = img.transform.then(result.transform.k, result.transform.t)
+            views.append(
+                ImageView(
+                    couche=img.couche,
+                    image=img.image,
+                    url=f"/api/image/{img.asset}/{img.key}.png",
+                    original_url=f"/api/original/{img.asset}/{img.key}.jpg",
+                    rect=whole.frame(img.rect),
+                    angle=whole.angle,
+                )
             )
-        frame_used = src.frame or src.drawing.bounds()
-        info = placement_info(frame_used, result.transform) if frame_used else None
+        info = placement_info(src.frame, result.transform)
         shown = next((st for st in result.steps if st.id == req.step), result.steps[-1])
         out_layers = result.drawing.layers
         if shown.id == "result":
@@ -930,8 +1007,8 @@ def create_app(
         tick("Statistiques", 1.0)
         return ProcessResult(
             sheet=sheet,
-            placement=None if info is None else Placement(**vars(info)),
-            image=view,
+            placement=Placement(**vars(info)),
+            images=views,
             bounds=None if bounds is None else _machine_bounds(bounds, profile.height),
             before=before,
             after=after,
@@ -942,7 +1019,8 @@ def create_app(
             step=shown.id,
             draft=draft,
             couches=ghosts,
-            scale=(result.transform.k.real, result.transform.k.imag),
+            scale=_pair(result.transform.k),
+            shift=_pair(result.transform.t),
             warnings=result.warnings,
         )
 
@@ -952,12 +1030,12 @@ def create_app(
         a new grid cancels the cell of an older one still running. `grid` names the grid,
         so that closing it cancels its own cell and never a newer grid's."""
         session(req.doc_id)
-        req = req.model_copy(update={"draft": True})  # a thumbnail: a quick preview is enough
         key = "variants:" + req.doc_id
         job = jobs.start(key, grid)
         try:
             profile = profiles.get(req.profile_id)
-            drawing = clean(req, profile, job.tick)[1].drawing
+            # a thumbnail: a quick preview is enough
+            drawing = clean(req, profile, job.tick, draft=True)[1].drawing
             thin = [
                 replace(la, lines=simplify_many(la.lines, VARIANT_TOLERANCE))
                 for la in drawing.layers
@@ -977,10 +1055,9 @@ def create_app(
     @app.post("/api/lift-target")
     def lift_target(req: LiftTargetRequest) -> LiftTargetResult:
         profile = profiles.get(req.profile_id)
-        src = source(req, profile)
-        return suggest(
-            src.drawing, req.cleanup, (profile.width, profile.height), req.target, src.frame
-        )
+        src, _ = source(req, profile)
+        sheet = (profile.width, profile.height)
+        return suggest(src.drawing, req.cleanup, sheet, req.target, src.frame, src.content)
 
     def gcode_files(
         req: ExportRequest, profile: MachineProfile

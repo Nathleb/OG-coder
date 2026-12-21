@@ -32,6 +32,7 @@ def suggest(
     sheet: tuple[float, float],
     target: int,
     frame: Frame | None = None,
+    content: Frame | None = None,
 ) -> LiftTargetResult:
     """For each group tolerance, the smallest minimum length that reaches the target.
 
@@ -40,7 +41,7 @@ def suggest(
     and minimum length only; the other steps barely change the count, and the
     statistics give the exact count once the pair is applied.
     """
-    drawing, _ = place(cut_to_frame(drawing, frame)[0], params, sheet, frame)
+    drawing, _ = place(cut_to_frame(drawing, frame)[0], params, sheet, frame, content)
     original = sum(line_length(ln) for ln in drawing.all_lines())
     candidates: list[LiftCandidate] = []
     for tol in GROUP_TOLERANCES:

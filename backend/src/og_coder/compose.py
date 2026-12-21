@@ -1,6 +1,7 @@
-"""Composition of the workshop (CMP-1 to CMP-8): couches stacked like layers in a paint
-program, in a sketch or an image. Each couche is an effect (the open sketch, another sketch
-of the folder, or a built-in effect) with its settings, its modifiers, a pen layer and a mode:
+"""Composition of a sheet (CMP-1 to CMP-10): couches stacked like layers in a paint program.
+Each couche is an effect (a sketch of the folder, a built-in effect, or the lines of a file:
+an SVG, a G-code, merged couches) with its settings, the image it reads if any, its modifiers,
+the retouches made by hand, its size, rotation and position, a pen layer and a mode:
 
 - draw: its lines are added;
 - cover: added, and the lines of the couches below are erased under its silhouette;
@@ -9,7 +10,7 @@ of the folder, or a built-in effect) with its settings, its modifiers, a pen lay
 
 The list goes from the top couche to the bottom one, as in a layers panel. A Gris tracé
 couche (CMP-6, the effect `field`) also has a `Trace`: the zone of its grey and the
-techniques of the Tracés step that draw it; the drawing of an image is made of them (CMP-7).
+techniques that draw it.
 Ready-made compositions are in `EXAMPLES`; `random_example` draws one at random.
 """
 
@@ -24,7 +25,10 @@ from typing import Any, Literal
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .cleanup import Transform
+from .edits import Edit, apply_edits
 from .generators import ParamSpec, ParamValue, clamp_values
+from .image import ImageParams
 from .lineops import Region, clip, region_raster, silhouette
 from .model import Drawing, Layer, LayerPen, Line
 from .modifiers import MODIFIERS, ModContext, region_kept
@@ -34,7 +38,8 @@ from .traces import FIELD_STYLE, Trace, style_technique
 SELF = "self"  # the effect of a couche that runs the open sketch
 SKETCH_PREFIX = "sketch:"  # followed by the file name of a sketch of the folder
 FIELD = "field"  # the effect of a Gris tracé couche (CMP-6)
-IMAGE_SOURCE = 1  # its grey source that is the image: the document's, or the sketch's
+DRAWING = "drawing"  # the effect of a couche whose lines come from a file, or are all by hand
+IMAGE_SOURCE = 1  # the grey source that is the couche's image
 SILHOUETTE_MM = 0.25  # cell of the rasters of the masks
 MAX_PEN = 24
 MAX_SHIFT = 2000.0  # mm, a couche's position either way
@@ -46,6 +51,16 @@ class Step(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)  # NaN or Infinity from the API: 422
     id: str
     params: dict[str, ParamValue] = Field(default_factory=dict)
+
+
+class SheetImage(BaseModel):
+    """An image on the sheet and its treatment (PRE-1 to PRE-6). Couches name it: those that
+    name the same one share its settings."""
+
+    model_config = ConfigDict(allow_inf_nan=False)  # NaN or Infinity from the API: 422
+    asset: str = ""  # its file in the store; "": the image the document was opened with
+    name: str = ""
+    params: ImageParams = Field(default_factory=ImageParams)
 
 
 class Couche(BaseModel):
@@ -61,15 +76,23 @@ class Couche(BaseModel):
     locked: bool = False  # CMP-5: a new draw at random keeps it as it is
     modifiers: list[Step] = Field(default_factory=list)
     trace: Trace | None = None  # CMP-6: a Gris tracé couche's zone and techniques
-    # CMP-8: its position, applied after its modifiers, mm rightwards and upwards like the
-    # placement's offset; its surface moves with it
+    image: str | None = None  # the image it reads: a key of the document's images
+    asset: str | None = None  # the file of a drawing couche; None: an empty one, to draw on
+    edits: list[Edit] = Field(default_factory=list, max_length=5000)  # CMP-10
+    # CMP-8: its size, rotation and position, applied after its modifiers and retouches, mm
+    # rightwards and upwards like the placement's offset; its surface and its image follow
+    scale: float = Field(100.0, gt=0, le=2000, description="%")
+    rotation: float = Field(0.0, ge=-360, le=360, description="degrees, anticlockwise")
     dx: float = Field(0.0, ge=-MAX_SHIFT, le=MAX_SHIFT)
     dy: float = Field(0.0, ge=-MAX_SHIFT, le=MAX_SHIFT)
 
-    @property
-    def offset(self) -> complex:
-        """Its position as a shift in page space (Y down)."""
-        return complex(self.dx, -self.dy)
+    def transform(self, pivot: complex) -> Transform:
+        """Its size and rotation about a point, then its position, in page space (Y down)."""
+        shift = complex(self.dx, -self.dy)
+        if self.scale == 100 and self.rotation % 360 == 0:
+            return Transform(1.0, shift)
+        k = self.scale / 100 * complex(np.exp(-1j * np.radians(self.rotation)))
+        return Transform(k, pivot - pivot * k + shift)
 
     @model_validator(mode="before")
     @classmethod
@@ -92,19 +115,29 @@ class Couche(BaseModel):
         return {**data, "effect": {"id": FIELD, "params": params}, "trace": trace}
 
 
+IMAGE_KEY = "image"  # the first image of a document
+
+
 def draws_image(couche: Couche) -> bool:
-    """A Gris tracé couche of the image (CMP-7), as an image document draws it."""
-    return couche.effect.id == FIELD and couche.effect.params.get("field") == IMAGE_SOURCE
+    """A Gris tracé couche of its image (CMP-7), drawn on the pixels of that image."""
+    return (
+        couche.effect.id == FIELD
+        and couche.image is not None
+        and couche.effect.params.get("field") == IMAGE_SOURCE
+    )
 
 
-def image_couche(uid: str, name: str, pen: int, trace: Trace | None = None) -> Couche:
-    """A Gris tracé couche of the image, over the whole image (CMP-7)."""
+def image_couche(
+    uid: str, name: str, pen: int, trace: Trace | None = None, image: str = IMAGE_KEY
+) -> Couche:
+    """A Gris tracé couche of an image, over the whole image (CMP-7)."""
     return Couche(
         uid=uid,
         name=name,
         effect=Step(id=FIELD, params={"field": IMAGE_SOURCE, "margin": 0}),
         pen=pen,
         trace=trace or Trace(),
+        image=image,
     )
 
 
@@ -117,18 +150,33 @@ class Drawn:
     region: Callable[[np.ndarray], np.ndarray] | None
     solid: bool = True  # closed lines cover their inside; text covers only its strokes
     pens: dict[int, LayerPen] = field(default_factory=dict)  # servo and feed of its layers
-    color: str | None = None  # GEN-12: the colour of the image its lines follow
+    colors: dict[int, str] = field(default_factory=dict)  # GEN-12: of its layers
+    pivot: complex | None = None  # what its size turns about; None: the centre of the sheet
 
 
 def couche_rng(seed: int, couche: Couche) -> np.random.Generator:
     return np.random.default_rng([int(seed), couche.seed, zlib.crc32(couche.uid.encode())])
 
 
-Parts = dict[str, dict[int, list[Line]]]  # by couche uid, its lines by output layer
+@dataclass
+class Part:
+    """A couche's own lines on the sheet, by output layer, and what put them there."""
+
+    layers: dict[int, list[Line]]
+    transform: Transform
 
 
-def _shifted(region: Region, by: complex) -> Region:
-    return lambda z: region(z - by)
+Parts = dict[str, Part]  # by couche uid
+
+
+def _moved_region(region: Region, tr: Transform) -> Region:
+    return lambda z: region((z - tr.t) / tr.k)
+
+
+def _moved(layers: dict[int, list[Line]], tr: Transform) -> dict[int, list[Line]]:
+    if tr.k == 1:
+        return {k: [ln + tr.t for ln in v] for k, v in layers.items()} if tr.t else layers
+    return {k: [ln * tr.k + tr.t for ln in v] for k, v in layers.items()}
 
 
 def compose(
@@ -139,8 +187,9 @@ def compose(
     parts: Parts | None = None,
 ) -> Drawing:
     """Run the couches from the bottom up. `draw(couche, index)` runs one effect, whose
-    result may be cached: the couche's modifiers and position (CMP-8) apply here. `parts`
-    receives the lines of each couche, before the couches above it cover or mask them."""
+    result may be cached: the couche's modifiers, retouches (CMP-10) and place on the sheet
+    (CMP-8) apply here. `parts` receives the lines of each couche, before the couches above
+    it cover or mask them."""
     width, height = sheet
     below: dict[int, list[Line]] = {}
     names: dict[int, str] = {}
@@ -162,11 +211,13 @@ def compose(
             values = clamp_values(mod.params, step.params)
             tick(stage, None)  # a modifier may take a while on a dense couche
             layers = {k: mod.apply(v, values, ctx) for k, v in layers.items()}
-        region = drawn.region
-        if couche.offset:
-            layers = {k: [ln + couche.offset for ln in v] for k, v in layers.items()}
-            if region is not None:
-                region = _shifted(region, couche.offset)
+        pivot = complex(width / 2, height / 2) if drawn.pivot is None else drawn.pivot
+        place = couche.transform(pivot)
+        whole = layers  # the retouches take ink off, never surface
+        if couche.edits:
+            tick(stage, None)
+            layers = apply_edits(layers, couche.edits, couche.pen or 1)
+        layers = _moved(layers, place)
         if couche.pen:
             merged = [ln for lines in layers.values() for ln in lines]
             layers = {couche.pen: merged}
@@ -175,20 +226,23 @@ def compose(
             # the effect's layers keep their names and pen settings; a forced pen drops them
             for k in layers:
                 if k not in names:
-                    names[k] = couche.name or drawn.names.get(k, f"Calque {k}")
+                    own = drawn.names.get(k)
+                    # a file's layers keep their own names, an effect's take the couche's
+                    first, then = (own, couche.name) if couche.asset else (couche.name, own)
+                    names[k] = first or then or f"Calque {k}"
                     if k in drawn.pens:
                         pens[k] = drawn.pens[k]
         if parts is not None:
-            parts[couche.uid] = layers
-        if drawn.color:
-            for k in layers:
-                colors.setdefault(k, drawn.color)
+            parts[couche.uid] = Part(layers, place)
+        for k, color in drawn.colors.items():
+            colors.setdefault(couche.pen or k, color)
         if couche.mode != "draw" and below:
             tick(stage, None)
-            mine = [ln for lines in layers.values() for ln in lines]
-            if region is not None and region_kept(mods):
+            if drawn.region is not None and region_kept(mods):
+                region = _moved_region(drawn.region, place)
                 mask = region_raster(region, width, height, SILHOUETTE_MM)
             else:
+                mine = [ln for lines in _moved(whole, place).values() for ln in lines]
                 mask = silhouette(mine, width, height, SILHOUETTE_MM, solid=drawn.solid)
             mask = mask.grown(couche.gap)
             tick(stage, None)
@@ -202,8 +256,7 @@ def compose(
         if below[k]:
             pen = pens.get(k, LayerPen())
             name = names.get(k, f"Calque {k}")
-            color = colors.get(k)
-            out.append(Layer(k, name, below[k], color, servo=pen.servo, feed=pen.feed))
+            out.append(Layer(k, name, below[k], colors.get(k), servo=pen.servo, feed=pen.feed))
     return Drawing(out)
 
 
@@ -460,17 +513,23 @@ def _new_settings(c: Couche, rng: np.random.Generator) -> Couche:
     )
 
 
+def kept_by_chance(couche: Couche) -> bool:
+    """CMP-5: chance leaves a locked couche alone, and what is the user's own: an image, the
+    lines of a file, merged couches."""
+    return couche.locked or couche.image is not None or couche.effect.id == DRAWING
+
+
 def reroll(couches: list[Couche], seed: int, settings_only: bool) -> list[Couche]:
-    """CMP-5: the composition drawn again at random, its locked couches kept as they are.
+    """CMP-5: the composition drawn again at random, the couches `kept_by_chance` as they are.
     With `settings_only`, each other couche keeps its effect, mode and modifiers and draws
     their settings again; otherwise it is drawn anew in its place (and with no couche
-    locked, the whole composition is, its number of couches too)."""
-    if not settings_only and not any(c.locked for c in couches):
+    kept, the whole composition is, its number of couches too)."""
+    if not settings_only and not any(kept_by_chance(c) for c in couches):
         return random_example(seed).couches
     rng = np.random.default_rng([seed, 4022])
     out = []
     for k, c in enumerate(couches):
-        if c.locked:
+        if kept_by_chance(c):
             out.append(c)
         elif settings_only:
             out.append(_new_settings(c, rng))

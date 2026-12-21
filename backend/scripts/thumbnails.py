@@ -19,8 +19,10 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import sys
+import tempfile
 import time
 from collections.abc import Callable
 from importlib import resources
@@ -30,15 +32,16 @@ import numpy as np
 from PIL import Image
 from skimage import data
 
-from og_coder.compose import EXAMPLES, Couche, image_couche
+from og_coder.assets import AssetStore
+from og_coder.compose import EXAMPLES, Couche, SheetImage, image_couche
 from og_coder.documents import Document, GeneratorChoice
 from og_coder.effects import EFFECTS
 from og_coder.generators import ParamValue, clamp_values
 from og_coder.image import ImageParams
 from og_coder.model import Line
 from og_coder.modifiers import MODIFIERS, ModContext
-from og_coder.progress import no_tick, time_limit
-from og_coder.sketch import COMPOSITION_TEMPLATE, Sheet
+from og_coder.progress import time_limit
+from og_coder.sketch import Sheet
 from og_coder.techniques import GENERATORS
 from og_coder.thumbs import SIZE, STROKE, Frame, drawing_lines, render_lines, to_png
 from og_coder.traces import Trace
@@ -87,19 +90,25 @@ IMAGE_OVERRIDES: dict[str, dict[str, float]] = {"hatching": {"brightness": 20, "
 Job = Callable[[], tuple[list[Line], Frame]]
 
 
-def portrait() -> Image.Image:
-    return Image.fromarray(data.astronaut()).crop(PORTRAIT_CROP)
+def portrait() -> bytes:
+    out = io.BytesIO()
+    Image.fromarray(data.astronaut()).crop(PORTRAIT_CROP).save(out, "PNG")
+    return out.getvalue()
 
 
-def technique_job(tid: str, image: Image.Image) -> Job:
+STORE = AssetStore(Path(tempfile.mkdtemp(prefix="og-coder-")))
+PORTRAIT_FILE = STORE.add("portrait.png", portrait(), SHEET[1])
+
+
+def technique_job(tid: str) -> Job:
     def run() -> tuple[list[Line], Frame]:
-        doc = Document("portrait.png", "image", b"", image=image)
         choice = GeneratorChoice(id=tid, params=OVERRIDES["techniques"].get(tid, {}))
         couche = image_couche("t", "", 1, Trace(generators=[choice]))
         image_params = PORTRAIT.model_copy(update=IMAGE_OVERRIDES.get(tid, {}))
-        src = doc.source(image_params, SHEET, composition=[couche])
-        assert src.frame is not None
-        return drawing_lines(src.drawing), src.frame
+        images = {"image": SheetImage(asset=PORTRAIT_FILE.id, params=image_params)}
+        doc = Document("portrait.png", "sheet", STORE)
+        src = doc.source(SHEET, images=images, composition=[couche])
+        return drawing_lines(src.drawing), src.images[0].rect
 
     return run
 
@@ -150,19 +159,19 @@ def gallery_code(name: str) -> bytes:
     return item.read_bytes()
 
 
-def example_job(index: int, image: Image.Image) -> Job:
+def example_job(index: int) -> Job:
     def run() -> tuple[list[Line], Frame]:
         example = EXAMPLES[index]
-        doc = Document("composition.py", "sketch", COMPOSITION_TEMPLATE.encode())
-        if any(c.effect.id == "text_wall" for c in example.couches):
-            doc.image = image  # "join an image": the portrait
+        couches = [Couche.model_validate(c.model_dump()) for c in example.couches]
+        for couche in couches:
+            if couche.effect.id == "text_wall":
+                couche.image = "image"  # it follows an image: the portrait
+        doc = Document("composition", "sheet", STORE)
         src = doc.source(
-            ImageParams(),
             SHEET,
-            no_tick,
-            {},
-            [Couche.model_validate(c.model_dump()) for c in example.couches],
-            gallery_code,
+            images={"image": SheetImage(asset=PORTRAIT_FILE.id)},
+            composition=couches,
+            sketch_code=gallery_code,
         )
         return drawing_lines(src.drawing), (0.0, 0.0, *SHEET)
 
@@ -170,16 +179,15 @@ def example_job(index: int, image: Image.Image) -> Job:
 
 
 def jobs() -> dict[str, Job]:
-    image = portrait()
     out: dict[str, Job] = {}
     for tid in GENERATORS:
-        out[f"techniques/{tid}"] = technique_job(tid, image)
+        out[f"techniques/{tid}"] = technique_job(tid)
     for eid in EFFECTS:
         out[f"effects/{eid}"] = effect_job(eid)
     for mid in MODIFIERS:
         out[f"modifiers/{mid}"] = modifier_job(mid)
     for index in range(len(EXAMPLES)):
-        out[f"examples/{index}"] = example_job(index, image)
+        out[f"examples/{index}"] = example_job(index)
     return out
 
 

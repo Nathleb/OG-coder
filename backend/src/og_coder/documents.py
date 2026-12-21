@@ -1,43 +1,46 @@
-"""Imported documents and the steps before cleanup, cached by step (ARC-2).
+"""An open document and the steps before cleanup, cached by step (ARC-2).
 
-A vector document (SVG, G-code) is already a drawing. An image document goes through
-preprocessing, then its couches (CMP-7): each Gris tracé couche of the image runs its
-techniques on the grey image, in its zone, each technique's lines cached on its own
-settings, so a change of placement or cleanup reruns none. A sketch document runs a Python
-file, read again at each computation so an edited file applies (GNR-2), with an optional
-image (GNR-4). Both stack couches of effects (CMP-1).
+A document is a sheet of couches (CMP-1): each one draws its image, a computed effect, a
+sketch or the lines of a file, whatever the others draw. A Gris tracé couche of an image runs
+its techniques on the pixels of that image, in its zone, each technique's lines cached on its
+own settings; every couche's drawing is cached too, so a change of one couche, of the
+placement or of the cleanup reruns nothing else. A sketch document is a sheet that also has a
+Python file of its own, read again at each computation so an edited file applies (GNR-2).
 """
 
 from __future__ import annotations
 
 import hashlib
-import json
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal, NamedTuple
 
 import numpy as np
-from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
 
+from .assets import Asset, AssetStore
 from .cache import Lru
 from .cleanup import (
     PLACEMENT_FIELDS,
     CleanupParams,
     CleanupResult,
     Frame,
-    placement,
+    Transform,
+    placed_by,
     run_cleanup,
 )
-from .colors import dominant_colors, nearest_color, to_lab
 from .compose import (
+    DRAWING,
     FIELD,
+    IMAGE_KEY,
     SELF,
     SKETCH_PREFIX,
     Couche,
     Drawn,
     Parts,
+    SheetImage,
+    Step,
     compose,
     couche_rng,
     draws_image,
@@ -45,9 +48,11 @@ from .compose import (
 )
 from .effects import EFFECTS, FIELD_STEP, Effect, Keep, draw_field
 from .generators import GeneratorChoice, ParamSpec, ParamValue, clamp_values
-from .image import ImageParams, fill_transparent, frame, opaque, preprocess, to_jpeg, to_png
+from .image import ImageParams
 from .lineops import grid_region
-from .model import Drawing, Line
+from .model import Drawing, LayerPen, Line
+from .picture import Picture
+from .picture import make_key as _key
 from .progress import INTERRUPTIONS, Tick, interruptible, no_tick, time_limit
 from .sketch import (
     LoadedSketch,
@@ -79,26 +84,69 @@ class Pen(BaseModel):
     hidden: bool = Field(False, description="APE-3: left out of the preview, not the export")
 
 
-def image_couches(composition: list[Couche] | None) -> list[Couche]:
-    """CMP-7: the couches of an image; without any yet, one Gris tracé couche of its image."""
-    if composition is not None:
-        return composition
-    return [image_couche("image", "Calque 1", 1)]
+# --- what a file starts as ---------------------------------------------------------------------
+
+IMAGE_START = 90.0  # %, the size of a new image: some white around it on the sheet
+EDGE = 10.0  # mm, the margin left around a file larger than the sheet
 
 
-def _colors(couches: list[Couche]) -> list[str]:
-    """GEN-12: the colours of the couches, each keeping the pixels nearest its own."""
+class Start(BaseModel):
+    """CMP-7: the couches a document opens with, or those of a file added to it."""
+
+    images: dict[str, SheetImage] = Field(default_factory=dict)
+    composition: list[Couche] = Field(default_factory=list)
+
+
+def drawing_couche(uid: str, name: str, asset_id: str | None) -> Couche:
+    """A couche of the lines of a file (CMP-9), or an empty one to draw on by hand."""
+    return Couche(uid=uid, name=name, effect=Step(id=DRAWING), asset=asset_id)
+
+
+def _centre(f: Frame) -> complex:
+    return complex((f[0] + f[2]) / 2, (f[1] + f[3]) / 2)
+
+
+def start_with(asset: Asset, store: AssetStore, sheet: tuple[float, float]) -> Start:
+    """The couche of a file: an image traced by one technique; the lines of an SVG or a
+    G-code where the file puts them, brought back inside the sheet when they leave it."""
+    name = Path(asset.name).stem[:60]
+    if asset.kind == "image":
+        couche = image_couche("image", name, 1).model_copy(update={"scale": IMAGE_START})
+        return Start(
+            images={IMAGE_KEY: SheetImage(asset=asset.id, name=asset.name)}, composition=[couche]
+        )
+    couche = drawing_couche("drawing", name, asset.id)
+    drawing = store.drawing(asset.id)
+    if len(drawing.layers) == 1:  # one layer: on the pen of its couche, like an image's
+        couche.pen = 1
+    b = drawing.bounds()
+    if b is not None and (b[0] < 0 or b[1] < 0 or b[2] > sheet[0] or b[3] > sheet[1]):
+        room = [max(s - 2 * EDGE, 1.0) for s in sheet]
+        k = min(1.0, room[0] / max(b[2] - b[0], 1e-9), room[1] / max(b[3] - b[1], 1e-9))
+        shift = complex(sheet[0] / 2, sheet[1] / 2) - _centre(b)
+        couche.scale = max(round(k * 100, 2), 0.01)
+        couche.dx, couche.dy = round(shift.real, 2), round(-shift.imag, 2)
+        couche = Couche.model_validate(couche.model_dump())  # its bounds checked
+    return Start(composition=[couche])
+
+
+# --- the settings of a computation ----------------------------------------------------------------
+
+
+def _colors(couches: list[Couche], image: str | None) -> list[str]:
+    """GEN-12: the colours of the couches of an image, each keeping the pixels nearest its
+    own."""
     return list(
         dict.fromkeys(
             c.trace.color.lower()
             for c in couches
-            if c.effect.id == FIELD and c.trace is not None and c.trace.color
+            if c.effect.id == FIELD and c.image == image and c.trace is not None and c.trace.color
         )
     )
 
 
 class Shading(NamedTuple):
-    """How a Gris tracé couche of the image reads it: inside a margin, mm, its grey's
+    """How a Gris tracé couche of an image reads it: inside a margin, mm, its grey's
     contrast and inversion (CMP-6)."""
 
     margin: float
@@ -112,13 +160,25 @@ def _shading(couche: Couche) -> Shading:
 
 
 @dataclass
+class PlacedImage:
+    """An image as the preview shows it under the lines of a couche."""
+
+    couche: str  # uid
+    image: str  # its key in the document's images
+    asset: str
+    key: str  # of its processed grey
+    rect: Frame  # where it lies, mm, before the couche's own place
+    transform: Transform  # the couche's
+
+
+@dataclass
 class Source:
     """What the cleanup starts from, in mm before placement."""
 
     drawing: Drawing
-    frame: Frame | None  # the area that placement fits and scales: the image, if any
-    image_key: str | None = None
-    image_rect: Frame | None = None  # where the image lies, if not on the frame (sketches)
+    frame: Frame  # the sheet: what leaves it is cut (PLA-3)
+    content: Frame | None = None  # what fitting puts inside the margins; None: the frame
+    images: list[PlacedImage] = field(default_factory=list)
     couches: Parts = field(default_factory=dict)  # CMP-8: each couche's lines, to drag it
 
 
@@ -140,17 +200,17 @@ def _px_settings(choices: list[GeneratorChoice]) -> list[tuple[GeneratorChoice, 
     return out
 
 
-def draft_settings(image: ImageParams, couches: list[Couche]) -> tuple[ImageParams, list[Couche]]:
-    """The settings of a quick preview (ARC-7): the image at DRAFT_RESOLUTION, and every
-    setting in pixels of the couches that draw the image scaled with it, so the drawing keeps
-    its density in mm, with less detail. The image stays larger when a setting would leave
-    its bounds (a radius of one pixel)."""
+def _draft_image(
+    image: ImageParams, traces: dict[str, Trace]
+) -> tuple[ImageParams, dict[str, Trace]] | None:
+    """An image at DRAFT_RESOLUTION and the traces of its couches, by uid, their settings in
+    pixels scaled with it, so the drawing keeps its density in mm with less detail. The image
+    stays larger when a setting would leave its bounds (a radius of one pixel); None when a
+    draft is not worth it, or would not look like the full size."""
     k = DRAFT_RESOLUTION / image.resolution
-    traced = {id(c) for c in couches if draws_image(c) and c.trace is not None}
-    choices = [g for c in couches if id(c) in traced and c.trace for g in c.trace.generators]
-    gens = [GENERATORS.get(c.id) for c in choices]
-    if any(g is not None and not g.draft for g in gens):
-        return image, couches
+    choices = [g for t in traces.values() for g in t.generators]
+    if any(g is not None and not g.draft for g in (GENERATORS.get(c.id) for c in choices)):
+        return None
     found = _px_settings(choices)
     for _, spec, value in found:
         power = _PX_SCALE[spec.unit]
@@ -158,39 +218,56 @@ def draft_settings(image: ImageParams, couches: list[Couche]) -> tuple[ImagePara
             k = max(k, (spec.min / value) ** (1 / power))
         if power < 0 and spec.max and value > 0:
             k = max(k, value / spec.max)
-    if k >= 0.9:  # not worth it
-        return image, couches
+    if k >= 0.9:
+        return None
     scaled: dict[int, dict[str, ParamValue]] = {}
     for choice, spec, value in found:
         v = value * k ** _PX_SCALE[spec.unit]
         params = scaled.setdefault(id(choice), dict(choice.params))
         params[spec.name] = max(1, round(v)) if spec.type == "int" else v
-    out = [
-        c.model_copy(
+    drafted = {
+        uid: t.model_copy(
             update={
-                "trace": c.trace.model_copy(
-                    update={
-                        "generators": [
-                            g.model_copy(update={"params": scaled.get(id(g), g.params)})
-                            for g in c.trace.generators
-                        ]
-                    }
-                )
+                "generators": [
+                    g.model_copy(update={"params": scaled.get(id(g), g.params)})
+                    for g in t.generators
+                ]
             }
         )
-        if id(c) in traced and c.trace is not None
-        else c
-        for c in couches
-    ]
-    resolution = max(200, round(image.resolution * k))
-    return image.model_copy(update={"resolution": resolution, "blur": image.blur * k}), out
+        for uid, t in traces.items()
+    }
+    update = {"resolution": max(200, round(image.resolution * k)), "blur": image.blur * k}
+    return image.model_copy(update=update), drafted
 
 
-def _key(*parts: object) -> str:
-    raw = json.dumps(
-        [p.model_dump() if isinstance(p, BaseModel) else p for p in parts], sort_keys=True
-    )
-    return hashlib.sha1(raw.encode()).hexdigest()[:16]
+DRAFT_KEY = "~aperçu"  # ends the key of an image at the size of a quick preview
+
+
+def draft_settings(
+    images: dict[str, SheetImage], couches: list[Couche]
+) -> tuple[dict[str, SheetImage], list[Couche]]:
+    """The settings of a quick preview (ARC-7): the couches that trace an image do it on a
+    smaller one; the others read the images as they are. The same objects when nothing is
+    worth drafting."""
+    out = {c.uid: c for c in couches}
+    all_images = dict(images)
+    for key, image in images.items():
+        traces = {
+            c.uid: c.trace
+            for c in couches
+            if c.visible and c.image == key and draws_image(c) and c.trace is not None
+        }
+        done = _draft_image(image.params, traces) if traces else None
+        if done is None:
+            continue
+        params, drafted = done
+        all_images[key + DRAFT_KEY] = image.model_copy(update={"params": params})
+        for uid, trace in drafted.items():
+            update = {"trace": trace, "image": key + DRAFT_KEY}
+            out[uid] = out[uid].model_copy(update=update)
+    if len(all_images) == len(images):
+        return images, couches
+    return all_images, [out[c.uid] for c in couches]
 
 
 # the user's code may loop forever: loading a sketch and drawing it have a time limit, and
@@ -207,10 +284,6 @@ def load_with_limit(code: str, name: str) -> LoadedSketch:
         raise SketchError(
             f"le chargement dépasse {LOAD_SECONDS:.0f} s : une boucle sans fin hors de draw ?"
         ) from None
-
-
-def _run(sketch: LoadedSketch, values: dict[str, ParamValue], sheet: Sheet, name: str) -> Drawing:
-    return _limited(lambda: run_sketch(sketch, values, sheet, name))
 
 
 def _limited[T](job: Callable[[], T]) -> T:
@@ -231,47 +304,66 @@ def _no_sketches(name: str) -> bytes:
 
 
 @dataclass
+class _Shown:
+    """An image on the sheet: as large as the sheet lets it be, at its centre."""
+
+    picture: Picture
+    params: ImageParams
+    gray: np.ndarray
+    gray_key: str
+    rect: Frame
+    mm_per_px: float
+    colors: list[str]  # GEN-12: the colours of its couches
+
+    @property
+    def key(self) -> list[object]:
+        """What the drawing of a couche that reads it depends on."""
+        return [self.picture.id, self.gray_key, self.colors]
+
+
+def _image_rect(gray: np.ndarray, sheet: tuple[float, float]) -> tuple[Frame, float]:
+    h, w = gray.shape
+    k = min(sheet[0] / w, sheet[1] / h)
+    x0, y0 = (sheet[0] - w * k) / 2, (sheet[1] - h * k) / 2
+    return (x0, y0, x0 + w * k, y0 + h * k), k
+
+
+@dataclass
 class _Ctx:
     """What the couches of one computation share: the sheet they draw on, in mm, and the
-    image on it."""
+    images on it."""
 
     sheet: tuple[float, float]
-    image: ImageParams
-    gray: np.ndarray | None  # the grey image
-    rect: Frame | None  # where it lies on the sheet
-    image_key: str | None
-    seed: int  # the seed of the sketch, or of the image (1)
+    images: dict[str, _Shown]
+    seed: int
     sketch_code: SketchCode
-    colors: list[str]  # GEN-12: the colours of the couches
     paper: float  # the size on paper of one mm of the sheet, placement included
-    mm_per_px: float = 1.0  # an image's pixel on the sheet
     sketch: tuple[str, LoadedSketch] | None = None  # the open sketch and its version
     values: dict[str, ParamValue] = field(default_factory=dict)  # its settings
 
-    def new_sheet(self) -> Sheet:
-        return Sheet(self.sheet[0], self.sheet[1], self.gray, self.rect)
+    def image(self, couche: Couche) -> _Shown | None:
+        return self.images.get(couche.image) if couche.image else None
+
+    def on_paper(self, couche: Couche) -> float:
+        """The size on paper of one mm of the couche, for the settings in mm (a pen width)."""
+        return self.paper * couche.scale / 100
+
+    def new_sheet(self, shown: _Shown | None) -> Sheet:
+        if shown is None:
+            return Sheet(*self.sheet)
+        return Sheet(*self.sheet, shown.gray, shown.rect)
 
 
 @dataclass
 class Document:
     name: str
-    kind: Literal["svg", "gcode", "image", "sketch"]
-    data: bytes  # the imported file, copied into a project when saved
-    drawing: Drawing | None = None  # vector documents
-    image: Image.Image | None = None  # image documents, RGB; the image given to a sketch
-    # ENT-1: an image document with transparency, RGBA; its transparent pixels are out of
-    # the drawing (`image` keeps them white for the colours)
-    transparent: Image.Image | None = None
+    kind: Literal["sheet", "sketch"]
+    assets: AssetStore
+    start: Start = field(default_factory=Start)  # its couches until a request gives its own
+    data: bytes = b""  # a sketch's code as last read
     path: Path | None = None  # sketch documents: the file read at each computation (GNR-2)
-    # a sketch's attached image as given, (file name, bytes): its project keeps a copy
-    image_file: tuple[str, bytes] | None = None
     # every cache below also shares the memory budget of all documents (cache.py)
-    _gray: Lru = field(default_factory=lambda: Lru(CACHE_SIZE))
-    _png: Lru = field(default_factory=lambda: Lru(CACHE_SIZE))
-    # image settings by key, for the original view
-    _params: Lru = field(default_factory=lambda: Lru(CACHE_SIZE))
     _lines: Lru = field(default_factory=lambda: Lru(CACHE_SIZE))
-    _lab: Lru = field(default_factory=lambda: Lru(CACHE_SIZE))  # framed colours and labels
     # loaded sketches and their drawings, and the drawing of each couche (CMP-1)
     _sketch: Lru = field(default_factory=lambda: Lru(64))
     # the last cleanups: another view of the same settings (APE-7) reruns none of them
@@ -280,29 +372,10 @@ class Document:
     # of placement or cleanup recomposes nothing
     _composed: Lru = field(default_factory=lambda: Lru(4))
 
-    def _caches(self) -> list[Lru]:
-        return [
-            self._gray,
-            self._png,
-            self._params,
-            self._lines,
-            self._lab,
-            self._sketch,
-            self._cleaned,
-            self._composed,
-        ]
-
     def release(self) -> None:
         """Empty every cache, their bytes given back to the budget: the document is closed."""
-        for cache in self._caches():
+        for cache in (self._lines, self._sketch, self._cleaned, self._composed):
             cache.release()
-
-    def set_image(self, image: Image.Image | None, file: tuple[str, bytes] | None) -> None:
-        """Attach another image to a sketch (GNR-4); what was computed from the old one goes."""
-        self.image, self.image_file = image, file
-        for cache in self._caches():
-            if cache is not self._cleaned:  # kept by the lines it starts from: still right
-                cache.release()
 
     def cleaned(
         self, src: Source, params: CleanupParams, sheet: tuple[float, float], tick: Tick = no_tick
@@ -318,35 +391,16 @@ class Document:
                 digest.update(b"|")
         # keyed by the placement it gives, not the settings that make it: a setting that
         # leaves the drawing where it is (the margin out of the fit mode) reruns nothing
-        frame = src.frame or src.drawing.bounds()
-        tr = placement(frame, params, sheet) if frame is not None else None
-        where = (
-            None if tr is None else [complex(tr.k).real, complex(tr.k).imag, tr.t.real, tr.t.imag]
-        )
+        tr = placed_by(src.frame, params, sheet, src.content)
+        where = [complex(tr.k).real, complex(tr.k).imag, tr.t.real, tr.t.imag]
         rest = params.model_dump(exclude=PLACEMENT_FIELDS)
         key = _key(digest.hexdigest(), rest, where, list(sheet), src.frame)
         result = self._cleaned.fetch(
-            key, lambda: run_cleanup(src.drawing, params, sheet, src.frame, tick)
+            key,
+            lambda: run_cleanup(src.drawing, params, sheet, src.frame, tick, content=src.content),
         )
         assert isinstance(result, CleanupResult)
         return result
-
-    def gray(self, params: ImageParams, tick: Tick = no_tick) -> tuple[str, np.ndarray]:
-        assert self.image is not None
-        image = self.image if self.transparent is None else self._filled(tick)
-        key = _key(params)
-        self._params.put(key, params)
-        value = self._gray.fetch(key, lambda: preprocess(image, params))
-        assert isinstance(value, np.ndarray)
-        return key, value
-
-    def original(self, key: str) -> bytes | None:
-        """The image as imported, framed like the processed image `key` (PRE-6)."""
-        params, image = self._params.peek(key), self.image
-        if image is None or not isinstance(params, ImageParams):
-            return None
-        value = self._png.fetch("original-" + key, lambda: to_jpeg(frame(image, params)))
-        return value if isinstance(value, bytes) else None
 
     def code(self) -> bytes:
         """A sketch's code as it is on disk now; the last read if the file is gone."""
@@ -364,56 +418,168 @@ class Document:
         assert isinstance(loaded, LoadedSketch)
         return version, loaded
 
-    def _sketch_source(
+    # --- the drawing before cleanup ------------------------------------------------------------
+
+    def resolved(
+        self, images: dict[str, SheetImage] | None, couches: list[Couche] | None
+    ) -> tuple[dict[str, SheetImage], list[Couche] | None]:
+        """The images and couches of a request: those the document opened with when it gives
+        none; an image without a file is the document's own, if it has one."""
+        own = next((i.asset for i in self.start.images.values()), "")
+        given = self.start.images if couches is None and not images else (images or {})
+        bound = {k: i if i.asset else i.model_copy(update={"asset": own}) for k, i in given.items()}
+        if couches is None and self.kind == "sheet":
+            couches = self.start.composition
+        return {k: i for k, i in bound.items() if i.asset}, couches
+
+    def source(
         self,
-        image: ImageParams,
-        values: dict[str, ParamValue],
         sheet: tuple[float, float],
-        tick: Tick,
+        tick: Tick = no_tick,
+        *,
+        images: dict[str, SheetImage] | None = None,
+        sketch: dict[str, ParamValue] | None = None,
         composition: list[Couche] | None = None,
         sketch_code: SketchCode = _no_sketches,
         cleanup: CleanupParams | None = None,
     ) -> Source:
-        version, loaded = self.sketch()
-        image_key, gray, rect = None, None, None
-        if self.image is not None:
-            tick("Pré-traitement de l'image", None)
-            image_key, gray = self.gray(image, tick)
-            h, w = gray.shape
-            k = min(sheet[0] / w, sheet[1] / h)  # the image fills the sheet, centred
-            x0, y0 = (sheet[0] - w * k) / 2, (sheet[1] - h * k) / 2
-            rect = (x0, y0, x0 + w * k, y0 + h * k)
+        """The drawing before cleanup. `cleanup` gives the placement, which the techniques
+        with settings in mm (a pen width) need to know the size of a pixel on paper."""
+        images, couches = self.resolved(images, composition)
         page = (0.0, 0.0, *sheet)
+        if couches is None:
+            return Source(self._sketch_alone(sheet, sketch or {}, tick), page)
+        ctx, content = self._context(sheet, images, couches, sketch, sketch_code, cleanup, tick)
+        drawing, parts = self._compose(couches, ctx, tick)
+        return Source(drawing, page, content, self._placed_images(couches, ctx), parts)
 
-        if composition is None:
-            key = _key(version, values, list(sheet), image_key)
-            drawing = self._sketch.peek(key)
-            if drawing is None:
-                tick(f"Sketch : {self.name}", None)
-                drawing = _run(loaded, values, Sheet(sheet[0], sheet[1], gray, rect), self.name)
-                self._sketch.put(key, drawing)
-            assert isinstance(drawing, Drawing)
-            return Source(drawing, page, image_key, rect)
+    def merged(
+        self,
+        uids: set[str],
+        sheet: tuple[float, float],
+        tick: Tick = no_tick,
+        *,
+        images: dict[str, SheetImage] | None = None,
+        sketch: dict[str, ParamValue] | None = None,
+        composition: list[Couche] | None = None,
+        sketch_code: SketchCode = _no_sketches,
+        cleanup: CleanupParams | None = None,
+    ) -> Drawing:
+        """CMP-9: the lines these couches draw together, where they are on the sheet, before
+        the placement and the cleanup, which still apply to the couche made of them."""
+        images, couches = self.resolved(images, composition)
+        couches = couches or []
+        ctx, _ = self._context(sheet, images, couches, sketch, sketch_code, cleanup, tick)
+        chosen = [(i, c) for i, c in enumerate(couches) if c.uid in uids and c.visible]
+        plans = [self._plan(c, i, ctx, tick)[1] for i, c in chosen]
+        return compose([c for _, c in chosen], sheet, lambda _c, i: plans[i](), tick)
 
+    def _sketch_alone(
+        self, sheet: tuple[float, float], values: dict[str, ParamValue], tick: Tick
+    ) -> Drawing:
+        version, loaded = self.sketch()
+        key = _key(version, values, list(sheet))
+        drawing = self._sketch.peek(key)
+        if drawing is None:
+            tick(f"Sketch : {self.name}", None)
+            drawing = _limited(lambda: run_sketch(loaded, values, Sheet(*sheet), self.name))
+            self._sketch.put(key, drawing)
+        assert isinstance(drawing, Drawing)
+        return drawing
+
+    def _context(
+        self,
+        sheet: tuple[float, float],
+        images: dict[str, SheetImage],
+        couches: list[Couche],
+        values: dict[str, ParamValue] | None,
+        sketch_code: SketchCode,
+        cleanup: CleanupParams | None,
+        tick: Tick,
+    ) -> tuple[_Ctx, Frame | None]:
+        """What the couches share, and what they draw on (`Source.content`)."""
+        shown: dict[str, _Shown] = {}
+        for i, couche in enumerate(couches):
+            name = couche.image
+            if not couche.visible or name is None or name in shown or name not in images:
+                continue
+            tick("Pré-traitement de l'image", None)
+            image = images[name]
+            try:
+                picture = self.assets.picture(image.asset)
+            except KeyError as exc:
+                raise SketchError(
+                    f"couche {i + 1} : image introuvable, {image.name or image.asset}"
+                ) from exc
+            gray_key, gray = picture.gray(image.params, tick)
+            rect, mm_per_px = _image_rect(gray, sheet)
+            shown[name] = _Shown(
+                picture, image.params, gray, gray_key, rect, mm_per_px, _colors(couches, name)
+            )
         ctx = _Ctx(
             sheet=sheet,
-            image=image,
-            gray=gray,
-            rect=rect,
-            image_key=image_key,
+            images=shown,
             seed=seed_value(values),
             sketch_code=sketch_code,
-            colors=_colors(composition),
-            paper=placement(page, cleanup, sheet).scale if cleanup else 1.0,
-            sketch=(version, loaded),
-            values=values,
+            paper=1.0,
+            sketch=self.sketch() if self.kind == "sketch" else None,
+            values=values or {},
         )
-        drawing, parts = self._compose(composition, sheet, ctx, tick)
-        return Source(drawing, page, image_key, rect, parts)
+        content = None
+        if cleanup is not None:
+            content = self._content(couches, ctx) if cleanup.fit else None
+            ctx.paper = placed_by((0.0, 0.0, *sheet), cleanup, sheet, content).scale
+        return ctx, content
 
-    def _compose(
-        self, couches: list[Couche], size: tuple[float, float], ctx: _Ctx, tick: Tick
-    ) -> tuple[Drawing, Parts]:
+    def _content(self, couches: list[Couche], ctx: _Ctx) -> Frame | None:
+        """What the couches draw on: the rectangles of the images and of the files when there
+        is nothing else, or the whole sheet (None) as soon as a couche can draw anywhere."""
+        page = (0.0, 0.0, *ctx.sheet)
+        corners: list[complex] = []
+        for couche in couches:
+            if not couche.visible:
+                continue
+            shown = ctx.image(couche) if draws_image(couche) else None
+            rect: Frame | None = shown.rect if shown else None
+            if couche.effect.id == DRAWING and couche.asset:
+                rect = self._file(couche).bounds()
+            if rect is None or couche.modifiers:
+                return None
+            pivot = _centre(rect) if couche.effect.id == DRAWING else _centre(page)
+            tr = couche.transform(pivot)
+            corners += [tr.apply(complex(x, y)) for x in rect[::2] for y in rect[1::2]]
+        if not corners:
+            return None
+        xs, ys = [c.real for c in corners], [c.imag for c in corners]
+        inside = (
+            max(min(xs), 0.0),
+            max(min(ys), 0.0),
+            min(max(xs), page[2]),
+            min(max(ys), page[3]),
+        )
+        return inside if inside[2] > inside[0] and inside[3] > inside[1] else None
+
+    @staticmethod
+    def _placed_images(couches: list[Couche], ctx: _Ctx) -> list[PlacedImage]:
+        out: list[PlacedImage] = []
+        for couche in reversed(couches):  # the lowest first, as they are drawn
+            shown = ctx.image(couche)
+            if not couche.visible or shown is None or couche.image is None:
+                continue
+            tr = couche.transform(complex(ctx.sheet[0] / 2, ctx.sheet[1] / 2))
+            out.append(
+                PlacedImage(
+                    couche.uid,
+                    couche.image.removesuffix(DRAFT_KEY),
+                    shown.picture.id,
+                    shown.gray_key,
+                    shown.rect,
+                    tr,
+                )
+            )
+        return out
+
+    def _compose(self, couches: list[Couche], ctx: _Ctx, tick: Tick) -> tuple[Drawing, Parts]:
         """The couches composed, cached on what each one's drawing comes from (its plan's
         key), the couches' settings and the sheet."""
         plans = {i: self._plan(c, i, ctx, tick) for i, c in enumerate(couches) if c.visible}
@@ -421,16 +587,35 @@ class Document:
             "composed",
             [plans[i][0] for i in sorted(plans)],
             [c.model_dump() for c in couches],
-            list(size),
+            list(ctx.sheet),
         )
         hit = self._composed.peek(key)
         if hit is None:
             parts: Parts = {}
-            drawing = compose(couches, size, lambda c, i: plans[i][1](), tick, parts)
+            drawing = compose(couches, ctx.sheet, lambda c, i: plans[i][1](), tick, parts)
             hit = (drawing, parts)
             self._composed.put(key, hit)
         assert isinstance(hit, tuple)
         return hit
+
+    def _file(self, couche: Couche) -> Drawing:
+        """The lines of a drawing couche (CMP-9), none for a couche drawn by hand."""
+        return self.assets.drawing(couche.asset) if couche.asset else Drawing([])
+
+    def _file_drawn(self, couche: Couche, index: int) -> Drawn:
+        try:
+            drawing = self._file(couche)
+        except KeyError as exc:
+            raise SketchError(f"couche {index + 1} : dessin introuvable") from exc
+        bounds = drawing.bounds()
+        return Drawn(
+            layers={la.id: la.lines for la in drawing.layers},
+            names={la.id: la.name for la in drawing.layers},
+            region=None,
+            pens={la.id: LayerPen(la.servo, la.feed) for la in drawing.layers},
+            colors={la.id: la.color for la in drawing.layers if la.color},
+            pivot=None if bounds is None else _centre(bounds),
+        )
 
     def _plan(
         self, couche: Couche, index: int, ctx: _Ctx, tick: Tick
@@ -438,9 +623,12 @@ class Document:
         """The key of everything one couche's drawing comes from, and how to draw it
         (cached on that key; an image's techniques cache their own lines)."""
         eff = couche.effect
-        if self.kind == "image" and draws_image(couche):
-            return self._image_trace_key(couche, ctx), lambda: self._image_trace(
-                couche, index, ctx, tick
+        shown = ctx.image(couche)
+        if eff.id == DRAWING:
+            return f"file-{couche.asset}", lambda: self._file_drawn(couche, index)
+        if shown is not None and draws_image(couche):
+            return self._image_trace_key(couche, ctx, shown), lambda: self._image_trace(
+                couche, index, ctx, shown, tick
             )
         extra: object = None
         params: dict[str, ParamValue]
@@ -450,7 +638,7 @@ class Document:
             code_key, loaded = ctx.sketch
             params = sketch_values(loaded, ctx.values)
             own = np.random.default_rng(ctx.seed)
-            run = lambda: self._draw_sketch(loaded, params, own, ctx.new_sheet(), self.name)  # noqa: E731
+            run = lambda: self._draw_sketch(loaded, params, own, ctx.new_sheet(shown), self.name)  # noqa: E731
         elif eff.id.startswith(SKETCH_PREFIX):
             name = eff.id[len(SKETCH_PREFIX) :]
             try:
@@ -465,7 +653,7 @@ class Document:
             assert isinstance(other, LoadedSketch)
             rng = couche_rng(ctx.seed, couche)
             params = sketch_values(other, eff.params)
-            run = lambda: self._draw_sketch(other, params, rng, ctx.new_sheet(), name)  # noqa: E731
+            run = lambda: self._draw_sketch(other, params, rng, ctx.new_sheet(shown), name)  # noqa: E731
         else:
             effect = EFFECTS.get(eff.id)
             if effect is None:
@@ -475,11 +663,11 @@ class Document:
             rng = couche_rng(ctx.seed, couche)
             if eff.id == FIELD:
                 trace = couche.trace or Trace()
-                keep = self._keep(ctx, trace.color)
-                extra = self._trace_key(trace, ctx, FIELD_STEP * ctx.paper)
-                run = lambda: self._draw_trace(effect, params, rng, ctx, trace, keep)  # noqa: E731
+                paper = ctx.on_paper(couche)
+                extra = self._trace_key(trace, FIELD_STEP * paper)
+                run = lambda: self._draw_trace(effect, params, rng, ctx, trace, shown, paper)  # noqa: E731
             else:
-                run = lambda: self._draw_effect(effect, params, rng, ctx.new_sheet())  # noqa: E731
+                run = lambda: self._draw_effect(effect, params, rng, ctx.new_sheet(shown))  # noqa: E731
         key = _key(
             "couche",
             eff.id,
@@ -489,7 +677,7 @@ class Document:
             couche.seed,
             couche.uid,
             list(ctx.sheet),
-            ctx.image_key,
+            shown.key if shown else None,
             extra,
         )
 
@@ -508,7 +696,7 @@ class Document:
         return key, draw
 
     @staticmethod
-    def _trace_key(trace: Trace, ctx: _Ctx, mm_per_px: float) -> object:
+    def _trace_key(trace: Trace, mm_per_px: float) -> object:
         """What the lines of a Gris tracé couche depend on, beyond its effect's settings."""
         techniques = [
             [c.id, GENERATORS[c.id].values(c.params, round(mm_per_px, 9))]
@@ -517,7 +705,7 @@ class Document:
             for c in trace.generators
         ]
         color = trace.color.lower() if trace.color else None
-        return [trace.darker_than, trace.lighter_than, color, ctx.colors, techniques]
+        return [trace.darker_than, trace.lighter_than, color, techniques]
 
     def _draw_trace(
         self,
@@ -526,38 +714,32 @@ class Document:
         rng: np.random.Generator,
         ctx: _Ctx,
         trace: Trace,
-        keep: Keep | None,
+        shown: _Shown | None,
+        paper: float,
     ) -> Drawn:
-        """CMP-6: a Gris tracé couche on a grid of the sheet (a computed grey, or the image of
-        a sketch)."""
-        sheet = ctx.new_sheet()
+        """CMP-6: a Gris tracé couche of a computed grey, on a grid of the sheet."""
+        sheet = ctx.new_sheet(shown)
+        keep = self._keep(shown, trace.color) if shown else None
         try:
-            draw_field(sheet, values, rng, trace, keep, ctx.paper)
+            draw_field(sheet, values, rng, trace, keep, paper)
         except Exception as exc:
             raise SketchError(f"{effect.name} : {type(exc).__name__}: {exc}") from exc
-        return Drawn(
-            dict(sheet._layers),
-            dict(sheet._names),
-            sheet.region,
-            sheet.solid,
-            dict(sheet._pens),
-            trace.color,
-        )
+        colors = dict.fromkeys(sheet._layers, trace.color) if trace.color else {}
+        return replace(_drawn(sheet), colors=colors)
 
-    def _keep(self, ctx: _Ctx, color: str | None) -> Keep | None:
-        """The points of the sheet a Gris tracé couche keeps by the image: those nearest its
+    @staticmethod
+    def _keep(shown: _Shown, color: str | None) -> Keep | None:
+        """The points of the sheet a Gris tracé couche keeps by its image: those nearest its
         colour (GEN-12) and opaque (ENT-1). Off the image, a colour keeps nothing."""
-        if self.image is None or ctx.rect is None:
-            return None
-        mask = self.inside(ctx.image)
+        mask = shown.picture.inside(shown.params)
         if color:
-            labels = self._color_labels(ctx.image, ctx.colors)
-            mine = labels == ctx.colors.index(color.lower())
+            labels = shown.picture.color_labels(shown.params, shown.colors)
+            mine = labels == shown.colors.index(color.lower())
             mask = mine if mask is None else mine & mask
         if mask is None:
             return None
         kept, off = mask, not color
-        x0, y0, x1, y1 = ctx.rect
+        x0, y0, x1, y1 = shown.rect
         h, w = kept.shape
 
         def keep(xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
@@ -584,9 +766,7 @@ class Document:
             raise
         except BaseException as exc:  # SystemExit, KeyboardInterrupt too: the sketch's own
             raise sketch_error(exc, name) from exc
-        return Drawn(
-            dict(sheet._layers), dict(sheet._names), sheet.region, sheet.solid, dict(sheet._pens)
-        )
+        return _drawn(sheet)
 
     @staticmethod
     def _draw_effect(
@@ -596,164 +776,64 @@ class Document:
             effect.draw(sheet, values, rng)
         except Exception as exc:
             raise SketchError(f"{effect.name} : {type(exc).__name__}: {exc}") from exc
-        return Drawn(
-            dict(sheet._layers), dict(sheet._names), sheet.region, sheet.solid, dict(sheet._pens)
-        )
+        return _drawn(sheet)
 
-    def lab(self, params: ImageParams) -> np.ndarray:
-        """The framed image in CIELAB, at the working resolution (GEN-12)."""
-        assert self.image is not None
-        image = self.image
-        value = self._lab.fetch(
-            "lab-" + _key(params), lambda: to_lab(np.asarray(frame(image, params)))
-        )
-        assert isinstance(value, np.ndarray)
-        return value
+    # --- the couches of an image -----------------------------------------------------------------
 
-    def palette(self, params: ImageParams, count: int) -> list[str]:
-        """GEN-12: the dominant colours of the framed image, paper excluded."""
-        return dominant_colors(self.lab(params), count)
-
-    def _color_labels(self, params: ImageParams, colors: list[str]) -> np.ndarray:
-        value = self._lab.fetch(
-            "labels-" + _key(params, colors), lambda: nearest_color(self.lab(params), colors)
-        )
-        assert isinstance(value, np.ndarray)
-        return value
-
-    def _filled(self, tick: Tick = no_tick) -> Image.Image:
-        assert self.transparent is not None
-        image = self.transparent
-        value = self._gray.fetch("filled", lambda: fill_transparent(image, tick))
-        assert isinstance(value, Image.Image)
-        return value
-
-    def inside(self, params: ImageParams) -> np.ndarray | None:
-        """ENT-1: the pixels in the drawing, or None when the image is opaque."""
-        image = self.transparent
-        if image is None:
-            return None
-        value = self._gray.fetch("inside-" + _key(params), lambda: opaque(image, params))
-        assert isinstance(value, np.ndarray)
-        return value
-
-    def png(self, key: str) -> bytes | None:
-        cached = self._png.peek(key)
-        if isinstance(cached, bytes):
-            return cached
-        gray = self._gray.peek(key)
-        if not isinstance(gray, np.ndarray):
-            return None
-        params = self._params.peek(key)
-        inside = self.inside(params) if isinstance(params, ImageParams) else None
-        value = self._png.fetch(key, lambda: to_png(gray, inside))
-        return value if isinstance(value, bytes) else None
-
-    def source(
-        self,
-        image: ImageParams,
-        sheet: tuple[float, float],
-        tick: Tick = no_tick,
-        sketch: dict[str, ParamValue] | None = None,
-        composition: list[Couche] | None = None,
-        sketch_code: SketchCode = _no_sketches,
-        cleanup: CleanupParams | None = None,
-    ) -> Source:
-        """The drawing before cleanup. `cleanup` gives the placement, which the techniques
-        with settings in mm (a pen width) need to know the size of a pixel on paper."""
-        if self.drawing is not None:
-            return Source(self.drawing, None)
-        if self.kind == "sketch":
-            return self._sketch_source(
-                image, sketch or {}, sheet, tick, composition, sketch_code, cleanup
-            )
-        tick("Pré-traitement de l'image", None)
-        image_key, gray = self.gray(image, tick)
-        # pixels to mm: the image fills the sheet before placement, and its couches draw on it
-        h, w = gray.shape
-        mm_per_px = min(sheet[0] / w, sheet[1] / h)
-        size = (w * mm_per_px, h * mm_per_px)
-        image_frame = (0.0, 0.0, *size)
-        couches = image_couches(composition)
-        ctx = _Ctx(
-            sheet=size,
-            image=image,
-            gray=gray,
-            rect=image_frame,
-            image_key=image_key,
-            seed=seed_value(sketch),
-            sketch_code=sketch_code,
-            colors=_colors(couches),
-            paper=placement(image_frame, cleanup, sheet).scale if cleanup else 1.0,
-            mm_per_px=mm_per_px,
-        )
-        drawing, parts = self._compose(couches, size, ctx, tick)
-        return Source(drawing, image_frame, image_key, None, parts)
-
-    def _image_trace_key(self, couche: Couche, ctx: _Ctx) -> str:
-        """What a Gris tracé couche of the image is drawn from: the keys of its techniques'
+    def _image_trace_key(self, couche: Couche, ctx: _Ctx, shown: _Shown) -> str:
+        """What a Gris tracé couche of an image is drawn from: the keys of its techniques'
         lines (image settings, zone, colours, pixel on paper), and the pixel on the sheet."""
         trace = couche.trace or Trace()
         shading = _shading(couche)
-        on_paper = ctx.mm_per_px * ctx.paper
+        on_paper = shown.mm_per_px * ctx.on_paper(couche)
         lines = [
-            self._lines_key(ctx.image, trace, ctx.colors, c, on_paper, shading)[0]
+            self._lines_key(shown, trace, c, on_paper, shading)[0]
             for c in trace.generators
             if c.id in GENERATORS  # an unknown one fails when drawn
         ]
-        return _key("image-trace", ctx.image_key, ctx.image, ctx.mm_per_px, ctx.colors, lines)
+        return _key("image-trace", shown.key, shown.mm_per_px, list(shown.rect), lines)
 
-    def _image_trace(self, couche: Couche, index: int, ctx: _Ctx, tick: Tick) -> Drawn:
-        """CMP-7: a Gris tracé couche of the image of an image document, drawn on its pixels;
-        each technique's lines are cached on their own, so placement and cleanup rerun none."""
+    def _image_trace(
+        self, couche: Couche, index: int, ctx: _Ctx, shown: _Shown, tick: Tick
+    ) -> Drawn:
+        """CMP-7: a Gris tracé couche of an image, drawn on its pixels; each technique's lines
+        are cached on their own, so placement and cleanup rerun none."""
         trace = couche.trace or Trace()
         shading = _shading(couche)
-        gray = self._shaded(ctx, shading)
-        on_paper = ctx.mm_per_px * ctx.paper
+        gray = shown.picture.shaded(shown.params, shading.contrast, shading.invert)
+        on_paper = shown.mm_per_px * ctx.on_paper(couche)
         label = couche.name or f"Couche {index + 1}"
         lines: list[Line] = []
         for choice in trace.generators:
-            lines += self._generate(ctx, gray, trace, choice, shading, on_paper, label, tick)
-        k = ctx.mm_per_px
+            lines += self._generate(shown, gray, trace, choice, shading, on_paper, label, tick)
+        k, x0, y0 = shown.mm_per_px, shown.rect[0], shown.rect[1]
+        origin = complex(x0, y0)
         mask: list[np.ndarray] = []
 
         def region(z: np.ndarray) -> np.ndarray:  # the zone, worked out when a mode asks
             if not mask:
-                mask.append(self._mask(ctx, gray, trace, shading.margin))
-            return grid_region(mask[0], k)(z)
+                mask.append(self._mask(shown, gray, trace, shading.margin))
+            return grid_region(mask[0], k, (x0, y0))(z)
 
         names = {1: couche.name} if couche.name else {}
-        return Drawn({1: [ln * k for ln in lines]}, names, region, color=trace.color)
+        colors = {1: trace.color} if trace.color else {}
+        placed = [ln * k + origin for ln in lines] if origin else [ln * k for ln in lines]
+        return Drawn({1: placed}, names, region, colors=colors)
 
-    def _shaded(self, ctx: _Ctx, shading: Shading) -> np.ndarray:
-        """The grey image with a couche's contrast and inversion; as it is without them."""
-        assert ctx.gray is not None
-        gray = ctx.gray
-        if shading.contrast == 1.0 and not shading.invert:
-            return gray
-
-        def make() -> np.ndarray:
-            g = np.clip(0.5 + (gray - 0.5) * shading.contrast, 0.0, 1.0)
-            return np.asarray(1.0 - g if shading.invert else g, dtype=np.float32)
-
-        key = f"shaded-{ctx.image_key}-{shading.contrast}-{shading.invert}"
-        value = self._gray.fetch(key, make)
-        assert isinstance(value, np.ndarray)
-        return value
-
-    def _mask(self, ctx: _Ctx, gray: np.ndarray, trace: Trace, margin: float) -> np.ndarray:
+    @staticmethod
+    def _mask(shown: _Shown, gray: np.ndarray, trace: Trace, margin: float) -> np.ndarray:
         """The pixels of the image a couche draws: its zone of grey (GEN-4), its colour
         (GEN-12), opaque (ENT-1), inside its margin."""
         mask = trace.zone(gray)
         if trace.color:
-            labels = self._color_labels(ctx.image, ctx.colors)
-            mask &= labels == ctx.colors.index(trace.color.lower())
-        inside = self.inside(ctx.image)
+            labels = shown.picture.color_labels(shown.params, shown.colors)
+            mask &= labels == shown.colors.index(trace.color.lower())
+        inside = shown.picture.inside(shown.params)
         if inside is not None:
             mask &= inside
         if margin > 0:
             h, w = mask.shape
-            k = ctx.mm_per_px
+            k = shown.mm_per_px
             xs, ys = (np.arange(w) + 0.5) * k, (np.arange(h) + 0.5) * k
             cols = (xs >= margin) & (xs <= w * k - margin)
             rows = (ys >= margin) & (ys <= h * k - margin)
@@ -762,61 +842,59 @@ class Document:
 
     @staticmethod
     def _lines_key(
-        image: ImageParams,
-        trace: Trace,
-        colors: list[str],
-        choice: GeneratorChoice,
-        mm_per_px: float,
-        shading: Shading,
+        shown: _Shown, trace: Trace, choice: GeneratorChoice, mm_per_px: float, shading: Shading
     ) -> tuple[str, dict[str, ParamValue]]:
         """The cache key of a technique's lines, and its values."""
         gen = GENERATORS[choice.id]
         values = gen.values(choice.params, round(mm_per_px, 9))
-        zone = [trace.darker_than, trace.lighter_than]
-        color = trace.color.lower() if trace.color else None
         extra = {
             "generator": choice.id,
-            "zone": zone,
-            "color": color,
-            "colors": colors,
+            "zone": [trace.darker_than, trace.lighter_than],
+            "color": trace.color.lower() if trace.color else None,
             "margin": shading.margin,
             "shade": [shading.contrast, shading.invert],
         }
-        return _key(image, values, extra), values
+        return _key(shown.key, values, extra), values
 
     def computed(
         self,
-        image: ImageParams,
-        composition: list[Couche] | None,
+        images: dict[str, SheetImage],
+        couches: list[Couche],
         sheet: tuple[float, float],
         cleanup: CleanupParams | None = None,
     ) -> bool:
-        """Whether every technique of the couches that draw an image document's image already
-        has its lines in the cache, so that computing it again costs nothing."""
-        gray = self._gray.peek(_key(image))
-        if not isinstance(gray, np.ndarray):
-            return False
-        h, w = gray.shape
-        mm_per_px = min(sheet[0] / w, sheet[1] / h)
-        image_frame = (0.0, 0.0, w * mm_per_px, h * mm_per_px)
-        on_paper = mm_per_px * (placement(image_frame, cleanup, sheet).scale if cleanup else 1.0)
-        couches = image_couches(composition)
-        colors = _colors(couches)
-        for couche in couches:
-            if not (couche.visible and draws_image(couche)):
-                continue
+        """Whether every technique of the couches that trace an image already has its lines in
+        the cache at full size, so that computing them again costs nothing."""
+        tracing = [c for c in couches if c.visible and draws_image(c) and c.image in images]
+        for image in {c.image for c in tracing if c.image}:
+            try:
+                picture = self.assets.picture(images[image].asset)
+            except KeyError:
+                return False
+            if picture.known(images[image].params) is None:
+                return False
+        ctx, _ = self._context(sheet, images, tracing, None, _no_sketches, None, no_tick)
+        if cleanup is not None:
+            # the fit depends on every couche, not on the ones that trace an image only
+            content = self._content(couches, ctx) if cleanup.fit else None
+            ctx.paper = placed_by((0.0, 0.0, *sheet), cleanup, sheet, content).scale
+        for couche in tracing:
+            shown = ctx.image(couche)
             trace = couche.trace or Trace()
+            if shown is None:
+                return False
+            on_paper = shown.mm_per_px * ctx.on_paper(couche)
             for choice in trace.generators:
                 if choice.id not in GENERATORS:
                     return False
-                key, _ = self._lines_key(image, trace, colors, choice, on_paper, _shading(couche))
+                key, _ = self._lines_key(shown, trace, choice, on_paper, _shading(couche))
                 if self._lines.peek(key) is None:
                     return False
         return True
 
     def _generate(
         self,
-        ctx: _Ctx,
+        shown: _Shown,
         gray: np.ndarray,
         trace: Trace,
         choice: GeneratorChoice,
@@ -828,13 +906,19 @@ class Document:
         gen = GENERATORS.get(choice.id)
         if gen is None:
             raise KeyError(f"Générateur inconnu : {choice.id}")
-        key, values = self._lines_key(ctx.image, trace, ctx.colors, choice, on_paper, shading)
+        key, values = self._lines_key(shown, trace, choice, on_paper, shading)
         cached = self._lines.peek(key)
         if cached is None:
             tick(f"{label} : {gen.spec.name}", None)
-            mask = self._mask(ctx, gray, trace, shading.margin)
+            mask = self._mask(shown, gray, trace, shading.margin)
             with interruptible():  # a technique has few ticks: a cancel stops it anyway
                 cached = gen.run(gray, mask, values)
             self._lines.put(key, cached)
         assert isinstance(cached, list)
         return cached
+
+
+def _drawn(sheet: Sheet) -> Drawn:
+    return Drawn(
+        dict(sheet._layers), dict(sheet._names), sheet.region, sheet.solid, dict(sheet._pens)
+    )

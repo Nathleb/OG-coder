@@ -1,38 +1,52 @@
 """Projects (PRJ-1, PRJ-5) and presets (PRJ-2).
 
-A project is a readable folder: `project.json` with every setting, a copy of
-the input file (`entree.<ext>`, so no input name can clash with the thumbnail or
-the attached image) and a thumbnail of the preview. Presets are named settings of an
-image, saved by the user next to the profiles.
+A project is a readable folder: `project.json` with every setting, `fichiers/` with a copy of
+each file its couches draw (images, SVG, G-code, merged couches), the code of a sketch project
+(`entree.py`) and a thumbnail of the preview. Presets are named settings, saved by the user
+next to the profiles.
 
-An image saved with layers (before CMP-7) is converted when read: each layer becomes a
-Gris tracé couche of the image, in mode draw, in the same order, on its own output layer
-with the same id and name, its pen kept.
+Older settings are converted when read: the layers of an image become Gris tracé couches
+(`image_composition`), and the one image of a document becomes the image of the couches that
+read it (`shared_image`). `legacy.py` then binds an older project to its files.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import shutil
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .assets import Asset
 from .cleanup import CleanupParams
-from .compose import Couche, image_couche
+from .compose import (
+    IMAGE_KEY,
+    IMAGE_SOURCE,
+    SELF,
+    SKETCH_PREFIX,
+    Couche,
+    SheetImage,
+    image_couche,
+)
 from .documents import Pen
+from .effects import EFFECTS
 from .folders import projects_dir, slugify
 from .generators import GeneratorChoice, ParamValue
-from .image import IMAGE_SUFFIXES, ImageParams
+from .image import IMAGE_SUFFIXES
 from .profiles import config_dir
 from .traces import Trace
 
 PROJECT_FILE = "project.json"
 THUMBNAIL = "apercu.png"
-ATTACHED_IMAGE = "image_jointe"  # the image attached to a sketch, with its own suffix
-INPUT_COPY = "entree"  # the copy of the input, with the input's suffix
+FILES = "fichiers"  # the folder of the files of the couches
+INPUT_COPY = "entree"  # the copy of a sketch's code, with its suffix
+VERSION = 2  # of project.json; 1: one input per project, an image, an SVG, a G-code, a sketch
+OLD_PROJECT_FILE = "project.v1.json"  # an older project as it was before it was saved again
 
 
 class LegacyLayer(BaseModel):
@@ -83,40 +97,92 @@ def image_composition(data: Any) -> Any:
     return data
 
 
+def reads_image(couche: dict[str, Any]) -> bool:
+    """Whether a saved couche read the one image its document had: a grey that is the image, or
+    a sketch, which may ask for it."""
+    effect = couche.get("effect") or {}
+    effect_id = str(effect.get("id", SELF))
+    if effect_id == SELF or effect_id.startswith(SKETCH_PREFIX):
+        return True
+    known = EFFECTS.get(effect_id)
+    source = next((p for p in known.params if p.name == "field"), None) if known else None
+    if source is None:
+        return False
+    return bool((effect.get("params") or {}).get("field", source.default) == IMAGE_SOURCE)
+
+
+def shared_image(data: Any) -> Any:
+    """Settings saved when a document had one image, its treatment in `image`: the couches that
+    read it share one image, without a file until its document is known."""
+    if not isinstance(data, dict) or "image" not in data or "images" in data:
+        return data
+    data = dict(data)
+    params = data.pop("image")
+    couches = [
+        c.model_dump() if isinstance(c, BaseModel) else dict(c)
+        for c in data.get("composition") or []
+    ]
+    reading = [c for c in couches if reads_image(c)]
+    for couche in reading:
+        couche["image"] = IMAGE_KEY
+    if couches:
+        data["composition"] = couches
+    alone = data.get("composition") is None  # its document's own couche will read it
+    data["images"] = {IMAGE_KEY: {"params": params}} if reading or alone else {}
+    return data
+
+
 class Settings(BaseModel):
     """Everything that recomputes a document."""
 
     model_config = ConfigDict(allow_inf_nan=False)  # NaN or Infinity from the API: 422
     profile_id: str | None = None
     cleanup: CleanupParams = Field(default_factory=CleanupParams)
-    image: ImageParams = Field(default_factory=ImageParams)
+    images: dict[str, SheetImage] = Field(
+        default_factory=dict, description="the images of the couches and their treatment, by key"
+    )
     sketch: dict[str, ParamValue] = Field(
         default_factory=dict, description="GNR-3: sketch parameter values and the seed"
     )
     composition: list[Couche] | None = Field(
         None,
-        description="CMP-1, CMP-7: the couches of a sketch or an image; None draws the sketch "
-        "alone, or the image's one Gris tracé couche",
+        description="CMP-1: the couches of the sheet; None draws what the document opened with",
     )
     pens: dict[int, Pen] = Field(
         default_factory=dict, description="STY-2, APE-3: the pen of each output layer, by id"
     )
 
+    @model_validator(mode="before")
+    @classmethod
+    def _one_image(cls, data: Any) -> Any:
+        return shared_image(data)
+
+    def used_assets(self) -> set[str]:
+        """The files its couches draw."""
+        images = {i.asset for i in self.images.values() if i.asset}
+        return images | {c.asset for c in self.composition or [] if c.asset}
+
 
 class ProjectFile(BaseModel):
     version: int = 1
     name: str
-    input: str  # the input's own file name: the document's name when reopened
-    # the input copy in the project folder; None in older projects, whose copy is `input`
+    input: str  # the document's name when reopened: the file it was made from, or a sketch's
+    # the copy of a sketch's code in the project folder, or an older project's input; None
+    # in the oldest projects, whose copy is `input`
     input_file: str | None = None
+    assets: list[Asset] = Field(default_factory=list)  # the files of its couches, in FILES
     settings: Settings
     created: str
     updated: str
     # a sketch project follows this file of the sketches folder when it still exists; the
     # input copy is then a backup (older sketch projects follow their own copy)
     sketch: str | None = None
-    # the image attached to a sketch (GNR-4), a file of the project folder
+    # version 1: the image attached to a sketch (GNR-4), a file of the project folder
     sketch_image: str | None = None
+
+    @property
+    def is_sketch(self) -> bool:
+        return Path(self.input).suffix.lower() == ".py"
 
     @property
     def stored(self) -> str:
@@ -127,11 +193,18 @@ class ProjectFile(BaseModel):
     @classmethod
     def _image_layers(cls, data: Any) -> Any:
         """CMP-7: an image project saved with layers gets its couches."""
-        if isinstance(data, dict) and Path(str(data.get("input", ""))).suffix.lower() in (
-            IMAGE_SUFFIXES
+        if (
+            isinstance(data, dict)
+            and data.get("version", 1) < 2
+            and Path(str(data.get("input", ""))).suffix.lower() in IMAGE_SUFFIXES
         ):
             data = {**data, "settings": image_composition(data.get("settings") or {})}
         return data
+
+
+# the files of the couches, each read only if the project folder does not have it yet
+Files = Sequence[tuple[Asset, Callable[[], bytes]]]
+_ASSET_FILE = re.compile(r"[0-9a-f]{16}\.[a-z0-9]{1,8}")
 
 
 class ProjectInfo(BaseModel):
@@ -171,13 +244,14 @@ class ProjectStore:
         self,
         name: str,
         input_name: str,
-        data: bytes,
+        code: bytes | None,
         settings: Settings,
         thumbnail: bytes | None,
         sketch: str | None = None,
-        image: tuple[str, bytes] | None = None,
+        files: Files = (),
     ) -> ProjectInfo:
-        """A new project; its name and folder get a number when already used."""
+        """A new project; its name and folder get a number when already used. `code` is a
+        sketch's; `files` are those of its couches."""
         taken = self._taken()
         names = {p.name.lower() for p in self.all()}
         base = name.strip() or "Projet"
@@ -187,27 +261,25 @@ class ProjectStore:
             name = f"{base} {n}"
         slug = slugify(base, n)
         self._folder(slug).mkdir(parents=True)
-        return self._write(slug, name, input_name, data, settings, thumbnail, sketch, _now(), image)
+        return self._write(slug, name, input_name, code, settings, thumbnail, sketch, _now(), files)
 
     def update(
         self,
         slug: str,
         input_name: str,
-        data: bytes,
+        code: bytes | None,
         settings: Settings,
         thumbnail: bytes | None,
         sketch: str | None = None,
-        image: tuple[str, bytes] | None = None,
+        files: Files = (),
     ) -> ProjectInfo:
-        """Saves the settings and the input of an existing project, keeping its name."""
-        old, _ = self.load_file(slug)
-        folder = self._folder(slug)
-        if old.stored != _copy_name(input_name):
-            (folder / old.stored).unlink(missing_ok=True)
-        if old.sketch_image and image is None:
-            (folder / old.sketch_image).unlink(missing_ok=True)
+        """Saves the settings and the files of an existing project, keeping its name. A
+        project of an older version keeps its own project.json and input beside the new one."""
+        old, folder = self.load_file(slug)
+        if old.version < VERSION and not (folder / OLD_PROJECT_FILE).exists():
+            shutil.copyfile(folder / PROJECT_FILE, folder / OLD_PROJECT_FILE)
         return self._write(
-            slug, old.name, input_name, data, settings, thumbnail, sketch, old.created, image
+            slug, old.name, input_name, code, settings, thumbnail, sketch, old.created, files
         )
 
     def rename(self, slug: str, name: str) -> ProjectInfo:
@@ -238,39 +310,49 @@ class ProjectStore:
         slug: str,
         name: str,
         input_name: str,
-        data: bytes,
+        code: bytes | None,
         settings: Settings,
         thumbnail: bytes | None,
         sketch: str | None,
         created: str,
-        image: tuple[str, bytes] | None = None,
+        files: Files,
     ) -> ProjectInfo:
         folder = self._folder(slug)
-        copy = _copy_name(input_name)
-        (folder / copy).write_bytes(data)
-        image_file = None
-        if image is not None:
-            image_file = ATTACHED_IMAGE + (Path(image[0]).suffix.lower() or ".png")
-            for old in folder.glob(ATTACHED_IMAGE + ".*"):
-                if old.name != image_file:
-                    old.unlink(missing_ok=True)
-            target = folder / image_file
-            if not target.is_file() or target.read_bytes() != image[1]:  # saved at each pause
-                target.write_bytes(image[1])
+        copy = None
+        if code is not None:
+            copy = _copy_name(input_name)
+            (folder / copy).write_bytes(code)
+        self._write_files(folder / FILES, files)
         project = ProjectFile(
+            version=VERSION,
             name=name,
             input=Path(input_name).name,
             input_file=copy,
+            assets=[asset for asset, _ in files],
             settings=settings,
             created=created,
             updated=_now(),
             sketch=sketch,
-            sketch_image=image_file,
         )
         (folder / PROJECT_FILE).write_text(project.model_dump_json(indent=2), encoding="utf-8")
         if thumbnail:
             (folder / THUMBNAIL).write_bytes(thumbnail)
         return self._info(slug, project)
+
+    @staticmethod
+    def _write_files(folder: Path, files: Files) -> None:
+        """The files the couches draw, and no other: a file is named by its content, so one
+        already there is right (a project is saved at each pause). One no couche draws any
+        more stays in the app's own store, for Ctrl+Z."""
+        names = {asset.file for asset, _ in files}
+        if files:
+            folder.mkdir(exist_ok=True)
+        for asset, read in files:
+            if not (folder / asset.file).is_file():
+                (folder / asset.file).write_bytes(read())
+        for old in folder.glob("*") if folder.is_dir() else ():
+            if old.name not in names and _ASSET_FILE.fullmatch(old.name):
+                old.unlink(missing_ok=True)
 
     def all(self) -> list[ProjectInfo]:
         if not self.root.is_dir():
@@ -291,21 +373,11 @@ class ProjectStore:
         )
         return project, folder
 
-    def load(self, slug: str) -> tuple[ProjectFile, bytes]:
+    def files(self, slug: str) -> list[tuple[Asset, bytes]]:
+        """The files of the project's couches that are in its folder."""
         project, folder = self.load_file(slug)
-        return project, (folder / project.stored).read_bytes()
-
-    def input_path(self, slug: str) -> Path:
-        """The input copy on disk: a sketch is read from there (GNR-2)."""
-        project, _ = self.load(slug)
-        return self._folder(slug) / project.stored
-
-    def attached_image(self, slug: str) -> tuple[str, bytes] | None:
-        """The image attached to a sketch project, if any (GNR-4)."""
-        project, folder = self.load_file(slug)
-        if not project.sketch_image or not (folder / project.sketch_image).is_file():
-            return None
-        return project.sketch_image, (folder / project.sketch_image).read_bytes()
+        paths = [(asset, folder / FILES / asset.file) for asset in project.assets]
+        return [(asset, path.read_bytes()) for asset, path in paths if path.is_file()]
 
     def thumbnail(self, slug: str) -> bytes | None:
         path = self._folder(slug) / THUMBNAIL
@@ -323,20 +395,22 @@ class ProjectStore:
 
 
 class Preset(BaseModel):
-    """PRJ-2: the user's own named settings of an image; none is shipped."""
+    """PRJ-2: the user's own named settings; none is shipped. An image without a file is the
+    image of the document it is applied to."""
 
     model_config = ConfigDict(allow_inf_nan=False)  # NaN or Infinity from the API: 422
     name: str
     cleanup: CleanupParams
-    image: ImageParams
-    composition: list[Couche]  # CMP-7: the couches of the image
+    images: dict[str, SheetImage] = Field(default_factory=dict)
+    composition: list[Couche]
     pens: dict[int, Pen] = Field(default_factory=dict)  # STY-2: their pens, by layer id
 
     @model_validator(mode="before")
     @classmethod
     def _legacy(cls, data: Any) -> Any:
-        """A preset saved with layers gets their couches (CMP-7)."""
-        return image_composition(data)
+        """A preset saved with layers gets their couches (CMP-7), and one saved with the
+        treatment of one image the image of its couches."""
+        return shared_image(image_composition(data))
 
 
 class PresetStore:

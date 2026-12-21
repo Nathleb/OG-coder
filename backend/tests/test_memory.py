@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from og_coder.api import MAX_DOCUMENTS, create_app
+from og_coder.assets import AssetStore
 from og_coder.cache import ARRAY_OVERHEAD, CacheMemory, Lru
 from og_coder.effects import EFFECTS
 from og_coder.generators import clamp_values
@@ -50,6 +51,7 @@ def client(tmp_path: Path) -> TestClient:
         Notebook(tmp_path / "Carnet"),
         SketchStore(tmp_path / "Sketches"),
         SketchThumbs(tmp_path / "thumbs"),
+        AssetStore(tmp_path / "fichiers"),
     )
     return TestClient(app)
 
@@ -80,12 +82,6 @@ def test_a_sketch_opened_again_finds_its_document(client):
     doc = client.post("/api/sketches", json={"name": "essai"}).json()
     name = doc["name"]
     assert client.post(f"/api/sketches/{name}/open").json()["doc_id"] == doc["doc_id"]
-    png = io.BytesIO()
-    Image.new("L", (8, 8), 0).save(png, "PNG")
-    files = {"file": ("gris.png", png.getvalue())}
-    assert client.post(f"/api/sketch/{doc['doc_id']}/image", files=files).status_code == 200
-    # opened from the folder, without the image given to the open one: a document of its own
-    assert client.post(f"/api/sketches/{name}/open").json()["doc_id"] != doc["doc_id"]
 
 
 def test_a_large_image_is_kept_at_the_working_size_limit():

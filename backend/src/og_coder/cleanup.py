@@ -204,6 +204,15 @@ def placement(frame: Frame, params: CleanupParams, sheet: tuple[float, float]) -
     return tr.then(k, placed - placed * k + shift)
 
 
+def placed_by(
+    frame: Frame, params: CleanupParams, sheet: tuple[float, float], content: Frame | None = None
+) -> Transform:
+    """The placement of a sheet of couches: fitting puts what they draw on, `content`, inside
+    the margins (an image alone on the sheet fills them); the free size scales and turns the
+    whole frame about its centre, wherever its couches are."""
+    return placement(content if params.fit and content else frame, params, sheet)
+
+
 @dataclass(frozen=True)
 class PlacementInfo:
     """The placement as the free mode would give it, and the size of the frame on paper:
@@ -250,13 +259,14 @@ def place(
     params: CleanupParams,
     sheet: tuple[float, float],
     frame: Frame | None = None,
+    content: Frame | None = None,
 ) -> tuple[Drawing, Transform]:
-    """Apply the placement. The frame defaults to the drawing bounds; for an image it is
-    the whole image, so the image and its lines move together."""
+    """Apply the placement. The frame defaults to the drawing bounds; `content` is the part
+    of it that fitting puts inside the margins (see `placed_by`)."""
     frame = frame or drawing.bounds()
     if frame is None:
         return drawing, Transform()
-    tr = placement(frame, params, sheet)
+    tr = placed_by(frame, params, sheet, content)
     placed = [replace(la, lines=[ln * tr.k + tr.t for ln in la.lines]) for la in drawing.layers]
     return Drawing(placed), tr
 
@@ -645,6 +655,7 @@ def run_cleanup(
     frame: Frame | None = None,
     tick: Tick = no_tick,
     budget: float | None = None,
+    content: Frame | None = None,
 ) -> CleanupResult:
     """PLA-3: the lines are cut at their frame before placement, so that fitting puts what
     the frame shows inside the margins, then at the sheet's edge; NET-7 to OPT-1 follow."""
@@ -652,7 +663,7 @@ def run_cleanup(
     tick("Cadre", None)
     framed, frame_cut = cut_to_frame(drawing, frame, tick)
     tick("Mise en page", None)
-    placed, transform = place(framed, params, sheet, frame)
+    placed, transform = place(framed, params, sheet, frame, content)
 
     def move(lines: list[Line]) -> list[Line]:
         return [ln * transform.k + transform.t for ln in lines]

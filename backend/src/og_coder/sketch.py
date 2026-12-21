@@ -87,25 +87,6 @@ def draw(sheet: Sheet, p: dict[str, Any], rng: np.random.Generator) -> None:
     sheet.render(shade, "levels", step=0.5, levels=p["levels"], low=2, high=98)
 '''
 
-COMPOSITION_TEMPLATE = '''"""Composition : ce sketch ne trace rien, les couches font le dessin.
-
-Ajoutez des couches (effets, autres sketches) dans le panneau Sketch ; ce fichier peut
-aussi dessiner, il est alors une couche comme les autres.
-"""
-
-from typing import Any
-
-import numpy as np
-
-from og_coder.sketch import Sheet
-
-PARAMS: list[Any] = []
-
-
-def draw(sheet: Sheet, p: dict[str, Any], rng: np.random.Generator) -> None:
-    pass
-'''
-
 TEMPLATE = '''"""Feuille vide (ENT-4) : dessinez ici, en mm, origine en haut à gauche."""
 
 from typing import Any

@@ -8,11 +8,11 @@ from importlib import resources
 
 import pytest
 
+from og_coder.assets import AssetStore
 from og_coder.cleanup import CleanupParams, run_cleanup
 from og_coder.compose import Couche
 from og_coder.documents import Document
 from og_coder.gcode import validate_gcode, write_gcode
-from og_coder.image import ImageParams
 from og_coder.model import line_length
 from og_coder.profiles import DEFAULT_PROFILE as PROFILE
 from og_coder.techniques import warm_up
@@ -71,9 +71,10 @@ CLOUD_CLEANUP = CleanupParams(min_length=1.0, merge_tolerance=0.05, overlap_tole
 
 def compute(couches: list[dict], params: CleanupParams, sheet: tuple[float, float]):
     code = (resources.files("og_coder") / "sketches" / "truchet.py").read_bytes()
-    doc = Document("truchet.py", "sketch", code)  # a fresh document: nothing cached
+    # a fresh document: nothing cached
+    doc = Document("truchet.py", "sketch", AssetStore(), data=code)
     composition = [Couche.model_validate(c) for c in couches]
-    src = doc.source(ImageParams(), sheet, sketch={"seed": 1}, composition=composition)
+    src = doc.source(sheet, sketch={"seed": 1}, composition=composition)
     return src, run_cleanup(src.drawing, params, sheet, src.frame)
 
 

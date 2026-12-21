@@ -12,10 +12,11 @@ import pytest
 from PIL import Image
 
 from og_coder import cleanup
+from og_coder.assets import AssetStore
 from og_coder.cleanup import CleanupParams, run_cleanup
-from og_coder.documents import Document
+from og_coder.documents import Document, start_with
 from og_coder.gcode import validate_gcode, write_gcode
-from og_coder.image import ImageParams, load_image, load_transparent
+from og_coder.image import load_image
 from og_coder.model import Drawing, Layer, line_lengths
 from og_coder.profiles import DEFAULT_PROFILE as PROFILE
 
@@ -132,14 +133,14 @@ def _png(img: Image.Image) -> bytes:
     ],
     ids=["1x1_black", "1x400", "400x1", "transparent", "black", "white"],
 )
-def test_tiny_and_flat_images_give_a_drawing_on_the_paper(image):
+def test_tiny_and_flat_images_give_a_drawing_on_the_paper(image, tmp_path):
     """TST-3: images reduced to a pixel, a thread, all transparent, all black or white."""
-    data = _png(image)
-    doc = Document(
-        "bord.png", "image", data, image=load_image(data), transparent=load_transparent(data)
-    )
+    store = AssetStore(tmp_path)
+    start = start_with(store.add("bord.png", _png(image), SHEET[1]), store, SHEET)
+    start.images["image"].params.resolution = 200
+    doc = Document("bord.png", "sheet", store, start=start)
     params = CleanupParams(fit=True, min_length=0.5)
-    src = doc.source(ImageParams(resolution=200), SHEET, cleanup=params)
+    src = doc.source(SHEET, cleanup=params)
     assert_on_paper(doc.cleaned(src, params, SHEET).drawing, params.min_length)
 
 
@@ -149,12 +150,14 @@ def test_tiny_and_flat_images_give_a_drawing_on_the_paper(image):
     "numba compile, a busy machine): the same input then keeps the degraded drawing, its "
     "export included, until a setting changes",
 )
-def test_a_step_abandoned_once_is_not_kept_for_the_same_input(monkeypatch):
+def test_a_step_abandoned_once_is_not_kept_for_the_same_input(monkeypatch, tmp_path):
     """TST-3: same input, same output; a step given up for lack of time is tried again."""
     lines = [SQUARE, SQUARE + 2, np.array([60 + 60j, 80 + 60j]), np.array([80 + 60j, 90 + 70j])]
-    doc = Document("a.svg", "svg", b"", drawing=Drawing([Layer(1, "a", lines)]))
+    store = AssetStore(tmp_path)
+    drawing = store.add_drawing("a", Drawing([Layer(1, "a", lines)]))
+    doc = Document("a", "sheet", store, start=start_with(drawing, store, SHEET))
     params = CleanupParams(overlap_tolerance=0.3, merge_tolerance=0.3)
-    src = doc.source(ImageParams(), SHEET)
+    src = doc.source(SHEET)
     monkeypatch.setattr(cleanup, "STEP_BUDGET", 0.0)  # the first computation runs out of time
     assert doc.cleaned(src, params, SHEET).skipped
     monkeypatch.setattr(cleanup, "STEP_BUDGET", 10.0)

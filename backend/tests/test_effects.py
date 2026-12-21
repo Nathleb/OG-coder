@@ -108,7 +108,7 @@ def test_a_moved_couche_moves_its_lines_and_its_mask_only() -> None:
     parts: Parts = {}
     clipped = _compose("clip", dx=40, dy=20, parts=parts)
     assert _radii(clipped, centre).max() <= 50.5
-    disc = next(iter(parts["d"].values()))
+    disc = next(iter(parts["d"].layers.values()))
     assert np.allclose(_radii(disc, centre), 50, atol=0.5)
 
     def below(lines: list[np.ndarray], c: complex) -> list[np.ndarray]:
@@ -123,15 +123,15 @@ def test_a_moved_couche_moves_its_lines_and_its_mask_only() -> None:
 def test_the_open_sketch_as_a_couche_draws_as_the_sketch_alone() -> None:
     from importlib import resources
 
+    from og_coder.assets import AssetStore
     from og_coder.documents import Document
-    from og_coder.image import ImageParams
 
     code = (resources.files("og_coder") / "sketches" / "truchet.py").read_bytes()
-    doc = Document("truchet.py", "sketch", code)
+    doc = Document("truchet.py", "sketch", AssetStore(), data=code)
     values = {"seed": 4}
-    alone = doc.source(ImageParams(), SHEET, sketch=values).drawing.all_lines()
+    alone = doc.source(SHEET, sketch=values).drawing.all_lines()
     couche = Couche.model_validate({"uid": "s", "effect": {"id": "self"}})
-    stacked = doc.source(ImageParams(), SHEET, sketch=values, composition=[couche])
+    stacked = doc.source(SHEET, sketch=values, composition=[couche])
     lines = stacked.drawing.all_lines()
     assert len(lines) == len(alone)
     assert all(np.array_equal(a, b) for a, b in zip(alone, lines, strict=True))

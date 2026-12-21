@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from og_coder.api import create_app
+from og_coder.assets import AssetStore
 from og_coder.notebook import Notebook
 from og_coder.profiles import ProfileStore
 from og_coder.projects import PresetStore, ProjectStore
@@ -34,6 +35,7 @@ def client(tmp_path: Path) -> TestClient:
         Notebook(tmp_path / "Carnet"),
         SketchStore(tmp_path / "Sketches"),
         SketchThumbs(tmp_path / "thumbs"),
+        AssetStore(tmp_path / "fichiers"),
     )
     return TestClient(app)
 
@@ -88,7 +90,9 @@ def test_an_input_named_like_the_thumbnail_is_kept(client):
     ).json()
     opened = client.post(f"/api/projects/{saved['slug']}/open").json()
     assert opened["document"]["name"] == "apercu.png"
-    assert opened["document"]["size"] == [150, 100]
+    asset = opened["settings"]["images"]["image"]["asset"]
+    image = Image.open(io.BytesIO(client.get(f"/api/source/{asset}.jpg?size=300").content))
+    assert image.size == (300, 200)
 
 
 def test_an_older_project_reads_its_input_under_its_own_name(client, tmp_path):
@@ -105,11 +109,19 @@ def test_an_older_project_reads_its_input_under_its_own_name(client, tmp_path):
     (folder / "project.json").write_text(json.dumps(project))
     opened = client.post("/api/projects/ancien/open")
     assert opened.status_code == 200, opened.text
-    doc = opened.json()["document"]
-    assert doc["name"] == "dessin.svg" and doc["layers"] == 1
-    # saved again, its copy moves to the new name
-    client.post("/api/projects", json={"doc_id": doc["doc_id"], "slug": "ancien", "settings": {}})
-    assert sorted(p.name for p in folder.iterdir()) == ["entree.svg", "project.json"]
+    doc, settings = opened.json()["document"], opened.json()["settings"]
+    assert doc["name"] == "dessin.svg"
+    before = client.post("/api/process", json={"doc_id": doc["doc_id"], **settings}).json()
+    assert before["after"]["total"]["traces"] == 1
+    # saved again in the new form, it keeps what it was, and opens the same
+    client.post(
+        "/api/projects", json={"doc_id": doc["doc_id"], "slug": "ancien", "settings": settings}
+    )
+    assert json.loads((folder / "project.v1.json").read_text()) == project
+    assert (folder / "dessin.svg").read_bytes() == SVG
+    assert [p.read_bytes() for p in (folder / "fichiers").iterdir()] == [SVG]
+    again = client.post("/api/projects/ancien/open").json()
+    assert again["settings"] == settings
 
 
 @pytest.mark.parametrize("kind", ["gcode", "svg"])

@@ -7,12 +7,15 @@ import os
 from pathlib import Path
 
 import numpy as np
+import pytest
 
-from og_coder.cleanup import CleanupParams, clean_lines, run_cleanup
+from og_coder.assets import AssetStore
+from og_coder.cleanup import CleanupParams, clean_lines, place, run_cleanup
 from og_coder.documents import Document
 from og_coder.gcode import validate_gcode, write_gcode
-from og_coder.image import ImageParams, load_image, load_transparent
+from og_coder.image import ImageParams
 from og_coder.importers import import_svg
+from og_coder.legacy import upgrade
 from og_coder.model import Drawing, Layer, line_length
 from og_coder.profiles import DEFAULT_PROFILE as PROFILE
 from og_coder.projects import ProjectFile
@@ -45,6 +48,7 @@ IMAGE_PROJECT = {
     "created": "",
     "updated": "",
     "settings": {
+        "cleanup": PRESET.model_dump(),
         "image": {"resolution": 240},
         "layers": [
             {"name": "Contours", "generators": [{"id": "contours", "params": {"threshold": 50}}]},
@@ -71,21 +75,43 @@ IMAGE_PROJECT = {
 }
 
 
-def produce_image() -> str:
-    raw = (DATA / "reference_image.png").read_bytes()
-    image, transparent = load_image(raw), load_transparent(raw)
-    doc = Document("reference_image.png", "image", raw, image=image, transparent=transparent)
-    settings = ProjectFile.model_validate(IMAGE_PROJECT).settings
-    assert settings.image == ImageParams(resolution=240)
-    sheet = (PROFILE.width, PROFILE.height)
-    src = doc.source(settings.image, sheet, composition=settings.composition, cleanup=PRESET)
-    result = run_cleanup(src.drawing, PRESET, sheet, src.frame)
-    return write_gcode(result.drawing.layers, PROFILE)
+def produce_project(project: dict, root: Path) -> str:
+    """The G-code of a project saved before a document was a sheet of couches."""
+    store, sheet = AssetStore(root), (PROFILE.width, PROFILE.height)
+    old = ProjectFile.model_validate(project)
+    settings = upgrade(old, lambda name: (DATA / name).read_bytes(), store, sheet)
+    doc = Document(old.name, "sheet", store)
+    src = doc.source(
+        sheet,
+        images=settings.images,
+        composition=settings.composition,
+        cleanup=settings.cleanup,
+    )
+    if settings.images:
+        assert settings.images["image"].params == ImageParams(resolution=240)
+    return write_gcode(doc.cleaned(src, settings.cleanup, sheet).drawing.layers, PROFILE)
 
 
-def test_image_reference_gcode():
+@pytest.mark.parametrize("rotation", [0, 30])
+def test_an_older_svg_project_keeps_its_lines_in_place(tmp_path, rotation):
+    """An SVG project saved before CMP-7: its placement becomes its couche's, and every point
+    stays where it was on the paper."""
+    cleanup = PRESET.model_copy(update={"rotation": rotation, "align": "tl", "offset_x": 7})
+    project = {**IMAGE_PROJECT, "input": "reference.svg"}
+    project["settings"] = {"cleanup": cleanup.model_dump(), "image": {}}
+    store, sheet = AssetStore(tmp_path), (PROFILE.width, PROFILE.height)
+    old = ProjectFile.model_validate(project)
+    settings = upgrade(old, lambda name: (DATA / name).read_bytes(), store, sheet)
+    src = Document(old.name, "sheet", store).source(sheet, composition=settings.composition)
+    now, _ = place(src.drawing, settings.cleanup, sheet, src.frame)
+    was, _ = place(import_svg((DATA / "reference.svg").read_text()), cleanup, sheet)
+    pairs = list(zip(now.all_lines(), was.all_lines(), strict=True))
+    assert pairs and all(np.allclose(a, b, atol=1e-6) for a, b in pairs)
+
+
+def test_image_reference_gcode(tmp_path):
     """An image whose layers became couches gives the G-code it gave as layers."""
-    text = produce_image()
+    text = produce_project(IMAGE_PROJECT, tmp_path)
     expected = DATA / "reference_image.gcode"
     if os.environ.get("OG_CODER_UPDATE_REFERENCE"):
         expected.write_text(text)
