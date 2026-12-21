@@ -11,9 +11,10 @@ the user's decision; once written in the spec (or refused), its entry here is de
   vide ; chaque problème a son bouton de correction, et l'export G-code reste désactivé, avec sa
   raison, tant que le validateur le refuserait. Un dessin vide n'est exporté ni en G-code ni en
   SVG, et n'entre pas au carnet.
-- **PRJ-1** (changed) Un projet réunit l'entrée (image, SVG, G-code ou sketch) et tous les
-  réglages, dans un dossier lisible : un fichier JSON, qui garde le nom de l'entrée, et une copie
-  de l'entrée sous un nom fixe, qu'aucun autre fichier du projet ne peut écraser. Les noms de
+- **PRJ-1** (changed) Un projet réunit tous les réglages et les fichiers de ses couches (images,
+  SVG, G-code, couches fusionnées, code d'un sketch), dans un dossier lisible : un fichier JSON et
+  une copie de chaque fichier, qu'aucun autre fichier du projet ne peut écraser. Un projet d'une
+  version antérieure s'ouvre avec le même dessin à la même place, et garde ses anciens fichiers. Les noms de
   dossiers et de fichiers tirés d'un nom (projet, entrée du carnet, sketch) tiennent en
   60 caractères et ne sont jamais un nom réservé de Windows (`con`, `nul`, `aux`, `prn`, `com1` à
   `com9`, `lpt1` à `lpt9`) ; un nom de fichier dans n'importe quelle écriture s'exporte sous ce
@@ -39,3 +40,42 @@ the user's decision; once written in the spec (or refused), its entry here is de
   où qu'il soit sur sa ligne, jamais dans un commentaire ; les pouces (G20) et le mode relatif
   (G91) sont suivis. Le fichier peut ensuite être nettoyé, réordonné, replacé et réexporté avec
   le profil machine.
+
+## One sheet, merging, retouching (feat/unified-flow)
+
+- **Scope** (changed) Hors périmètre : le pilotage de la machine, ~~l'édition vectorielle à la
+  main,~~ les comptes et le stockage en ligne. The eraser and the pencil (CMP-10) are editing by
+  hand; editing the points of a line stays out.
+- **CMP-7** (changed, replaces the two flows) Un seul type de document, la feuille : chaque couche
+  y a sa source, une image, un effet, un sketch, un SVG, un G-code ou des traits faits à la main,
+  et tout se mélange. Les étapes sont les mêmes pour tous : Couches, Nettoyage, Mise en page,
+  Export. Un fichier déposé sur une feuille ouverte s'y ajoute comme une couche ; depuis
+  l'accueil, il ouvre une nouvelle feuille. Une image ouverte reçoit une couche Gris tracé à 90 %
+  de la plus grande taille qui tient sur la feuille. Chaque image a son traitement (PRE-1 à PRE-6,
+  ENT-5) : les couches qui partagent une image partagent ses réglages, « Régler à part » en donne
+  une copie à une couche. Un projet existant est converti à la lecture.
+- **CMP-8** (changed) ... sa position, sa taille en pourcentage et sa rotation, appliquées après
+  ses modificateurs ; sa surface et son image la suivent.
+- **CMP-9** (new) Fusionner des couches : il n'en reste que les traits, à leur place et sur leurs
+  calques, sans les réglages. « Fusionner avec celle du dessous », « Tout fusionner » (les couches
+  masquées restent) et « Figer en simples traits » pour une seule couche. Le dessin ne change
+  pas : si l'une des deux couches cache ou masque le dessous, la fusion prend toutes les couches
+  du dessous. Le calcul se fait en taille réelle. La couche obtenue se déplace, se modifie et se
+  retouche comme une autre. Ctrl+Z rend les couches.
+- **CMP-10** (new) Retoucher à la main dans l'aperçu (touche G) : la gomme efface ce qu'elle
+  couvre, « Traits » retire en entier chaque trait touché, le lasso vide une zone, le crayon trace
+  dans une couche de dessin. Les trois premiers agissent sur tout ce qui est visible ou sur la
+  couche choisie. Une retouche suit sa couche quand elle bouge et reste quand ses réglages
+  changent ; elle ne change pas sa surface de cache ou de masque. Chaque geste s'annule avec
+  Ctrl+Z, et les retouches d'une couche se retirent dans son inspecteur.
+- **CMP-4, ENT-4** (changed) Une feuille vide remplace le sketch de composition vide. Un exemple
+  prend la place des effets de la feuille ; les images et les dessins restent.
+- **CMP-5** (addition) « Relancer » marche dans tout document : le hasard laisse les couches
+  verrouillées, les images et les dessins.
+- **GNR-4** (changed) Un sketch, comme tout effet, lit l'image de sa couche.
+- **PLA-3** (changed) Le cadre d'un document est toujours la feuille entière, plus celui de
+  l'image. **PLA-4** (addition) L'ajustement cadre les images et les fichiers ; dès qu'une couche
+  peut tracer partout, la feuille entière. Ajouter ou déplacer une couche quitte l'ajustement sans
+  faire bouger le dessin.
+- **PRJ-2** (changed) Un préréglage garde des couches, avec leurs effets ; il s'applique à toute
+  feuille, sur l'image déjà là, à sa place et à sa taille.
