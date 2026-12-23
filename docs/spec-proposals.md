@@ -79,3 +79,27 @@ the user's decision; once written in the spec (or refused), its entry here is de
   faire bouger le dessin.
 - **PRJ-2** (changed) Un préréglage garde des couches, avec leurs effets ; il s'applique à toute
   feuille, sur l'image déjà là, à sa place et à sa taille.
+
+## Tonal control and the full-size computation (feat/unified-flow)
+
+- **GEN-4** (added) ... Les gris se choisissent sur l'histogramme de l'image telle que la couche
+  la voit (son contraste et son inversion compris), dessiné sous le réglage ; la part de l'image
+  gardée est affichée. « Voir la zone » assombrit dans l'aperçu ce que la zone laisse. Une
+  pipette prend la bande sur l'image : un clic garde les gris à 10 % de part et d'autre de celui
+  du point cliqué.
+- **GEN-12** (added) La couleur d'une zone peut avoir un écart (ΔE CIELAB) : la zone garde alors
+  les points dont la couleur s'en écarte de moins de cet écart, quelles que soient les couleurs
+  des autres couches. Sans écart, chaque point va à la couleur la plus proche parmi celles des
+  couches de l'image et le papier, comme avant. La pipette prend la couleur de l'image au point
+  cliqué, avec un écart de 20.
+- **CMP-11** (new) Toute couche, effet ou sketch, peut être limitée à une zone d'une image de la
+  feuille (« Limiter à une zone d'une image ») : une bande de gris (GEN-4) et une couleur
+  (GEN-12), réglées et vues comme celles d'une couche Gris tracé. Ses traits ne sont gardés que
+  là, avant ses modificateurs ; la zone est aussi sa surface pour les modes. Hors de l'image, rien
+  n'est gardé. L'image suit la couche quand elle bouge.
+- **ARC-7** (changed) Un changement de réglage d'une image ou de ses techniques est calculé
+  directement en taille réelle. Quand le dernier tel calcul a pris plus de 2,5 s, un aperçu sur une
+  image réduite (mêmes règles qu'avant : réglages en pixels réduits d'autant, marqué « Aperçu
+  rapide ») vient d'abord, et le calcul en taille réelle suit de lui-même, sans bouton ni touche.
+  Les vignettes des variantes (APE-8) restent des aperçus rapides ; l'export n'utilise jamais
+  l'aperçu.
