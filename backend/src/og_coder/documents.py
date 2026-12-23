@@ -49,7 +49,7 @@ from .compose import (
 from .effects import EFFECTS, FIELD_STEP, Effect, Keep, draw_field
 from .generators import GeneratorChoice, ParamSpec, ParamValue, clamp_values
 from .image import ImageParams
-from .lineops import grid_region
+from .lineops import clip, grid_region
 from .model import Drawing, LayerPen, Line
 from .picture import Picture
 from .picture import make_key as _key
@@ -66,7 +66,8 @@ from .sketch import (
     sketch_values,
 )
 from .techniques import GENERATORS
-from .traces import Trace
+from .traces import Trace, Zone
+from .zones import zone_pixels
 
 CACHE_SIZE = 16  # generator results: several couches and techniques at once
 
@@ -136,13 +137,8 @@ def start_with(asset: Asset, store: AssetStore, sheet: tuple[float, float]) -> S
 def _colors(couches: list[Couche], image: str | None) -> list[str]:
     """GEN-12: the colours of the couches of an image, each keeping the pixels nearest its
     own."""
-    return list(
-        dict.fromkeys(
-            c.trace.color.lower()
-            for c in couches
-            if c.effect.id == FIELD and c.image == image and c.trace is not None and c.trace.color
-        )
-    )
+    zones = [c.trace if c.effect.id == FIELD else c.zone for c in couches if c.image == image]
+    return list(dict.fromkeys(z.nearest for z in zones if z is not None and z.nearest))
 
 
 class Shading(NamedTuple):
@@ -668,8 +664,10 @@ class Document:
                 run = lambda: self._draw_trace(effect, params, rng, ctx, trace, shown, paper)  # noqa: E731
             else:
                 run = lambda: self._draw_effect(effect, params, rng, ctx.new_sheet(shown))  # noqa: E731
+        zone = couche.zone if shown is not None and couche.zone and not couche.zone.whole else None
         key = _key(
             "couche",
+            zone.key() if zone else None,
             eff.id,
             code_key,
             params,
@@ -689,11 +687,24 @@ class Document:
                     cached = _limited(run)
                 except SketchError as exc:
                     raise SketchError(f"couche {index + 1} : {exc}") from exc
+                if zone is not None and shown is not None:
+                    tick(f"Couche {index + 1} : zone", None)
+                    cached = self._zoned(cached, zone, shown)
                 self._sketch.put(key, cached)
             assert isinstance(cached, Drawn)
             return cached
 
         return key, draw
+
+    @staticmethod
+    def _zoned(drawn: Drawn, zone: Zone, shown: _Shown) -> Drawn:
+        """CMP-11: the lines of a couche kept to a zone of its image, its surface too."""
+        mask = zone_pixels(shown.picture, shown.params, shown.gray, zone, shown.colors)
+        inside = grid_region(mask, shown.mm_per_px, (shown.rect[0], shown.rect[1]))
+        own = drawn.region
+        region = inside if own is None else (lambda z: own(z) & inside(z))
+        layers = {k: clip(v, inside) for k, v in drawn.layers.items()}
+        return replace(drawn, layers=layers, region=region)
 
     @staticmethod
     def _trace_key(trace: Trace, mm_per_px: float) -> object:
@@ -704,8 +715,7 @@ class Document:
             else c.id
             for c in trace.generators
         ]
-        color = trace.color.lower() if trace.color else None
-        return [trace.darker_than, trace.lighter_than, color, techniques]
+        return [trace.key(), techniques]
 
     def _draw_trace(
         self,
@@ -719,7 +729,7 @@ class Document:
     ) -> Drawn:
         """CMP-6: a Gris tracé couche of a computed grey, on a grid of the sheet."""
         sheet = ctx.new_sheet(shown)
-        keep = self._keep(shown, trace.color) if shown else None
+        keep = self._keep(shown, trace) if shown else None
         try:
             draw_field(sheet, values, rng, trace, keep, paper)
         except Exception as exc:
@@ -728,14 +738,14 @@ class Document:
         return replace(_drawn(sheet), colors=colors)
 
     @staticmethod
-    def _keep(shown: _Shown, color: str | None) -> Keep | None:
-        """The points of the sheet a Gris tracé couche keeps by its image: those nearest its
-        colour (GEN-12) and opaque (ENT-1). Off the image, a colour keeps nothing."""
+    def _keep(shown: _Shown, trace: Trace) -> Keep | None:
+        """The points of the sheet a Gris tracé couche keeps by its image: those of its colour
+        (GEN-12) and opaque (ENT-1). Off the image, a colour keeps nothing."""
+        color = trace.color
         mask = shown.picture.inside(shown.params)
         if color:
-            labels = shown.picture.color_labels(shown.params, shown.colors)
-            mine = labels == shown.colors.index(color.lower())
-            mask = mine if mask is None else mine & mask
+            only = Zone(color=color, tolerance=trace.tolerance)
+            mask = zone_pixels(shown.picture, shown.params, shown.gray, only, shown.colors)
         if mask is None:
             return None
         kept, off = mask, not color
@@ -824,13 +834,7 @@ class Document:
     def _mask(shown: _Shown, gray: np.ndarray, trace: Trace, margin: float) -> np.ndarray:
         """The pixels of the image a couche draws: its zone of grey (GEN-4), its colour
         (GEN-12), opaque (ENT-1), inside its margin."""
-        mask = trace.zone(gray)
-        if trace.color:
-            labels = shown.picture.color_labels(shown.params, shown.colors)
-            mask &= labels == shown.colors.index(trace.color.lower())
-        inside = shown.picture.inside(shown.params)
-        if inside is not None:
-            mask &= inside
+        mask = zone_pixels(shown.picture, shown.params, gray, trace, shown.colors)
         if margin > 0:
             h, w = mask.shape
             k = shown.mm_per_px
@@ -849,8 +853,7 @@ class Document:
         values = gen.values(choice.params, round(mm_per_px, 9))
         extra = {
             "generator": choice.id,
-            "zone": [trace.darker_than, trace.lighter_than],
-            "color": trace.color.lower() if trace.color else None,
+            "zone": trace.key(),
             "margin": shading.margin,
             "shade": [shading.contrast, shading.invert],
         }

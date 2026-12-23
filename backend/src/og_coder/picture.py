@@ -12,7 +12,7 @@ from PIL import Image
 from pydantic import BaseModel
 
 from .cache import Lru
-from .colors import dominant_colors, nearest_color, to_lab
+from .colors import color_distance, dominant_colors, nearest_color, to_lab
 from .image import ImageParams, fill_transparent, frame, load, opaque, preprocess, to_jpeg, to_png
 from .progress import Tick, no_tick
 
@@ -109,6 +109,15 @@ class Picture:
         )
         assert isinstance(value, np.ndarray)
         return value
+
+    def near(self, params: ImageParams, color: str, tolerance: float) -> np.ndarray:
+        """GEN-12: the pixels within `tolerance` of a colour, CIELAB ΔE."""
+        lab = self.lab(params)
+        value = self._lab.fetch(
+            "distance-" + make_key(params, color.lower()), lambda: color_distance(lab, color)
+        )
+        assert isinstance(value, np.ndarray)
+        return np.asarray(value <= tolerance)
 
     def inside(self, params: ImageParams) -> np.ndarray | None:
         """ENT-1: the pixels in the drawing, or None when the image is opaque."""

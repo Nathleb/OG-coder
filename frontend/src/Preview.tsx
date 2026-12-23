@@ -101,6 +101,20 @@ function distinct(images: ImageView[]): ImageView[] {
   })
 }
 
+/** A point of the sheet in an image on it, as fractions of its width and height (before it
+ * turned), or null outside it. */
+function imageAt(view: ImageView, x: number, y: number): { u: number; v: number } | null {
+  const [ix0, iy0, ix1, iy1] = view.rect
+  const a = -view.angle
+  const ox = (ix0 + ix1) / 2
+  const oy = (iy0 + iy1) / 2
+  const ux = ox + (x - ox) * Math.cos(a) - (y - oy) * Math.sin(a)
+  const uy = oy + (x - ox) * Math.sin(a) + (y - oy) * Math.cos(a)
+  const u = (ux - ix0) / (ix1 - ix0)
+  const v = (uy - iy0) / (iy1 - iy0)
+  return u >= 0 && v >= 0 && u < 1 && v < 1 ? { u, v } : null
+}
+
 /** Loads images; the previous ones stay until the next are all ready. The list returned is
  * the same one between two loads. */
 function useImages(urls: string[]): (HTMLImageElement | null)[] {
@@ -179,6 +193,7 @@ interface Scene {
   ghost?: Ghost | null
   px: number // one screen pixel in mm
   sim: { timeline: Timeline; t: number } | null
+  zone?: { view: ImageView; bitmap: HTMLImageElement } | null // laid over its image
 }
 
 function layerColor(result: ProcessResult, i: number, options: PreviewOptions): string {
@@ -193,7 +208,7 @@ function layerWidth(id: number, options: PreviewOptions): number {
 
 /** Draws the sheet and its lines, in mm (the transform is set by the caller). */
 function drawScene(ctx: CanvasRenderingContext2D, scene: Scene) {
-  const { result, paths, options, images, shift, ghost, px, sim } = scene
+  const { result, paths, options, images, shift, ghost, px, sim, zone } = scene
   const [sheetW, sheetH] = result.sheet
   ctx.fillStyle = '#ffffff'
   ctx.fillRect(0, 0, sheetW, sheetH)
@@ -214,6 +229,16 @@ function drawScene(ctx: CanvasRenderingContext2D, scene: Scene) {
     ctx.translate((ix0 + ix1) / 2 + (moved?.dx ?? 0), (iy0 + iy1) / 2 + (moved?.dy ?? 0))
     if (view.angle) ctx.rotate(view.angle)
     ctx.drawImage(bitmap, -(ix1 - ix0) / 2, -(iy1 - iy0) / 2, ix1 - ix0, iy1 - iy0)
+    ctx.restore()
+  }
+  if (zone) {
+    const [ix0, iy0, ix1, iy1] = zone.view.rect
+    const moved = ghost?.uid === zone.view.couche ? ghost : null
+    ctx.save()
+    ctx.imageSmoothingEnabled = false
+    ctx.translate((ix0 + ix1) / 2 + (moved?.dx ?? 0), (iy0 + iy1) / 2 + (moved?.dy ?? 0))
+    if (zone.view.angle) ctx.rotate(zone.view.angle)
+    ctx.drawImage(zone.bitmap, -(ix1 - ix0) / 2, -(iy1 - iy0) / 2, ix1 - ix0, iy1 - iy0)
     ctx.restore()
   }
   if (options.imageOnly) {
@@ -328,6 +353,9 @@ export function Preview({
   brush = null,
   onStroke,
   settled = 0,
+  zone = null,
+  pick = null,
+  onPick,
 }: {
   result: ProcessResult
   options: PreviewOptions
@@ -348,6 +376,9 @@ export function Preview({
   brush?: Brush | null // CMP-10: the retouching tool in hand
   onStroke?: (points: number[]) => void // a gesture on the sheet, mm of the page
   settled?: number // when the settings of this result were sent: the gestures it already shows
+  zone?: { couche: string; url: string } | null // GEN-4, GEN-12: a couche's zone over its image
+  pick?: string | null // the couche whose image the pipette is over
+  onPick?: (u: number, v: number) => void // a click with the pipette, fractions of the image
   theme?: string // redraws the table colour when the theme changes
 }) {
   const wrapRef = useRef<HTMLDivElement>(null)
@@ -373,6 +404,12 @@ export function Preview({
   const images = useMemo(
     () => views.map((view, i) => ({ view, bitmap: original[i] ?? processed[i] ?? null })),
     [views, processed, original],
+  )
+  const zoneView = zone ? result.images.find((v) => v.couche === zone.couche) : undefined
+  const [zoneBitmap] = useImages(zone && zoneView ? [zone.url] : [])
+  const zoneScene = useMemo(
+    () => (zoneView && zoneBitmap ? { view: zoneView, bitmap: zoneBitmap } : null),
+    [zoneView, zoneBitmap],
   )
   const top = processed[views.length - 1] ?? null
   const grey = useMemo(() => pixels(top), [top])
@@ -485,13 +522,13 @@ export function Preview({
     ctx.fillRect(0, 0, sheetW, sheetH)
     ctx.restore()
     const simScene = timeline && sim ? { timeline, t: sim.t } : null
-    drawScene(ctx, { result, paths, options, images, shift, ghost, px, sim: simScene })
+    drawScene(ctx, { result, paths, options, images, shift, ghost, px, sim: simScene, zone: zoneScene })
     // machine origin, bottom-left corner
     ctx.fillStyle = '#e63946'
     ctx.beginPath()
     ctx.arc(0, sheetH, 3 * px, 0, Math.PI * 2)
     ctx.fill()
-  }, [current, size, paths, options, result, sheetW, sheetH, shift, ghost, images, timeline, sim, theme])
+  }, [current, size, paths, options, result, sheetW, sheetH, shift, ghost, images, timeline, sim, theme, zoneScene])
 
   // PRJ-5: the thumbnail of a saved project is the whole sheet, whatever the zoom
   useEffect(() => {
@@ -546,6 +583,14 @@ export function Preview({
     setView(viewOf(scale, cx - (cx - current.x) * k, cy - (cy - current.y) * k))
   }
   const onPointerDown = (e: React.PointerEvent) => {
+    if (pick && e.button === 0 && !space) {
+      // GEN-4, GEN-12: the pipette takes the grey or colour of the couche's image there
+      const p = mmAt(e)
+      const under = result.images.find((v) => v.couche === pick)
+      const at = under && imageAt(under, p.x - (shift?.dx ?? 0), p.y - (shift?.dy ?? 0))
+      if (at) onPick?.(at.u, at.v)
+      return
+    }
     if (brush && e.button === 0 && !space) {
       const p = mmAt(e)
       setStroke([round(p.x), round(p.y)])
@@ -565,16 +610,10 @@ export function Preview({
     const rect = canvasRef.current!.getBoundingClientRect()
     const x = (e.clientX - rect.left - current.x) / current.scale - (shift?.dx ?? 0)
     const y = (e.clientY - rect.top - current.y) / current.scale - (shift?.dy ?? 0)
-    const [ix0, iy0, ix1, iy1] = under.rect
-    // back into the image before it turned
-    const a = -under.angle
-    const ox = (ix0 + ix1) / 2
-    const oy = (iy0 + iy1) / 2
-    const ux = ox + (x - ox) * Math.cos(a) - (y - oy) * Math.sin(a)
-    const uy = oy + (x - ox) * Math.sin(a) + (y - oy) * Math.cos(a)
-    const px = Math.floor(((ux - ix0) / (ix1 - ix0)) * grey.width)
-    const py = Math.floor(((uy - iy0) / (iy1 - iy0)) * grey.height)
-    if (px < 0 || py < 0 || px >= grey.width || py >= grey.height) return setProbe(null)
+    const at = imageAt(under, x, y)
+    if (!at) return setProbe(null)
+    const px = Math.floor(at.u * grey.width)
+    const py = Math.floor(at.v * grey.height)
     setProbe(grey.data[(py * grey.width + px) * 4] / 255)
   }
 
@@ -628,7 +667,17 @@ export function Preview({
   }
 
   const rings = brush?.tool === 'erase' || brush?.tool === 'strokes'
-  const cursor = brush ? (space ? 'grab' : rings ? 'none' : 'crosshair') : moveMode || moveCouche ? 'move' : undefined
+  const cursor = pick
+    ? 'copy'
+    : brush
+      ? space
+        ? 'grab'
+        : rings
+          ? 'none'
+          : 'crosshair'
+      : moveMode || moveCouche
+        ? 'move'
+        : undefined
 
   return (
     <div className="preview" data-role={role}>

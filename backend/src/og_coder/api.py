@@ -30,6 +30,7 @@ from .assets import Asset, AssetStore, UnknownFormat
 from .cache import give_back
 from .calibration import PressureTest, pressure_test_gcode
 from .cleanup import CleanupResult, Step, Transform, placement_info, simplify_many
+from .colors import lab_hex
 from .compose import (
     EXAMPLES,
     SKETCH_PREFIX,
@@ -75,6 +76,8 @@ from .stats import SMALL_LINE_MM, LayerStats, Stats, compute_stats
 from .svg_export import write_svg
 from .techniques import GENERATORS
 from .thumbs import SketchThumbs
+from .traces import Zone
+from .zones import zone_pixels
 
 FRONTEND_DIST = Path(__file__).resolve().parents[3] / "frontend" / "dist"
 MAX_ISSUES = 50
@@ -204,6 +207,40 @@ class PaletteRequest(BaseModel):
     asset: str
     image: ImageParams
     count: int = Field(4, ge=1, le=12, description="GEN-12: colours besides the paper")
+
+
+class ZoneRequest(BaseModel):
+    """GEN-4, GEN-12: a zone of an image, to see it before drawing in it."""
+
+    asset: str
+    image: ImageParams
+    contrast: float = Field(1.0, ge=0, le=10)  # the couche's own (CMP-6)
+    invert: bool = False
+    zone: Zone = Field(default_factory=Zone)
+    colors: list[str] = Field(default_factory=list, max_length=24)  # shared out (GEN-12)
+
+
+class ZoneView(BaseModel):
+    histogram: list[float]  # share of the pixels in each of HISTOGRAM_BINS greys, black first
+    share: float  # of the pixels in the zone
+    mask: str  # data URL of a PNG: the zone clear, the rest darkened
+
+
+class PickRequest(BaseModel):
+    asset: str
+    image: ImageParams
+    contrast: float = Field(1.0, ge=0, le=10)
+    invert: bool = False
+    x: float = Field(ge=0, le=1)  # a point of the processed image, fraction of its width
+    y: float = Field(ge=0, le=1)
+
+
+class Picked(BaseModel):
+    grey: float  # %, 0 black, as the couche sees it
+    color: str  # #rrggbb of the imported image there
+
+
+HISTOGRAM_BINS = 64
 
 
 class ExportRequest(ProcessRequest):
@@ -410,6 +447,18 @@ def _attachment(stem: str, suffix: str) -> dict[str, str]:
     }
 
 
+def zone_png(mask: np.ndarray) -> str:
+    """A zone as a picture to lay over its image: clear inside, darkened outside."""
+    from PIL import Image
+
+    img = Image.fromarray(np.where(mask, 0, 1).astype(np.uint8), mode="P")
+    img.putpalette([0, 0, 0, 16, 20, 28])
+    img.info["transparency"] = bytes([0, 185])  # alpha of each of the two colours
+    out = io.BytesIO()
+    img.save(out, "PNG", optimize=True)
+    return "data:image/png;base64," + base64.b64encode(out.getvalue()).decode()
+
+
 def _import_result(doc_id: str, doc: Document) -> ImportResult:
     return ImportResult(doc_id=doc_id, name=doc.name, kind=doc.kind, start=doc.start)
 
@@ -613,6 +662,37 @@ def create_app(
     @app.post("/api/palette")
     def palette(req: PaletteRequest) -> list[str]:
         return picture(req.asset).palette(req.image, req.count)
+
+    @app.post("/api/zone")
+    def zone_view(req: ZoneRequest) -> ZoneView:
+        """GEN-4, GEN-12: where the greys of an image are, and the part a zone keeps."""
+        pic = picture(req.asset)
+        gray = pic.shaded(req.image, req.contrast, req.invert)
+        colors = [c.lower() for c in req.colors]
+        mask = zone_pixels(pic, req.image, gray, req.zone, colors)  # the couche's own grey
+        inside = pic.inside(req.image)
+        tones = gray if inside is None else gray[inside]
+        counts, _ = np.histogram(tones, bins=HISTOGRAM_BINS, range=(0.0, 1.0))
+        total = max(int(counts.sum()), 1)
+        return ZoneView(
+            histogram=[round(float(c) / total, 5) for c in counts],
+            share=round(float(mask.mean()), 4),
+            mask=zone_png(mask),
+        )
+
+    @app.post("/api/zone/pick")
+    def zone_pick(req: PickRequest) -> Picked:
+        """The grey and the colour of an image at a point, a few pixels around it."""
+        pic = picture(req.asset)
+        gray = pic.shaded(req.image, req.contrast, req.invert)
+        lab = pic.lab(req.image)
+        h, w = gray.shape
+        row, col = min(int(req.y * h), h - 1), min(int(req.x * w), w - 1)
+        near = (slice(max(row - 1, 0), row + 2), slice(max(col - 1, 0), col + 2))
+        return Picked(
+            grey=round(float(gray[near].mean()) * 100, 1),
+            color=lab_hex(lab[near].reshape(-1, 3).mean(axis=0)),
+        )
 
     @app.get("/api/profiles")
     def list_profiles() -> list[MachineProfile]:

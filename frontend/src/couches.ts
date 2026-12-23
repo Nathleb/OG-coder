@@ -1,6 +1,6 @@
 // What the couches of a sheet are made of (CMP-6 to CMP-10): their images, the defaults of a
 // new couche, and which couches a merge takes.
-import type { Couche, EffectSpec, GeneratorChoice, GeneratorSpec, SheetImage, Trace } from './api'
+import type { Couche, EffectSpec, GeneratorChoice, GeneratorSpec, Shade, SheetImage, Trace, Zone } from './api'
 
 export const SELF = 'self' // the open sketch
 export const SKETCH_PREFIX = 'sketch:' // another sketch of the folder
@@ -50,6 +50,19 @@ export function readsImage(effect: { id: string; params: Couche['effect']['param
   if (effect.id === SELF || effect.id.startsWith(SKETCH_PREFIX)) return true
   const source = spec?.params.find((p) => p.name === 'field')
   return source !== undefined && Number(effect.params.field ?? source.default) === IMAGE_SOURCE
+}
+
+/** How a couche sees the grey of its image: a Gris tracé with its own contrast and inversion. */
+export function shadeOf(c: Couche, images: Record<string, SheetImage>): Shade | null {
+  const image = c.image ? images[c.image] : undefined
+  if (!image?.asset) return null
+  const field = c.effect.id === FIELD
+  return {
+    asset: image.asset,
+    image: image.params,
+    contrast: field ? Number(c.effect.params.field_contrast ?? 1) : 1,
+    invert: field ? Boolean(c.effect.params.field_invert) : false,
+  }
 }
 
 /** CMP-5: what chance leaves alone: a locked couche, an image, the lines of a file. */
@@ -149,4 +162,19 @@ export function withMerged(couches: Couche[], uids: string[], merged: Couche): C
 export function withSeparated(couches: Couche[], from: (c: Couche) => boolean, separated: Couche[]): Couche[] {
   const at = couches.findIndex(from)
   return couches.flatMap((c, i) => (i === at ? separated : from(c) ? [] : [c]))
+}
+
+// --- the zone of an image (GEN-4, GEN-12) ---
+
+export type PickMode = 'grey' | 'color' // what the pipette takes
+
+const BAND = 10 // %, each side of a grey picked
+const TOLERANCE = 20 // ΔE, of a colour picked
+
+/** The zone around a picked grey or colour. */
+export function picked(zone: Zone, mode: PickMode, value: { grey: number; color: string }): Zone {
+  if (mode === 'color') return { ...zone, color: value.color, tolerance: zone.tolerance ?? TOLERANCE }
+  const lo = Math.max(0, Math.round(value.grey - BAND))
+  const hi = Math.min(100, Math.round(value.grey + BAND))
+  return { ...zone, lighter_than: lo, darker_than: Math.max(hi, lo + 1) }
 }

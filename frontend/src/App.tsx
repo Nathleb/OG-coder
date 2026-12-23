@@ -21,6 +21,8 @@ import {
   type GeneratorSpec,
   type ImageParams,
   type SheetImage,
+  type ZoneView,
+  WHOLE_ZONE,
   type Start,
   type Pen,
   type Preset,
@@ -42,6 +44,10 @@ import {
   defaults,
   DRAWING,
   drawsImage,
+  FIELD,
+  picked,
+  type PickMode,
+  shadeOf,
   handCouche,
   keptByChance,
   newTrace,
@@ -55,6 +61,7 @@ import {
   withSeparated,
 } from './couches'
 import { NotebookPanel } from './notebook'
+import type { ZoneTools } from './zone'
 import { DEFAULT_BRUSH, retouched, type Brush } from './retouch'
 import { RetouchBar } from './retouchBar'
 import { sketchTitle } from './text'
@@ -88,6 +95,7 @@ const CodeEditor = lazy(() => import('./codeEditor').then((m) => ({ default: m.C
 const ACCEPT = '.svg,.gcode,.nc,.ngc,.gc,.tap,.txt,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff'
 const LAST_PROJECT = 'og-last-project' // the project reopened on reload
 const SAVE_PAUSE_MS = 1000 // settings save after this pause
+const SLOW_MS = 2500 // a full computation this long gets a quick preview first (ARC-7)
 
 const NEW_SHEET: Partial<CleanupParams> = { fit: false, scale: 100, rotation: 0, offset_x: 0, offset_y: 0 }
 
@@ -176,6 +184,20 @@ export default function App() {
   const [moveCouche, setMoveCouche] = useState(false) // CMP-8: dragging moves the selected couche
   const [simulate, setSimulate] = useState(false)
   const [settled, setSettled] = useState(0) // when the settings of the result were sent
+  // GEN-4, GEN-12: the pipette in hand, the zone over the image, and the zone of each couche
+  const [zonePick, setZonePick] = useState<{ couche: string; mode: PickMode } | null>(null)
+  const [zoneShown, setZoneShown] = useState(false)
+  const [zoneMasks, setZoneMasks] = useState<Record<string, string>>({})
+  const onZoneView = useCallback(
+    (uid: string, view: ZoneView | null) =>
+      setZoneMasks((all) => {
+        const next = { ...all }
+        if (view) next[uid] = view.mask
+        else delete next[uid]
+        return next
+      }),
+    [],
+  )
   const previewHandle = useRef<PreviewHandle>(null)
   // the details drawer under the preview, open or not, kept between sessions
   const [detailsOpen, setDetailsOpenState] = useState(() => localStorage.getItem('og-details') === '1')
@@ -198,8 +220,9 @@ export default function App() {
   const goTo = useCallback((id: StepId) => {
     setStep(id)
     setViewStep(viewFor(id))
-    setCropping(null) // the crop editor and the brush belong to the couches
+    setCropping(null) // the crop editor, the brush and the pipette belong to the couches
     setRetouching(false)
+    setZonePick(null)
   }, [])
 
   const snapshot = useMemo(
@@ -370,19 +393,14 @@ export default function App() {
     }
   }, [project])
 
-  // ARC-7: the settings of the images and their techniques, and those the user validated: an
-  // image is computed at full size only once validated (or at the Export step); until then a
-  // change shows the quick preview, on a smaller image
-  const sourceKey = doc ? `${doc.doc_id}:${JSON.stringify([computeSettings.images, computeSettings.composition])}` : ''
-  const [validated, setValidated] = useState('')
-  const validate = useCallback(() => setValidated(sourceKey), [sourceKey])
-  // the export draws the full size: its step shows it
+  // ARC-7: a change of what traces an image is computed at full size at once. When the last
+  // such computation was slow, a quick preview on smaller images comes first, and the full size
+  // follows by itself.
   const traced = (composition ?? []).some((c) => c.visible && drawsImage(c))
-  const full = !traced || validated === sourceKey || step === 'export'
+  const lastSource = useRef('') // the images and couches of the last full result
+  const sourceCost = useRef(0) // ms, of the last full result of new images or couches
 
   // Every change of a setting recomputes the cleanup, debounced, cancelling the previous call.
-  // The server answers a quick preview with the full result when it already has it, or when
-  // the image is too small for a preview to be worth it.
   useEffect(() => {
     if (!doc || !profileId) return
     const timer = setTimeout(() => {
@@ -391,15 +409,21 @@ export default function App() {
       abort.current = ctrl
       setBusy(true)
       const step = viewStep === 'image' ? null : viewStep
-      const sent = performance.now()
-      api
-        .process(doc.doc_id, computeSettings, step, ctrl.signal, '', !full)
-        .then((r) => {
-          setResult(r)
-          setSettled(sent)
-          setError(null)
-          setRefused(null)
-        })
+      const source = `${doc.doc_id}:${JSON.stringify([computeSettings.images, computeSettings.composition])}`
+      const fresh = source !== lastSource.current
+      const run = async (draft: boolean): Promise<void> => {
+        const sent = performance.now()
+        const r = await api.process(doc.doc_id, computeSettings, step, ctrl.signal, '', draft)
+        if (abort.current !== ctrl) return
+        setResult(r)
+        setSettled(sent)
+        setError(null)
+        setRefused(null)
+        if (r.draft) return run(false)
+        if (fresh) sourceCost.current = performance.now() - sent
+        lastSource.current = source
+      }
+      run(traced && fresh && sourceCost.current > SLOW_MS)
         .catch((e: Error) => {
           if (isLostDocument(e)) void recover()
           else if (e.name !== 'AbortError' && e.message !== 'Calcul annulé.') setError(e.message)
@@ -413,7 +437,7 @@ export default function App() {
     }, 200)
     return () => clearTimeout(timer)
     // sketchVersion: an edited sketch file recomputes (GNR-2); a pen change recomputes nothing
-  }, [doc, profileId, computeSettings, sketchVersion, viewStep, full, recover])
+  }, [doc, profileId, computeSettings, sketchVersion, viewStep, traced, recover])
 
   // GNR-2: follow the sketch file; a new version reloads its parameters and recomputes
   useEffect(() => {
@@ -737,7 +761,39 @@ export default function App() {
     history.commit()
     setLayers(done.couches, done.select)
   }
+  /** The pipette clicked on the image of its couche: its zone around that grey or colour. */
+  const pickZone = async (u: number, v: number) => {
+    const pick = zonePick
+    const couche = sheetCouches.find((c) => c.uid === pick?.couche)
+    const shade = couche && shadeOf(couche, images)
+    if (!pick || !couche || !shade) return
+    setZonePick(null)
+    try {
+      const value = await api.pick(shade, u, v)
+      history.commit()
+      const next =
+        couche.effect.id === FIELD && couche.trace
+          ? { ...couche, trace: { ...couche.trace, ...picked(couche.trace, pick.mode, value) } }
+          : { ...couche, zone: picked(couche.zone ?? WHOLE_ZONE, pick.mode, value) }
+      setLayers(sheetCouches.map((c) => (c.uid === couche.uid ? next : c)))
+      setZoneShown(true)
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+  const zoneTools: ZoneTools = {
+    picking: zonePick,
+    onPick: (couche, mode) => {
+      setZonePick(mode ? { couche, mode } : null)
+      if (mode) setRetouching(false)
+    },
+    shown: zoneShown,
+    onShown: setZoneShown,
+    onView: onZoneView,
+  }
+
   const takeBrush = (tool: Brush['tool'] | null) => {
+    setZonePick(null)
     setRetouching(tool !== null)
     if (tool) setBrush((b) => ({ ...b, tool }))
     setMoveMode(false)
@@ -1030,13 +1086,11 @@ export default function App() {
     erase: () => {
       if (result && !variants) takeBrush(retouching ? null : 'erase')
     },
-    validate: () => {
-      if (!full) validate()
-    },
     escape: () => {
       setShortcutsOpen(false)
       setMachineOpen(false)
-      if (retouching) takeBrush(null)
+      if (zonePick) setZonePick(null)
+      else if (retouching) takeBrush(null)
       else setFullscreen(false)
     },
   })
@@ -1081,6 +1135,13 @@ export default function App() {
       simulate={simulate}
       onSimulateEnd={() => setSimulate(false)}
       brush={retouching ? brush : null}
+      zone={
+        current === 'couches' && zoneShown && activeCouche && zoneMasks[activeCouche]
+          ? { couche: activeCouche, url: zoneMasks[activeCouche] }
+          : null
+      }
+      pick={zonePick?.couche ?? null}
+      onPick={(u, v) => void pickZone(u, v)}
       onStroke={retouch}
       settled={settled}
       theme={theme}
@@ -1670,6 +1731,7 @@ export default function App() {
                     onPen: setLayerPen,
                     onSeparate: separateColors,
                     onCompare: compareTechniques,
+                    zoneTools,
                   }}
                   penList={
                     result && result.layers.length > 0 ? (
@@ -1832,7 +1894,6 @@ export default function App() {
                 <StatusBar
                   result={result}
                   stale={busy}
-                  onValidate={validate}
                   open={detailsOpen}
                   onToggle={() => setDetailsOpen(!detailsOpen)}
                   alert={smallAlert}

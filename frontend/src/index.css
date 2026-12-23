@@ -4061,3 +4061,58 @@ button.icon.dice:hover:not(:disabled) {
 .inspector .split-button {
   margin: 6px 0;
 }
+
+/* --- a zone of an image (GEN-4, GEN-12) -------------------------------------------------------- */
+.range2.hist {
+  height: 60px;
+}
+
+/* the histogram above the track, in the ink; the veils cover both */
+.range2.hist .range2-track {
+  top: 41px;
+}
+
+.range2.hist .range2-veil {
+  top: 0;
+  height: 53px;
+}
+
+.range2.hist input[type='range'] {
+  top: 34px;
+}
+
+.range2-bars {
+  position: absolute;
+  top: 0;
+  left: -7px;
+  width: calc(100% + 14px);
+  height: 38px;
+}
+
+.range2-bars rect {
+  fill: var(--ink);
+  opacity: 0.75;
+}
+
+.zone-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 8px;
+}
+
+.zone-tools .share {
+  margin-left: auto;
+}
+
+.zone-tools button.on {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.zone-color {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}

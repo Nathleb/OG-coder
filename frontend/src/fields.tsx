@@ -152,6 +152,8 @@ export function RangeField(props: {
   unit?: string
   help?: string
   track?: string // CSS background of the track
+  histogram?: number[] // how many values fall in each part of the range, drawn on the track
+  extra?: ReactNode // under the track
 }) {
   const [open, setOpen] = useState(false)
   const min = props.min ?? 0
@@ -168,9 +170,10 @@ export function RangeField(props: {
         {props.help && <InfoButton open={open} onToggle={() => setOpen((o) => !o)} label={props.label} />}
       </div>
       <div
-        className="range2"
+        className={`range2${props.histogram ? ' hist' : ''}`}
         style={{ '--lo': pos(props.low), '--hi': pos(props.high), '--track': props.track } as CSSProperties}
       >
+        {props.histogram && <Bars values={props.histogram} />}
         <span className="range2-track" aria-hidden="true" />
         <span className="range2-veil lo" aria-hidden="true" />
         <span className="range2-veil hi" aria-hidden="true" />
@@ -196,8 +199,24 @@ export function RangeField(props: {
           onChange={(e) => props.onChange(props.low, Math.max(e.target.valueAsNumber, props.low))}
         />
       </div>
+      {props.extra}
       {props.help && <p className="help">{props.help}</p>}
     </div>
+  )
+}
+
+/** A histogram filling its box, the tallest bar at the top; a square root shows the small
+ * counts next to a large one. */
+function Bars({ values }: { values: number[] }) {
+  const top = Math.sqrt(Math.max(...values, 1e-9))
+  const w = 100 / values.length
+  return (
+    <svg className="range2-bars" viewBox="0 0 100 100" preserveAspectRatio="none">
+      {values.map((v, i) => {
+        const h = (Math.sqrt(v) / top) * 100
+        return h > 0 ? <rect key={i} x={i * w} y={100 - h} width={w} height={h} /> : null
+      })}
+    </svg>
   )
 }
 

@@ -20,7 +20,6 @@ const SHORTCUTS: [string[], string][] = [
   [['D'], 'Afficher ou replier les détails sous l’aperçu'],
   [['E'], "Sketch : ouvrir ou fermer l'éditeur de code"],
   [['G'], 'Prendre ou poser la gomme, sur la couche choisie'],
-  [['V'], 'Image : calculer en taille réelle ce que montre l’aperçu rapide'],
   [['R'], 'Relancer le hasard : les effets non verrouillés, ou la graine d’un sketch'],
   [['Maj', 'R'], 'Relancer seulement les réglages des effets non verrouillés'],
   [['Ctrl', 'Entrée'], "Dans l'éditeur : enregistrer et exécuter le sketch"],

@@ -3,7 +3,7 @@
 // its modifiers, and draws, covers or masks the couches below it. The outline lists the
 // couches in compact rows, the inspector under it shows the settings of the selected one.
 import { useRef, useState } from 'react'
-import { api, sketches, type Couche, type CoucheMode, type EffectCatalogue, type EffectSpec, type GeneratorSpec, type ImageParams, type ParamSpec, type ParamValue, type Pen, type SheetImage, type SketchFile, type Step } from './api'
+import { api, sketches, type Couche, type CoucheMode, type EffectCatalogue, type EffectSpec, type GeneratorSpec, type ImageParams, type ParamSpec, type ParamValue, type Pen, type SheetImage, type SketchFile, type Step, WHOLE_ZONE } from './api'
 import {
   canFreeze,
   DRAWING,
@@ -20,6 +20,7 @@ import {
   readsImage,
   SELF,
   SELF_COUCHE,
+  shadeOf,
   SKETCH_PREFIX,
   traceSummary,
   uid,
@@ -33,6 +34,7 @@ import { firstSentence, fr } from './text'
 import { thumbId, thumbSrcSet, thumbUrl, useThumbIndex, type ThumbIndex } from './thumbs'
 import { ImageBlock } from './imageBlock'
 import { GeneratorFields, TraceEditor } from './trace'
+import { ZoneEditor, type ZoneTools } from './zone'
 import { Icon, type IconName } from './ui'
 
 const SKETCHES_CATEGORY = 'Sketches'
@@ -50,6 +52,12 @@ const MODES: { id: CoucheMode; label: string; icon: IconName; help: string }[] =
 const MODE_HELP =
   'La surface d’une couche : l’intérieur de ses formes fermées et l’épaisseur de ses traits (un texte : ses traits seuls), élargie de l’écart. ' +
   MODES.map((m) => `${m.label} : ${m.help}`).join(' ')
+
+/** GEN-12: the colours the couches of an image share out, each pixel going to the nearest. */
+function sharedColors(couches: Couche[], image: string | null | undefined): string[] {
+  const zones = couches.filter((c) => image && c.image === image).map((c) => (c.effect.id === FIELD ? c.trace : c.zone))
+  return [...new Set(zones.flatMap((z) => (z?.color && z.tolerance == null ? [z.color.toLowerCase()] : [])))]
+}
 
 /** What draws the couches that are lines rather than an effect. */
 const DRAWING_SPEC: EffectSpec = {
@@ -165,6 +173,7 @@ export function CompositionEditor(props: {
   onPen: (id: number, pen: Pen) => void
   onSeparate: (couche: Couche, count: number) => Promise<void> // GEN-12
   onCompare: (couche: string, technique: number | null) => void // every technique on the image
+  zoneTools: ZoneTools // GEN-4, GEN-12: the pipette and the zone over the image
 }) {
   const { catalogue } = props
   const couches = props.couches ?? (props.self ? [SELF_COUCHE] : [])
@@ -238,7 +247,7 @@ export function CompositionEditor(props: {
     }
     const effect = { id, params: {} }
     const reads = id !== SELF && !id.startsWith(SKETCH_PREFIX) && readsImage(effect, specOf(id))
-    return { ...c, effect, image: reads ? image : null, trace: undefined, asset: null }
+    return { ...c, effect, image: reads || c.zone ? image : null, trace: undefined, asset: null }
   }
   const addCouche = (id: string) => {
     const fresh = withEffect({ ...newCouche(id), pen: newPen(couches) }, id)
@@ -440,6 +449,8 @@ export function CompositionEditor(props: {
           pens={props.pens}
           onPen={props.onPen}
           onCompare={drawsImage(couche) ? (t) => props.onCompare(couche.uid, t) : undefined}
+          zoneTools={props.zoneTools}
+          colors={sharedColors(couches, couche.image)}
           onChange={update}
           onChangeEffect={(anchor) => setPicking({ kind: 'change', anchor })}
           onAddModifier={(anchor) => setPicking({ kind: 'modifier', anchor })}
@@ -508,6 +519,8 @@ function CoucheInspector(props: {
   cropping: string | null
   onCrop: (key: string | null) => void
   onSeparate: (count: number) => Promise<void>
+  zoneTools: ZoneTools
+  colors: string[] // the colours the couches of its image share out (GEN-12)
   generators: GeneratorSpec[]
   mmPerPx: number | null
   pens: Record<string, Pen>
@@ -527,12 +540,16 @@ function CoucheInspector(props: {
     const next = { ...c, effect: { ...c.effect, params: { ...c.effect.params, [name]: v } } }
     // a grey that becomes the image takes the one on the sheet, one that no longer is leaves it
     if (name === 'field' && Number(v) === IMAGE_SOURCE) next.image = c.image ?? Object.keys(props.images)[0] ?? null
-    else if (name === 'field' && !c.trace?.color) next.image = null
+    else if (name === 'field' && !c.trace?.color && !c.zone) next.image = null
     props.onChange(next)
   }
   const drawing = c.effect.id === DRAWING
   const isSketch = c.effect.id === SELF || c.effect.id.startsWith(SKETCH_PREFIX)
   const reads = readsImage(c.effect, spec)
+  const field = c.effect.id === FIELD
+  const shade = shadeOf(c, props.images)
+  const zoneProps = { couche: c.uid, shade, colors: props.colors, tools: props.zoneTools }
+  const zoned = !field && !drawing && Boolean(c.zone)
   // a couche that traces its image does it on its pixels: no seed of its own
   const ofImage = drawsImage(c)
   const pen = c.pen > 0 ? (props.pens[c.pen] ?? {}) : null
@@ -567,12 +584,12 @@ function CoucheInspector(props: {
         </button>
       )}
       {spec && <p className="technique-desc">{spec.description}</p>}
-      {reads && (
+      {(reads || zoned) && (
         <ImageBlock
           couche={c}
           images={props.images}
           sharedBy={props.sharedBy}
-          required={!isSketch}
+          required={!isSketch || zoned}
           onChange={props.onChange}
           onCopy={props.onImageCopy}
           onParams={props.onImage}
@@ -662,9 +679,44 @@ function CoucheInspector(props: {
           onChange={(trace) => props.onChange({ ...c, trace })}
           generators={props.generators}
           mmPerPx={props.mmPerPx}
-          withColor={Boolean(c.image)}
+          zone={{ ...zoneProps, tones: ofImage }}
           onCompare={props.onCompare}
         />
+      )}
+      {!field && !drawing && (
+        <>
+          <h3 className="inspector-sub">Zone de l’image</h3>
+          {c.zone ? (
+            <>
+              <ZoneEditor
+                {...zoneProps}
+                tones
+                zone={c.zone}
+                onChange={(zone) => props.onChange({ ...c, zone })}
+                help="La couche ne garde ses traits que dans ces gris de son image, du noir (0 %) au blanc (100 %), et dans sa couleur si elle en a une ; c’est aussi sa surface pour les modes. La pipette les prend sur l’image."
+              />
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => props.onChange({ ...c, zone: null, image: reads ? c.image : null })}
+                title="La couche trace de nouveau partout"
+              >
+                Retirer la zone
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="ghost add wide"
+              onClick={() =>
+                props.onChange({ ...c, zone: WHOLE_ZONE, image: c.image ?? Object.keys(props.images)[0] ?? null })
+              }
+              title="Ne garder les traits de cette couche que dans certains gris ou une couleur d’une image"
+            >
+              <Icon name="plus" /> Limiter à une zone d’une image
+            </button>
+          )}
+        </>
       )}
 
       <h3 className="inspector-sub">Place et taille</h3>

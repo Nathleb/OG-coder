@@ -131,3 +131,42 @@ def test_fitting_a_sheet_of_one_image_fills_the_margins(sheet_doc):
     x0, y0, x1, y1 = result.transform.frame(alone.content)
     assert min(x0, y0) == pytest.approx(15) or y0 == pytest.approx(15)
     assert x0 >= 15 - 1e-6 and x1 <= 285 + 1e-6 and y1 <= 195 + 1e-6
+
+
+def test_an_effect_keeps_to_a_zone_of_its_image(sheet_doc):
+    """CMP-11: a pattern over the sheet, kept to the dark half of a ramp (black on the left)."""
+    doc, images = sheet_doc
+    lines = couche("p", "pattern", params={"spacing": 3, "margin": 0}, image="photo")
+    dark = Couche.model_validate({**lines.model_dump(), "zone": {"darker_than": 50}})
+    whole = doc.source(SHEET, images=images, composition=[lines]).drawing.all_lines()
+    kept = points(doc.source(SHEET, images=images, composition=[dark]).drawing.all_lines())
+    x0, _, x1, _ = doc.source(SHEET, images=images, composition=[dark]).images[0].rect
+    assert len(kept) and kept.real.min() >= x0 - 0.5 and kept.real.max() <= (x0 + x1) / 2 + 0.5
+    assert points(whole).real.max() > x1 - 1  # without its zone it goes across
+
+
+def test_a_colour_with_a_tolerance_keeps_what_is_near_it(tmp_path):
+    """GEN-12: red within its tolerance, whatever the other couches' colours."""
+    rgb = np.zeros((100, 200, 3), np.uint8)
+    rgb[:, :100] = (220, 30, 30)  # red
+    rgb[:, 100:] = (200, 60, 50)  # a red a little off
+    png = io.BytesIO()
+    Image.fromarray(rgb).save(png, "PNG")
+    store = AssetStore(tmp_path)
+    asset = store.add("rouges.png", png.getvalue(), SHEET[1])
+    doc = Document("t", "sheet", store)
+    images = {"photo": SheetImage.model_validate({"asset": asset.id})}
+
+    def width(tolerance: float | None, other: str | None) -> float:
+        zone = {"color": "#dc1e1e", "tolerance": tolerance}
+        couches = [
+            couche("r", "pattern", params={"spacing": 2, "margin": 0}, image="photo", zone=zone)
+        ]
+        if other:
+            couches.append(couche("o", "pattern", image="photo", zone={"color": other}))
+        z = points(doc.source(SHEET, images=images, composition=couches).drawing.layers[0].lines)
+        return float(z.real.max() - z.real.min())
+
+    narrow, wide = width(5, None), width(40, None)
+    assert wide > 1.8 * narrow  # the tolerance takes the other red in
+    assert width(40, "#c83c32") == pytest.approx(wide, abs=0.5)  # whatever the others share

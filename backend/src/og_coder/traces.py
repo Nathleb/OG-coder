@@ -11,9 +11,8 @@ from .generators import GeneratorChoice, zone_mask
 COLOR = r"^#[0-9a-fA-F]{6}$"
 
 
-class Trace(BaseModel):
-    """CMP-6: what a Gris tracé couche draws: the part of its grey in a zone, a band of grey
-    (GEN-4) or a colour of the image (GEN-12), traced by one or more techniques (GEN-3)."""
+class Zone(BaseModel):
+    """GEN-4, GEN-12: a part of an image, a band of grey and a colour."""
 
     model_config = ConfigDict(allow_inf_nan=False)  # NaN or Infinity from the API: 422
     darker_than: float = Field(100.0, ge=0, le=100, description="GEN-4: A, %")
@@ -24,13 +23,40 @@ class Trace(BaseModel):
         description="GEN-12: the couche keeps the pixels nearer this colour than the other "
         "couches' colours and the paper",
     )
-    generators: list[GeneratorChoice] = Field(default_factory=lambda: [GeneratorChoice()])
+    tolerance: float | None = Field(
+        None,
+        gt=0,
+        le=150,
+        description="GEN-12: the pixels within this distance of the colour (CIELAB ΔE) are "
+        "kept, whatever the other couches; None: the nearest colour",
+    )
 
     def zone(self, gray: np.ndarray) -> np.ndarray:
         """GEN-4: the cells of the grey in the band; all of them for the whole band."""
         if (self.darker_than, self.lighter_than) == (100.0, 0.0):
             return np.ones(gray.shape, dtype=bool)
         return zone_mask(gray, self.darker_than, self.lighter_than)
+
+    @property
+    def whole(self) -> bool:
+        """Every pixel: no band, no colour."""
+        return (self.darker_than, self.lighter_than) == (100.0, 0.0) and not self.color
+
+    @property
+    def nearest(self) -> str | None:
+        """The colour it shares out with the other couches of its image (GEN-12)."""
+        return self.color.lower() if self.color and self.tolerance is None else None
+
+    def key(self) -> list[object]:
+        color = self.color.lower() if self.color else None
+        return [self.darker_than, self.lighter_than, color, self.tolerance]
+
+
+class Trace(Zone):
+    """CMP-6: what a Gris tracé couche draws: the part of its grey in a zone, a band of grey
+    (GEN-4) or a colour of the image (GEN-12), traced by one or more techniques (GEN-3)."""
+
+    generators: list[GeneratorChoice] = Field(default_factory=lambda: [GeneratorChoice()])
 
 
 FIELD_STYLE = 6  # the rendering of a Gris tracé couche saved before techniques: levels

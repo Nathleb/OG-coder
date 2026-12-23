@@ -33,7 +33,7 @@ from .lineops import Region, clip, region_raster, silhouette
 from .model import Drawing, Layer, LayerPen, Line
 from .modifiers import MODIFIERS, ModContext, region_kept
 from .progress import Tick
-from .traces import FIELD_STYLE, Trace, style_technique
+from .traces import FIELD_STYLE, Trace, Zone, style_technique
 
 SELF = "self"  # the effect of a couche that runs the open sketch
 SKETCH_PREFIX = "sketch:"  # followed by the file name of a sketch of the folder
@@ -77,6 +77,7 @@ class Couche(BaseModel):
     modifiers: list[Step] = Field(default_factory=list)
     trace: Trace | None = None  # CMP-6: a Gris tracé couche's zone and techniques
     image: str | None = None  # the image it reads: a key of the document's images
+    zone: Zone | None = None  # CMP-11: its lines kept to this part of its image
     asset: str | None = None  # the file of a drawing couche; None: an empty one, to draw on
     edits: list[Edit] = Field(default_factory=list, max_length=5000)  # CMP-10
     # CMP-8: its size, rotation and position, applied after its modifiers and retouches, mm

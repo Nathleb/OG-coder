@@ -1,15 +1,16 @@
 // The settings of a technique, built from what it declares, and the zone and techniques of
 // a Gris tracé couche (CMP-6): a band of grey or a colour of the image, and one or more
 // techniques, each with all its settings.
-import { useState } from 'react'
+import { useState, type ComponentProps } from 'react'
 import type { GeneratorChoice, GeneratorSpec, ParamSpec, ParamValue, Trace } from './api'
 import { defaults } from './couches'
-import { Check, ChoiceField, NumberField, RangeField, TextField } from './fields'
+import { Check, ChoiceField, NumberField, TextField } from './fields'
 import { Thumb } from './picker'
 import { techniqueThumb } from './techniqueCards'
 import { TechniquePicker } from './techniquePicker'
 import { fr } from './text'
 import { Icon } from './ui'
+import { ZoneEditor } from './zone'
 
 /** Settings built from the parameters a generator or a sketch declares. */
 export function GeneratorFields(props: {
@@ -82,7 +83,7 @@ export function TraceEditor(props: {
   onChange: (trace: Trace) => void
   generators: GeneratorSpec[]
   mmPerPx: number | null // the size on paper of a pixel of the grey, for px settings
-  withColor: boolean // a colour of the image can be its zone (GEN-12)
+  zone: Omit<ComponentProps<typeof ZoneEditor>, 'zone' | 'onChange' | 'help'>
   onCompare?: (technique: number | null) => void // every technique in place of one, or added
 }) {
   const { trace, generators } = props
@@ -95,34 +96,12 @@ export function TraceEditor(props: {
   return (
     <>
       <h3 className="inspector-sub">Zone</h3>
-      <RangeField
-        label="Tons dessinés"
-        unit="%"
-        low={trace.lighter_than}
-        high={trace.darker_than}
-        step={1}
-        track="linear-gradient(to right, #111, #fff)"
-        onChange={(low, high) => set({ lighter_than: low, darker_than: high })}
-        help="Les gris que cette couche dessine, du noir (0 %) au blanc (100 %). 0 à 100 % : tout le gris ; 30 à 70 % réservent la couche aux tons moyens. La zone est aussi sa surface pour les modes Cache, Masque et Évide."
+      <ZoneEditor
+        {...props.zone}
+        zone={trace}
+        onChange={(z) => set(z)}
+        help="Les gris que cette couche dessine, du noir (0 %) au blanc (100 %), sur l’histogramme de l’image : 0 à 100 % gardent tout, 30 à 70 % les tons moyens. La pipette les prend sur l’image. La zone est aussi la surface de la couche pour les modes Cache, Masque et Évide."
       />
-      {props.withColor && (
-        <div className="field layer-color">
-          <Check
-            label="Couleur"
-            checked={Boolean(trace.color)}
-            onChange={(v) => set({ color: v ? '#000000' : null })}
-            hint="La couche ne garde que les points de l'image plus proches de sa couleur que de celles des autres couches et du papier"
-          />
-          {trace.color && (
-            <input
-              type="color"
-              value={trace.color}
-              onChange={(e) => set({ color: e.target.value })}
-              aria-label="Couleur de la zone"
-            />
-          )}
-        </div>
-      )}
 
       <h3 className="inspector-sub">Techniques</h3>
       {trace.generators.map((choice, g) => {

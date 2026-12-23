@@ -110,11 +110,33 @@ export interface Pen {
 }
 
 /** CMP-6: what a Gris tracé couche draws: its grey in a zone, by one or more techniques. */
-export interface Trace {
+/** GEN-4, GEN-12: a part of an image, a band of grey and a colour. */
+export interface Zone {
   darker_than: number // GEN-4, %
   lighter_than: number // %
-  color?: string | null // GEN-12: keeps the pixels nearest this colour, #rrggbb
+  color?: string | null // GEN-12: keeps the pixels of this colour, #rrggbb
+  tolerance?: number | null // CIELAB ΔE around it; null: the pixels nearest it of all couches
+}
+
+export const WHOLE_ZONE: Zone = { darker_than: 100, lighter_than: 0, color: null, tolerance: null }
+
+export interface Trace extends Zone {
   generators: GeneratorChoice[]
+}
+
+/** What a zone keeps of its image, to see it before drawing in it. */
+export interface ZoneView {
+  histogram: number[] // share of the pixels in each grey, black first
+  share: number // of the pixels in the zone
+  mask: string // data URL: the zone clear, the rest dimmed
+}
+
+/** How a couche sees the grey of its image. */
+export interface Shade {
+  asset: string
+  image: ImageParams
+  contrast: number
+  invert: boolean
 }
 
 /** An image on the sheet and its treatment; the couches that name it share them. */
@@ -167,6 +189,7 @@ export interface Couche {
   modifiers: Step[]
   trace?: Trace | null // CMP-6: a Gris tracé couche's zone and techniques
   image?: string | null // the image it reads, a key of the document's images
+  zone?: Zone | null // CMP-11: its lines kept to this part of its image
   asset?: string | null // the file of a drawing couche; null: made by hand
   edits?: Edit[] // CMP-10
   scale?: number // CMP-8: its size, %
@@ -487,6 +510,10 @@ export const api = {
   /** ENT-5: the imported image turned and mirrored, not cropped, to crop it on. */
   sourceUrl: (asset: string, image: ImageParams, size = 1600) =>
     `/api/source/${asset}.jpg?rotate=${image.rotate}&mirror_x=${image.mirror_x}&mirror_y=${image.mirror_y}&size=${size}`,
+  zone: (shade: Shade, zone: Zone, colors: string[], signal?: AbortSignal) =>
+    post<ZoneView>('/api/zone', { ...shade, zone, colors }, signal),
+  pick: (shade: Shade, x: number, y: number) =>
+    post<{ grey: number; color: string }>('/api/zone/pick', { ...shade, x, y }),
   palette: (asset: string, image: ImageParams, count: number) =>
     post<string[]>('/api/palette', { asset, image, count }),
   variant: (docId: string, settings: Settings, grid: string, signal?: AbortSignal) =>

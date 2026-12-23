@@ -43,6 +43,16 @@ def dominant_colors(lab: np.ndarray, count: int) -> list[str]:
     return [_hex(centres[i]) for i in order]
 
 
+def lab_hex(lab: np.ndarray) -> str:
+    """A CIELAB colour as #rrggbb."""
+    return _hex(np.asarray(lab, dtype=np.float64))
+
+
+def color_distance(lab: np.ndarray, color: str) -> np.ndarray:
+    """The distance of each pixel to a colour, CIELAB ΔE (1976)."""
+    return np.asarray(np.sqrt(np.sum((lab - _lab(color)) ** 2, axis=-1)), dtype=np.float32)
+
+
 def nearest_color(lab: np.ndarray, colors: list[str]) -> np.ndarray:
     """Index in `colors` of the nearest colour of each pixel, -1 where the paper is nearer."""
     refs = np.array([PAPER, *(_lab(c) for c in colors)], dtype=np.float32)
