@@ -110,6 +110,9 @@ class ProcessRequest(Settings):
     job: str = ""
     # a quick preview: the images are traced at a smaller size (draft_settings)
     draft: bool = False
+    # the lines the cleanup removed and joined, which only their overlay shows: the larger
+    # part of the answer of a dense drawing
+    show_removed: bool = True
 
 
 class MergeRequest(ProcessRequest):
@@ -1121,7 +1124,15 @@ def create_app(
             (im.couche, im.image, im.asset, im.key, im.rect, im.transform.k, im.transform.t)
             for im in src.images
         ]
-        view = (result.token, req.step, draft, profile.model_dump_json(), images, parts)
+        view = (
+            result.token,
+            req.step,
+            draft,
+            req.show_removed,
+            profile.model_dump_json(),
+            images,
+            parts,
+        )
         key = "answer-" + hashlib.sha1(repr(view).encode()).hexdigest()
         cache = session(req.doc_id).views
         hit = cache.peek(key)
@@ -1172,9 +1183,9 @@ def create_app(
         tick("Statistiques", 0.2)
         geometry = _geometry(layers)
         tick("Statistiques", 0.4)
-        removed_geometry = _geometry(removed)
+        removed_geometry = _geometry(removed) if req.show_removed else []
         tick("Statistiques", 0.6)
-        joined_geometry = _geometry(joined)
+        joined_geometry = _geometry(joined) if req.show_removed else []
         steps = [_step_summary(st) for st in result.steps]
         tick("Statistiques", 0.8)
         ghosts = _ghosts(src.couches, result.transform, session(req.doc_id).views, tick)

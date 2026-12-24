@@ -522,8 +522,21 @@ export const api = {
   merge: (docId: string, settings: Settings, uids: string[], name: string) =>
     post<Couche>('/api/merge', { doc_id: docId, ...settings, uids, name }),
   /** `job`: a second computation of the document at once (the snapshot), not cancelling the first. */
-  process: (docId: string, settings: Settings, step: string | null, signal?: AbortSignal, job = '', draft = false) =>
-    post<ProcessResult>('/api/process', { doc_id: docId, ...settings, step, job, draft }, signal),
+  // removed: the lines the cleanup removed and joined, which only their overlay shows
+  process: (
+    docId: string,
+    settings: Settings,
+    step: string | null,
+    signal?: AbortSignal,
+    job = '',
+    draft = false,
+    removed = true,
+  ) =>
+    post<ProcessResult>(
+      '/api/process',
+      { doc_id: docId, ...settings, step, job, draft, show_removed: removed },
+      signal,
+    ),
   exportCheck: (docId: string, settings: Settings, split: boolean, signal?: AbortSignal) =>
     post<ExportCheck>('/api/export/check', { doc_id: docId, ...settings, split_layers: split }, signal),
   /** ENT-5: the imported image turned and mirrored, not cropped, to crop it on. */

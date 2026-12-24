@@ -414,6 +414,7 @@ export default function App() {
   // follows by itself.
   const traced = (composition ?? []).some((c) => c.visible && drawsImage(c))
   const lastSource = useRef('') // the images and couches of the last full result
+  const showRemoved = preview.showRemoved // its lines are sent only while their overlay is on
   const sourceCost = useRef(0) // ms, of the last full result of new images or couches
 
   // Every change of a setting recomputes the cleanup, debounced, cancelling the previous call.
@@ -429,7 +430,7 @@ export default function App() {
       const fresh = source !== lastSource.current
       const run = async (draft: boolean): Promise<void> => {
         const sent = performance.now()
-        const r = await api.process(doc.doc_id, computeSettings, step, ctrl.signal, '', draft)
+        const r = await api.process(doc.doc_id, computeSettings, step, ctrl.signal, '', draft, showRemoved)
         if (abort.current !== ctrl) return
         setResult(r)
         setSettled(sent)
@@ -453,7 +454,7 @@ export default function App() {
     }, 200)
     return () => clearTimeout(timer)
     // sketchVersion: an edited sketch file recomputes (GNR-2); a pen change recomputes nothing
-  }, [doc, profileId, computeSettings, sketchVersion, viewStep, traced, recover])
+  }, [doc, profileId, computeSettings, sketchVersion, viewStep, traced, recover, showRemoved])
 
   // GNR-2: follow the sketch file; a new version reloads its parameters and recomputes
   useEffect(() => {
