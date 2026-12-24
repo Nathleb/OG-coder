@@ -907,7 +907,7 @@ def _string_art(sheet: Sheet, p: P, rng: np.random.Generator) -> None:
     corners = np.exp(1j * (TAU * np.arange(sides) / sides - np.pi / 2))
     t = np.linspace(0, 1, nails)
     lines: list[Line] = []
-    skip = int(p["skip"])
+    skip = min(int(p["skip"]), sides - 3)  # further, the threads run back along the sides
     for k in range(sides):
         a, b, c = corners[k], corners[(k + 1) % sides], corners[(k + 2 + skip) % sides]
         # threads from one side to the next: nail i of the first to nail i of the second, the
