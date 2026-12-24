@@ -170,12 +170,12 @@ def _flame_draw(sheet: Sheet, p: P, rng: np.random.Generator) -> None:
     ys_, xs_ = np.nonzero(probe)
     weight = probe[ys_, xs_]
     span = []  # the box holding most of the points, in the plane
-    for idx in (xs_, ys_):
+    for idx in (xs_, ys_) if len(weight) else ():
         coord = wide[0] + (idx + 0.5) * (wide[2] - wide[0]) / 64
         order = np.argsort(coord)
         c, cw = coord[order], np.cumsum(weight[order]) / weight.sum()
         span.append((c[np.searchsorted(cw, 0.005)], c[min(np.searchsorted(cw, 0.995), len(c) - 1)]))
-    (lx, hx), (ly, hy) = span
+    (lx, hx), (ly, hy) = span or [(-2.0, 2.0), (-2.0, 2.0)]  # no draw left the probe empty
     frame = frame_of(sheet, float(p["margin"]))
     cols, rows = grid_over(frame, STEP)
     k = min(cols / max(hx - lx, 1e-6), rows / max(hy - ly, 1e-6))
