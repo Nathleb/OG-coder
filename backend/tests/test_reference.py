@@ -140,9 +140,10 @@ def test_rotated_fit_stays_inside_the_sheet_and_validates():
         assert validate_gcode(write_gcode(result.drawing.layers, PROFILE), PROFILE) == []
 
 
-def test_fit_keeps_lines_past_the_frame_out_of_the_margins():
-    """PLA-3, PLA-4: a sketch that draws past its own sheet is cut at that frame, so fitting
-    puts every line inside the margins, and the G-code passes."""
+def test_fit_frames_the_content_and_keeps_what_passes_it_on_the_paper():
+    """PLA-3, PLA-4: a sketch that draws past its own sheet is not cut at that frame:
+    fitting puts the frame inside the margins, what passes it stays while it is on the
+    paper, the rest is cut at the sheet's edge, and the G-code passes."""
     w, h = PROFILE.width, PROFILE.height
     lines = [
         np.array([x - 100 - 60j, x + 100 + h * 1j + 60j]) for x in np.linspace(-50, w + 50, 25)
@@ -154,9 +155,23 @@ def test_fit_keeps_lines_past_the_frame_out_of_the_margins():
         result = run_cleanup(drawing, params, (w, h), frame=(0.0, 0.0, w, h))
         x0, y0, x1, y1 = result.drawing.bounds() or (0, 0, 0, 0)
         tol = 1e-6
-        assert x0 >= margin - tol and y0 >= margin - tol
-        assert x1 <= w - margin + tol and y1 <= h - margin + tol
+        assert x0 >= -tol and y0 >= -tol and x1 <= w + tol and y1 <= h + tol
+        assert x0 < margin and y0 < margin  # past the frame, in the margins: kept
+        fx0, fy0, fx1, fy1 = result.transform.frame((0.0, 0.0, w, h))
+        assert fx0 >= margin - tol and fy0 >= margin - tol
+        assert fx1 <= w - margin + tol and fy1 <= h - margin + tol
         assert validate_gcode(write_gcode(result.drawing.layers, PROFILE), PROFILE) == []
+
+
+def test_a_shift_of_the_layout_keeps_what_it_brings_onto_the_paper():
+    """PLA-3: a line past the document's frame that the layout's shift brings onto the
+    sheet is drawn there; only what stays past the sheet's edge is cut."""
+    w, h = PROFILE.width, PROFILE.height
+    drawing = Drawing([Layer(1, "a", [np.array([-15 + 100j, 40 + 100j])])])
+    params = CleanupParams(fit=False, offset_x=20.0)
+    result = run_cleanup(drawing, params, (w, h), frame=(0.0, 0.0, w, h))
+    x0, _, x1, _ = result.drawing.bounds() or (0, 0, 0, 0)
+    assert x1 - x0 == pytest.approx(55, abs=0.01)  # all of it, now from 5 to 60 mm
 
 
 def test_merge_leaves_no_line_shorter_than_the_minimum():

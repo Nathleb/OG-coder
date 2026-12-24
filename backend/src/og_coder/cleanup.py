@@ -1,16 +1,16 @@
 """Cleanup (NET-2, NET-3, NET-4, NET-7) and optimisation (OPT-1, OPT-2, OPT-3).
 
 Steps run in this order on every layer:
-cut at the document's frame (PLA-3) -> placement (fit, scale, offset) -> cut at the sheet's
-edge (PLA-3) -> group (NET-7) -> smooth and simplify (NET-3) -> overlaps (NET-4)
--> minimum length (NET-2) -> merge (OPT-1) -> sort and reloop (OPT-2, OPT-3).
+placement (fit, scale, offset) -> cut at the sheet's edge (PLA-3) -> group (NET-7)
+-> smooth and simplify (NET-3) -> overlaps (NET-4) -> minimum length (NET-2)
+-> merge (OPT-1) -> sort and reloop (OPT-2, OPT-3).
 
 OPT-5: the steps that do not change what the paper shows (overlaps, merge, ordering) each
 have a time budget, STEP_BUDGET for all the layers together; past it the step is abandoned
 and its input passes through, a valid drawing, and the result says which step was skipped.
 
-Placement runs first so that every length below is a length on the paper; the frame cut
-comes before it, so that fitting puts what the frame shows inside the margins.
+Placement runs first so that every length below is a length on the paper, and nothing is
+cut before it: what the sheet shows, wherever the placement puts it, is what is drawn.
 The minimum length filter runs after the steps that can shorten a line, so no
 output line is shorter than it; it runs again on the merge's output, whose network
 cuts a line where another one's end lands in its middle.
@@ -84,7 +84,7 @@ class CleanupResult:
     removed: Drawing  # lines and pieces deleted by NET-2 and NET-4, for display
     transform: Transform  # placement applied to the input
     steps: list[Step]  # APE-7: output of each step, in order, ending with "result"
-    placed: Drawing  # the input cut at its frame and placed, before the cut at the sheet
+    placed: Drawing  # the input placed, before the cut at the sheet's edge
     skipped: list[str] = field(default_factory=list)  # OPT-5: the steps abandoned, in order
     # names this result while it is kept: what is made from it (the answer to the interface,
     # the G-code) is kept under it
@@ -591,19 +591,6 @@ def _drawn_lines(geoms: np.ndarray) -> list[Line]:
     return list(np.split(xy[:, 0] + 1j * xy[:, 1], cuts))
 
 
-def cut_to_frame(
-    drawing: Drawing, frame: Frame | None, tick: Tick = no_tick
-) -> tuple[Drawing, list[list[Line]]]:
-    """PLA-3: the lines cut at the edge of their document's frame (a sketch's sheet, an
-    image), so that the drawing is what its frame shows; and, per layer, what was cut off.
-    Without a frame the drawing is its own bounds: nothing is cut."""
-    if frame is None:
-        return drawing, [[] for _ in drawing.layers]
-    parts = [clip_to_rect(la.lines, frame, tick, "Cadre") for la in drawing.layers]
-    kept = [replace(la, lines=p[0]) for la, p in zip(drawing.layers, parts, strict=True)]
-    return Drawing(kept), [p[1] for p in parts]
-
-
 class _Stages:
     """The steps of one layer's cleanup kept between computations: each is keyed by the key
     of its input and its own settings, so a change of one setting reruns its step and those
@@ -712,35 +699,29 @@ def run_cleanup(
     memo: Lru | None = None,
     keys: list[str] | None = None,
 ) -> CleanupResult:
-    """PLA-3: the lines are cut at their frame before placement, so that fitting puts what
-    the frame shows inside the margins, then at the sheet's edge; NET-7 to OPT-1 follow.
+    """PLA-3: nothing is cut before placement (the frame turns and places the drawing, the
+    fit puts the content inside the margins); the lines are cut at the sheet's edge, where
+    they lie on the paper, then NET-7 to OPT-1 follow.
 
     With a `memo` and the `keys` of the layers of the drawing (of their lines), the steps of
     each layer are kept between computations (`_Stages`)."""
     height = sheet[1]
-    tick("Cadre", None)
-    framed, frame_cut = cut_to_frame(drawing, frame, tick)
     tick("Mise en page", None)
-    placed, transform = place(framed, params, sheet, frame, content)
-
-    def move(lines: list[Line]) -> list[Line]:
-        return [ln * transform.k + transform.t for ln in lines]
-
+    placed, transform = place(drawing, params, sheet, frame, content)
     page = (0.0, 0.0, *sheet)
     pen = complex(0, height)  # machine origin, bottom-left of the sheet
     out_layers, removed_layers = [], []
     record = _Recorder()
     budgets = _Budget(STEP_BUDGET if budget is None else budget, tick)
     # the step exists for every layer or none, so that the steps line up across layers
-    off_sheet = any(frame_cut) or any(_outside(la.lines, page).any() for la in placed.layers)
-    layers = zip(drawing.layers, placed.layers, frame_cut, strict=True)
-    for index, (source, layer, cut) in enumerate(layers):
+    off_sheet = any(_outside(la.lines, page).any() for la in placed.layers)
+    for index, layer in enumerate(placed.layers):
         lines = layer.lines
-        record("input", "Entrée", move(source.lines) if cut else lines)
+        record("input", "Entrée", lines)
         if off_sheet:
             lines, sheet_cut = clip_to_rect(lines, page, tick)
-            # what lies off the frame or the sheet is shown by this step only
-            record("sheet", "Hors feuille", lines, removed=move(cut) + sheet_cut)
+            # what lies off the sheet is shown by this step only
+            record("sheet", "Hors feuille", lines, removed=sheet_cut)
         where = (complex(transform.k), complex(transform.t), sheet, frame, content, off_sheet)
         start = f"{keys[index]}|{where!r}" if keys is not None else ""
         stages = _Stages(memo, start)

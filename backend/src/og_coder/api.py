@@ -1160,7 +1160,7 @@ def create_app(
     ) -> ProcessResult:
         sheet = (profile.width, profile.height)
         tick("Statistiques", None)
-        # "before" is the input cut at its frame and placed, on the same scale as "after",
+        # "before" is the input placed, on the same scale as "after",
         # so lengths compare; what it has past the sheet is what the sheet's edge cuts (PLA-3)
         placed = result.placed
         bounds = placed.bounds()  # the drawing, before the cut at the sheet's edge

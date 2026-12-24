@@ -73,8 +73,7 @@ the user's decision; once written in the spec (or refused), its entry here is de
 - **CMP-5** (addition) « Relancer » marche dans tout document : le hasard laisse les couches
   verrouillées, les images et les dessins.
 - **GNR-4** (changed) Un sketch, comme tout effet, lit l'image de sa couche.
-- **PLA-3** (changed) Le cadre d'un document est toujours la feuille entière, plus celui de
-  l'image. **PLA-4** (addition) L'ajustement cadre les images et les fichiers ; dès qu'une couche
+- **PLA-4** (addition) L'ajustement cadre les images et les fichiers ; dès qu'une couche
   peut tracer partout, la feuille entière. Ajouter ou déplacer une couche quitte l'ajustement sans
   faire bouger le dessin.
 - **PRJ-2** (changed) Un préréglage garde des couches, avec leurs effets ; il s'applique à toute
