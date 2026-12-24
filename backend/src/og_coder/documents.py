@@ -46,7 +46,8 @@ from .compose import (
     draws_image,
     image_couche,
 )
-from .effects import EFFECTS, FIELD_STEP, Effect, Keep, draw_field
+from .effect_kit import Effect
+from .effects import EFFECTS, FIELD_STEP, Keep, draw_field
 from .generators import GeneratorChoice, ParamSpec, ParamValue, clamp_values
 from .image import ImageParams
 from .lineops import clip, grid_region

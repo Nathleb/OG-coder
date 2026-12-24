@@ -131,3 +131,23 @@ the user's decision; once written in the spec (or refused), its entry here is de
   Les tirets suivent les contours de l'image (là où le gris est uni, ils prennent l'angle
   choisi), sont tous parallèles à cet angle, ou tournés au hasard (« Sens des tirets »). Le
   cercle reste la marque par défaut.
+
+## The library of effects (feat/unified-flow)
+
+- **CMP-2** (addition) S'y ajoute une bibliothèque rangée par familles. Chaos : flamme fractale
+  (transformations tirées au hasard, courbure, symétrie), Buddhabrot, bifurcation de la suite
+  logistique ; l'attracteur étrange prend huit familles, dont les icônes symétriques. Fractales :
+  Mandelbrot et Julia (dégradé ou anneaux), fractale de Lyapunov (séquence de A et de B), courbes
+  fractales (Hilbert, Peano, Moore, Gosper, dragon, courbe C de Lévy, flocon et île de Koch,
+  Sierpiński), pavage de Penrose (losanges, ou cerfs-volants et fléchettes). Nature : Physarum,
+  plantes et prairies par réécriture, arbre fractal, phyllotaxie, lignes de crête dont chaque
+  ligne cache celles de derrière (pics, bruit ou gris de l'image), carte topographique (collines
+  ou île). Trajectoires : attracteurs 3D (Lorenz, Rössler, Aizawa, Thomas, Halvorsen, Dadras,
+  Chen, Sprott) vus sous l'angle choisi, double pendule, courbes harmoniques (Lissajous, rose,
+  roue de Farris, harmonographe), billard, nœud torique. Physique : figures de Chladni, lignes de
+  champ et équipotentielles, interférences, moiré. Géométrie : superformule, cellules de Voronoï
+  (plus serrées dans les sombres de l'image), tourbillons, table de multiplication, fils tendus.
+  Un effet qui calcule une densité ou un gris le fait tracer par un rendu au choix, avec un seuil
+  qui écarte la poussière de points autour de la figure.
+- **CMP-5** (addition) ... Le tirage garde le cadrage d'une fractale (centre, zoom, constante de
+  Julia), et ne monte jamais un ordre de récursion ni un nombre de branches.

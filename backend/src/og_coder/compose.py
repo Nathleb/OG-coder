@@ -506,7 +506,21 @@ _WHOLE_SHEET_MODS = ("kaleido", "tiles", "mirror", "frame")
 # effects that need text of the user's, or are a technique of the image rather than a picture
 _NOT_RANDOM = ("ascii", "text_wall", "text_path")
 # settings that make a computation longer as they grow: never raised
-_COSTLY = ("iterations", "tries", "points", "nodes", "sources", "rings", "copies", "count")
+_COSTLY = (
+    "iterations",
+    "tries",
+    "points",
+    "nodes",
+    "sources",
+    "rings",
+    "copies",
+    "count",
+    "order",
+    "branches",
+)
+# settings a draw keeps at their default: the place a fractal is looked at, which chance
+# would move to where there is nothing to see
+_KEPT = ("margin", "field", "zoom", "x", "y", "c_re", "c_im")
 # settings that make it longer as they shrink (a cell, a step): never lowered
 _FINE = ("cell", "step", "spacing", "fill_spacing", "r_min", "min_size", "dot", "every")
 _SMALLEST = 0.6
@@ -516,7 +530,7 @@ _MODES = ("draw", "cover", "clip", "cut")
 
 def _random_value(spec: ParamSpec, rng: np.random.Generator) -> ParamValue | None:
     """A value of the setting drawn near its default, or None to keep the default."""
-    if spec.type == "text" or spec.name in ("margin", "field") or rng.random() < 0.4:
+    if spec.type == "text" or spec.name in _KEPT or rng.random() < 0.4:
         return None
     if spec.type == "bool":
         return bool(rng.random() < 0.5)

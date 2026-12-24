@@ -186,24 +186,54 @@ def grow(
     return n
 
 
-@njit(cache=True)
-def orbit(kind: int, coefs: np.ndarray, count: int) -> tuple[np.ndarray, np.ndarray]:
-    """`count` points of a strange attractor: 1 Clifford, 2 De Jong, 3 Svensson."""
+@njit(cache=True, inline="always")
+def _gumowski(x: float, mu: float) -> float:
+    return mu * x + 2.0 * (1.0 - mu) * x * x / (1.0 + x * x)
+
+
+@njit(cache=True, inline="always")
+def _map(kind: int, coefs: np.ndarray, x: float, y: float) -> tuple[float, float]:
+    """One step of a strange attractor: 1 Clifford, 2 De Jong, 3 Svensson, 4 Hopalong,
+    5 Gumowski-Mira, 6 symmetric icon (Field and Golubitsky), 7 Tinkerbell, 8 Ikeda."""
     a, b, c, d = coefs[0], coefs[1], coefs[2], coefs[3]
+    if kind == 1:
+        return math.sin(a * y) + c * math.cos(a * x), math.sin(b * x) + d * math.cos(b * y)
+    if kind == 2:
+        return math.sin(a * y) - math.cos(b * x), math.sin(c * x) - math.cos(d * y)
+    if kind == 3:
+        return d * math.sin(a * x) - math.sin(b * y), c * math.cos(a * x) + math.cos(b * y)
+    if kind == 4:
+        sign = 1.0 if x > 0 else -1.0 if x < 0 else 0.0
+        return y - sign * math.sqrt(abs(b * x - c)), a - x
+    if kind == 5:
+        nx = y + a * (1.0 - b * y * y) * y + _gumowski(x, c)
+        return nx, -x + _gumowski(nx, c)
+    if kind == 6:  # symmetric icon: (l + a|z|^2 + b Re(z^n) + i w) z + g conj(z)^(n-1)
+        n = int(coefs[5])
+        px, py = x, y  # z^(n-1)
+        for _ in range(n - 2):
+            px, py = px * x - py * y, px * y + py * x
+        rn = px * x - py * y  # Re(z^n)
+        k = a + b * (x * x + y * y) + c * rn
+        w = coefs[4]
+        return k * x - w * y + d * px, k * y + w * x - d * py
+    if kind == 7:
+        return x * x - y * y + a * x + b * y, 2.0 * x * y + c * x + d * y
+    t = 0.4 - 6.0 / (1.0 + x * x + y * y)
+    ct, st = math.cos(t), math.sin(t)
+    return 1.0 + a * (x * ct - y * st), a * (x * st + y * ct)
+
+
+@njit(cache=True)
+def orbit(
+    kind: int, coefs: np.ndarray, count: int, start: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """`count` points of a strange attractor (see `_map`) from `start`, after 100 steps."""
     xs = np.empty(count)
     ys = np.empty(count)
-    x, y = 0.1, 0.1
+    x, y = start[0], start[1]
     for i in range(count + 100):
-        if kind == 1:
-            nx = math.sin(a * y) + c * math.cos(a * x)
-            ny = math.sin(b * x) + d * math.cos(b * y)
-        elif kind == 2:
-            nx = math.sin(a * y) - math.cos(b * x)
-            ny = math.sin(c * x) - math.cos(d * y)
-        else:
-            nx = d * math.sin(a * x) - math.sin(b * y)
-            ny = c * math.cos(a * x) + math.cos(b * y)
-        x, y = nx, ny
+        x, y = _map(kind, coefs, x, y)
         if i >= 100:
             xs[i - 100] = x
             ys[i - 100] = y
@@ -212,30 +242,21 @@ def orbit(kind: int, coefs: np.ndarray, count: int) -> tuple[np.ndarray, np.ndar
 
 @njit(cache=True)
 def orbit_density(
-    kind: int, coefs: np.ndarray, count: int, frame: np.ndarray, hist: np.ndarray
+    kind: int, coefs: np.ndarray, count: int, frame: np.ndarray, hist: np.ndarray, at: np.ndarray
 ) -> None:
-    """Add `count` points of the attractor to `hist`, the grid over frame (x0, y0, x1, y1)."""
-    a, b, c, d = coefs[0], coefs[1], coefs[2], coefs[3]
+    """Add `count` points of the attractor to `hist`, the grid over frame (x0, y0, x1, y1),
+    going on from the point `at`, where it leaves the orbit: each call draws new points."""
     h, w = hist.shape
     sx = w / (frame[2] - frame[0])
     sy = h / (frame[3] - frame[1])
-    x, y = 0.1, 0.1
-    for i in range(count + 100):
-        if kind == 1:
-            nx = math.sin(a * y) + c * math.cos(a * x)
-            ny = math.sin(b * x) + d * math.cos(b * y)
-        elif kind == 2:
-            nx = math.sin(a * y) - math.cos(b * x)
-            ny = math.sin(c * x) - math.cos(d * y)
-        else:
-            nx = d * math.sin(a * x) - math.sin(b * y)
-            ny = c * math.cos(a * x) + math.cos(b * y)
-        x, y = nx, ny
-        if i >= 100:
-            col = int((x - frame[0]) * sx)
-            row = int((y - frame[1]) * sy)
-            if 0 <= col < w and 0 <= row < h:
-                hist[row, col] += 1.0
+    x, y = at[0], at[1]
+    for _ in range(count):
+        x, y = _map(kind, coefs, x, y)
+        col = int((x - frame[0]) * sx)
+        row = int((y - frame[1]) * sy)
+        if 0 <= col < w and 0 <= row < h:
+            hist[row, col] += 1.0
+    at[0], at[1] = x, y
 
 
 @njit(cache=True)

@@ -53,7 +53,8 @@ from .documents import (
     load_with_limit,
     start_with,
 )
-from .effects import EffectSpec, effect_specs
+from .effect_kit import EffectSpec
+from .effects import effect_specs
 from .folders import SLUG_LIMIT
 from .gcode import GcodeIssue, validate_gcode, write_gcode
 from .generators import GeneratorSpec, ParamSpec

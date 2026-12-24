@@ -6,6 +6,7 @@ import pytest
 
 from og_coder.compose import Couche, Drawn, Parts, compose
 from og_coder.effects import EFFECTS, values
+from og_coder.effects import QUICK as EFFECTS_QUICK
 from og_coder.glyphs import fold, text_line
 from og_coder.lineops import flatten, solid_fill
 from og_coder.modifiers import MODIFIERS, ModContext
@@ -15,6 +16,7 @@ from og_coder.sketch import Sheet
 SHEET = (300.0, 210.0)
 # the heavy simulations, shortened: the test is about where they draw, not how long
 QUICK = {
+    **EFFECTS_QUICK,
     "reaction": {"iterations": 600},
     "growth": {"iterations": 200},
     "attractor": {"points": 0.4},

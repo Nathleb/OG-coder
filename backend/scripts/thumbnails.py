@@ -75,6 +75,7 @@ OVERRIDES: dict[str, dict[str, dict[str, ParamValue]]] = {
         "ascii": {"cell": 6, "field": 5},
         "pattern": {"kind": 8},
         "zones": {"rings": 4, "field_scale": 50, "field_contrast": 2.5},
+        "buddhabrot": {"style": 5},
     },
     "modifiers": {
         "transform": {"angle": 15, "scale": 80},

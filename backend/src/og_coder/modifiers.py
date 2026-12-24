@@ -10,7 +10,7 @@ from typing import Any
 
 import numpy as np
 
-from .effects import EffectSpec
+from .effect_kit import EffectSpec
 from .generators import ParamSpec
 from .lineops import (
     STROKE_MM,

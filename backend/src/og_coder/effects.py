@@ -10,17 +10,21 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from dataclasses import dataclass
-from typing import Any
 
 import numpy as np
-from pydantic import BaseModel
 
+from .chaos import CHAOS
+from .chaos import QUICK as CHAOS_QUICK
+from .curves import CURVES
+from .curves import QUICK as CURVES_QUICK
+from .effect_kit import Effect, EffectSpec, P
 from .generators import ParamSpec, ParamValue
 from .glyphs import FONT_LABELS, font_name, glyph, text_line, wrap
 from .grids import GRIDS, draw_grid
 from .lineops import Raster, clip, contours, grid_region, hatch
 from .model import Line
+from .nature import NATURE
+from .nature import QUICK as NATURE_QUICK
 from .progress import stop_flag
 from .shading import field_from, field_params, sampled
 from .simulations import gray_scott, grow, orbit, orbit_density, pack_circles
@@ -28,37 +32,6 @@ from .sketch import STYLES, Sheet, param, shader_style
 from .slices import CUTS, draw_slices
 from .techniques import GENERATORS
 from .traces import Trace, style_technique
-
-P = dict[str, Any]
-Draw = Callable[[Sheet, P, np.random.Generator], None]
-
-
-class EffectSpec(BaseModel):
-    id: str
-    name: str
-    category: str
-    description: str
-    params: list[ParamSpec]
-
-
-@dataclass(frozen=True)
-class Effect:
-    id: str
-    name: str
-    category: str
-    description: str
-    params: list[ParamSpec]
-    draw: Draw
-
-    @property
-    def spec(self) -> EffectSpec:
-        return EffectSpec(
-            id=self.id,
-            name=self.name,
-            category=self.category,
-            description=self.description,
-            params=self.params,
-        )
 
 
 def _margin(default: float = 10.0) -> ParamSpec:
@@ -696,24 +669,84 @@ def _growth(sheet: Sheet, p: P, rng: np.random.Generator) -> None:
             sheet.line(px[chain] + 1j * py[chain])
 
 
-ATTRACTORS = ["Clifford", "De Jong", "Svensson"]
+ATTRACTORS = [
+    "Clifford",
+    "De Jong",
+    "Svensson",
+    "Hopalong",
+    "Gumowski-Mira",
+    "Icône symétrique",
+    "Tinkerbell",
+    "Ikeda",
+]
+# where each family starts, and the least share of a 32 x 32 grid its orbit must cover: the
+# first three fill the plane, the others draw finer threads
+_STARTS = {4: (0.0, 0.0), 5: (0.1, 1.0), 6: (0.01, 0.003), 7: (-0.72, -0.64)}
+# symmetric icons of "Symmetry in Chaos" (Field and Golubitsky): lambda, alpha, beta, gamma,
+# omega and the order of the symmetry; a shape picks one, past the list one nudged
+_ICONS = (
+    (-2.7, 5.0, 1.5, 1.0, 0.0, 6),
+    (-2.08, 1.0, -0.1, 0.167, 0.0, 7),
+    (-1.86, 2.0, 0.0, 1.0, 0.1, 4),
+    (-2.34, 2.0, 0.2, 0.1, 0.0, 5),
+    (2.6, -2.0, 0.0, -0.5, 0.0, 5),
+    (-2.5, 5.0, -1.9, 1.0, 0.188, 5),
+    (2.409, -2.5, 0.0, 0.9, 0.0, 23),
+    (-2.05, 3.0, -16.79, 1.0, 0.0, 9),
+    (-2.32, 2.32, 0.0, 0.75, 0.0, 5),
+    (2.5, -2.5, 0.0, 0.9, 0.0, 3),
+    (1.5, -1.0, -0.2, -0.75, 0.04, 3),
+)
+_SPREAD = {1: 0.2, 2: 0.2, 3: 0.2}
+# coefficients known to draw, when no draw of the shape's spreads (a family's classic values)
+_FALLBACK = {
+    4: (-11.0, 0.05, 0.5, 0.0, 0.0, 0.0),
+    5: (0.008, 0.05, -0.496, 0.0, 0.0, 0.0),
+    6: _ICONS[0],
+    7: (0.9, -0.6013, 2.0, 0.5, 0.0, 0.0),
+    8: (0.9, 0.0, 0.0, 0.0, 0.0, 0.0),
+}
+
+
+def _attractor_coefs(kind: int, shape: int, pick: np.random.Generator) -> np.ndarray:
+    """A set of coefficients of the family, drawn around the range where it draws."""
+    if kind <= 3:  # the first families, drawn as they always were: a shape keeps its look
+        coefs = pick.uniform(-2.4, 2.4, 4)
+        if kind == 1:
+            coefs[2:] = pick.uniform(-1.6, 1.6, 2)
+        return np.append(coefs, [0.0, 0.0])
+    if kind == 4:
+        return np.array([*pick.uniform(-12, 12, 3), 0.0, 0.0, 0.0])
+    if kind == 5:
+        return np.array([0.008, 0.05, pick.uniform(-0.8, 0.4), 0.0, 0.0, 0.0])
+    if kind == 6:
+        return np.array(_ICONS[(shape - 1) % len(_ICONS)], dtype=float) * (
+            1.0 if shape <= len(_ICONS) else [1 + pick.uniform(-0.01, 0.01), 1, 1, 1, 1, 1]
+        )
+    if kind == 7:
+        return np.array(_FALLBACK[7]) + pick.uniform(-1, 1, 6) * [0.03, 0.03, 0.1, 0.05, 0, 0]
+    return np.array([pick.uniform(0.8, 0.93), 0.0, 0.0, 0.0, 0.0, 0.0])
 
 
 def _attractor(sheet: Sheet, p: P, rng: np.random.Generator) -> None:
     kind = int(p["kind"])
     pick = np.random.default_rng([int(p["shape"]), kind, _seed(rng)])
-    coefs = np.zeros(4)
+    start = np.array(_STARTS.get(kind, (0.1, 0.1)))
+    coefs = np.zeros(6)
     for _ in range(80):  # a set of coefficients whose orbit spreads, not a cycle
-        coefs = pick.uniform(-2.4, 2.4, 4)
-        if kind == 1:
-            coefs[2:] = pick.uniform(-1.6, 1.6, 2)
-        xs, ys = orbit(kind, coefs, 20_000)
+        coefs = _attractor_coefs(kind, int(p["shape"]), pick)
+        xs, ys = orbit(kind, coefs, 20_000, start)
         if not (np.isfinite(xs).all() and np.isfinite(ys).all()):
             continue
+        if kind > 3:  # past the way in: an orbit may wander first, then fall into a cycle
+            xs, ys = xs[10_000:], ys[10_000:]
         hist, _, _ = np.histogram2d(xs, ys, bins=32)
-        if (hist > 0).mean() > 0.2:
+        if (hist > 0).mean() > _SPREAD.get(kind, 0.08):
             break
-    xs, ys = orbit(kind, coefs, 50_000)
+    else:
+        if kind in _FALLBACK:
+            coefs = np.array(_FALLBACK[kind])
+    xs, ys = orbit(kind, coefs, 50_000, start)
     lo_x, hi_x = np.percentile(xs, [0.1, 99.9])
     lo_y, hi_y = np.percentile(ys, [0.1, 99.9])
     x0, y0, x1, y1 = _frame(sheet, float(p["margin"]))
@@ -726,9 +759,10 @@ def _attractor(sheet: Sheet, p: P, rng: np.random.Generator) -> None:
     frame = np.array([cx - half_w, cy - half_h, cx + half_w, cy + half_h])
     hist = np.zeros((rows, cols))
     left = int(float(p["points"]) * 1e6)
+    at = np.array([xs[-1], ys[-1]])  # on the attractor: each batch goes on from there
     while left > 0:
         n = min(2_000_000, left)
-        orbit_density(kind, coefs, n, frame, hist)
+        orbit_density(kind, coefs, n, frame, hist, at)
         left -= n
     t = np.log1p(hist) / max(float(np.log1p(hist.max())), 1e-9)
     gray = 1.0 - t ** float(p["gamma"])
@@ -1311,7 +1345,7 @@ EFFECTS: dict[str, Effect] = {
         Effect(
             "attractor",
             "Attracteur étrange",
-            "Simulations",
+            "Chaos",
             "Des millions de points d'une orbite chaotique, leur densité tracée par une technique.",
             [
                 param("kind", "Famille", 1, choices=ATTRACTORS),
@@ -1467,6 +1501,9 @@ EFFECTS: dict[str, Effect] = {
             [*FIELD, _margin()],
             _field,
         ),
+        *CHAOS,
+        *CURVES,
+        *NATURE,
     ]
 }
 
@@ -1481,15 +1518,22 @@ def values(effect: Effect, given: dict[str, ParamValue]) -> dict[str, ParamValue
     return clamp_values(effect.params, given)
 
 
+# the settings of a quick run of each costly effect (the warm-up, the tests): a small share
+# of its work, enough to compile its kernels and show where it draws
+QUICK: dict[str, dict[str, ParamValue]] = {
+    "reaction": {"iterations": 10},
+    "growth": {"iterations": 10},
+    "attractor": {"points": 0.2},
+    "packing": {"tries": 100},
+    **CHAOS_QUICK,
+    **CURVES_QUICK,
+    **NATURE_QUICK,
+}
+
+
 def warm_up() -> None:
     """The kernels of the simulations compile on first use (seconds): run each effect once
     on a small sheet, ahead of the first composition."""
-    quick: dict[str, dict[str, ParamValue]] = {
-        "reaction": {"iterations": 10},
-        "growth": {"iterations": 10},
-        "attractor": {"points": 0.2},
-        "packing": {"tries": 100},
-    }
     for effect in EFFECTS.values():
-        given = quick.get(effect.id, {})
+        given = QUICK.get(effect.id, {})
         effect.draw(Sheet(60, 40), values(effect, given), np.random.default_rng(1))
