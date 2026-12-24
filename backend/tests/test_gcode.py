@@ -96,3 +96,20 @@ def test_gcode_import_draws_arcs_and_reads_m3_anywhere_on_a_line():
     assert circle.real.max() > 29.99 and len(circle) > 50
     # counter-clockwise from (0, 0) to (20, 0): under the chord in machine coordinates
     assert PROFILE.height - half.imag.max() == pytest.approx(-10, abs=0.01)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        write_gcode([Layer(1, "a", [SQUARE])], PROFILE),
+        write_gcode([Layer(1, "a", [SQUARE - 20, SQUARE * 9])], PROFILE),  # off the sheet
+        "G1 X1.000 Y2.000 F1500\nG21\nG90\nG1 X1.000 Y2.000 F1500\n",  # before G21, pen up
+        "G21\nG90\nM3 S1000\nG1 X1.000 Y2.000 F0\nG1 X-0.002 Y2.000 F1500.5\nM5\n",  # F0, X<0
+        "G21\nG90\nM3 S1000\nG1 X1.000 Y2.000 F1500\n",  # ends pen down
+    ],
+)
+def test_a_drawing_move_read_at_once_gets_the_checks_of_any_line(text):
+    """The validator reads the writer's drawing moves in one match: a space at the end of
+    each line sends them through the general reading, which must say the same."""
+    spaced = "".join(line + " \n" for line in text.splitlines())
+    assert validate_gcode(text, PROFILE) == validate_gcode(spaced, PROFILE)

@@ -57,6 +57,9 @@ _ALLOWED_G = {0, 1, 4, 21, 90}
 _ALLOWED_M = {0, 3, 5}
 _ALLOWED_LETTERS = set("GMXYFPS")
 _EXPONENT = re.compile(r"\d\.?\d*E[-+]?\d")
+# a drawing move as the writer makes it, the most of a file: read in one match, it gives the
+# words the general reading would find, and goes through the same checks
+_DRAW = re.compile(r"G1 X(-?\d+\.\d+) Y(-?\d+\.\d+) F(\d+(?:\.\d+)?)")
 
 
 def validate_gcode(text: str, profile: MachineProfile) -> list[GcodeIssue]:
@@ -70,7 +73,29 @@ def validate_gcode(text: str, profile: MachineProfile) -> list[GcodeIssue]:
     def add(n: int, rule: str, message: str) -> None:
         issues.append(GcodeIssue(line=n, rule=rule, message=message))
 
+    def move(n: int, g: int, x: float | None, y: float | None) -> None:
+        if not (mm and absolute):
+            add(n, "TST-1", "déplacement avant G21 et G90")
+        if g == 0 and pen_down:
+            add(n, "MAC-2", "G0 stylo baissé : M5 manquant avant le déplacement à vide")
+        if g == 1 and not pen_down:
+            add(n, "MAC-2", "G1 stylo levé : M3 manquant avant le tracé")
+        if g == 1 and not feed_set:
+            add(n, "TST-1", "G1 sans vitesse F")
+        if x is not None and not -COORD_EPS <= x <= w + COORD_EPS:
+            add(n, "MAC-1", f"X{x:g} hors de la zone utile (0 à {w:g} mm)")
+        if y is not None and not -COORD_EPS <= y <= h + COORD_EPS:
+            add(n, "MAC-1", f"Y{y:g} hors de la zone utile (0 à {h:g} mm)")
+
     for n, raw in enumerate(text.splitlines(), start=1):
+        drawn = _DRAW.fullmatch(raw)
+        if drawn:
+            feed = float(drawn[3])
+            if feed <= 0:
+                add(n, "TST-1", f"vitesse F{feed:g} nulle ou négative")
+            feed_set = True
+            move(n, 1, float(drawn[1]), float(drawn[2]))
+            continue
         code = _COMMENT.sub("", raw).strip().upper()
         if not code:
             continue
@@ -113,19 +138,7 @@ def validate_gcode(text: str, profile: MachineProfile) -> list[GcodeIssue]:
         elif g == 90:
             absolute = True
         elif g in (0, 1):
-            if not (mm and absolute):
-                add(n, "TST-1", "déplacement avant G21 et G90")
-            if g == 0 and pen_down:
-                add(n, "MAC-2", "G0 stylo baissé : M5 manquant avant le déplacement à vide")
-            if g == 1 and not pen_down:
-                add(n, "MAC-2", "G1 stylo levé : M3 manquant avant le tracé")
-            if g == 1 and not feed_set:
-                add(n, "TST-1", "G1 sans vitesse F")
-            x, y = letters.get("X"), letters.get("Y")
-            if x is not None and not -COORD_EPS <= x <= w + COORD_EPS:
-                add(n, "MAC-1", f"X{x:g} hors de la zone utile (0 à {w:g} mm)")
-            if y is not None and not -COORD_EPS <= y <= h + COORD_EPS:
-                add(n, "MAC-1", f"Y{y:g} hors de la zone utile (0 à {h:g} mm)")
+            move(n, g, letters.get("X"), letters.get("Y"))
     if pen_down:
         add(len(text.splitlines()), "TST-1", "le fichier se termine stylo baissé")
     return issues
