@@ -552,11 +552,10 @@ def _physarum_draw(sheet: Sheet, p: P, rng: np.random.Generator) -> None:
     trail, spare = np.zeros((rows, cols)), np.zeros((rows, cols))
     steps, done = int(p["iterations"]), 0
     sense = np.radians(float(p["sense_angle"]))
+    reach = float(p["sense_dist"]) / PHYSARUM_STEP  # in cells of the trail
     while done < steps:
         n = min(20, steps - done)
-        _physarum(
-            ax, ay, ah, trail, spare, n, sense, float(p["sense_dist"]), 2 * sense, 0.5, seed_of(rng)
-        )
+        _physarum(ax, ay, ah, trail, spare, n, sense, reach, 2 * sense, 0.5, seed_of(rng))
         done += n
     gray = density_gray(trail * 10, float(p["gamma"]), float(p["floor"]))
     render_style(sheet, gray, PHYSARUM_STEP, frame[:2], p)
@@ -584,11 +583,11 @@ PHYSARUM = Effect(
         param(
             "sense_dist",
             "Portée des capteurs",
-            9.0,
+            7.0,
             1,
-            40,
+            30,
             0.5,
-            "cases",
+            "mm",
             "Plus loin : des mailles plus grandes.",
         ),
         param("start", "Départ", 1, choices=["Au hasard", "Disque"]),
