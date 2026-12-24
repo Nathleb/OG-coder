@@ -679,8 +679,7 @@ ATTRACTORS = [
     "Tinkerbell",
     "Ikeda",
 ]
-# where each family starts, and the least share of a 32 x 32 grid its orbit must cover: the
-# first three fill the plane, the others draw finer threads
+# where each family's orbit starts (the others at 0.1, 0.1)
 _STARTS = {4: (0.0, 0.0), 5: (0.1, 1.0), 6: (0.01, 0.003), 7: (-0.72, -0.64)}
 # symmetric icons of "Symmetry in Chaos" (Field and Golubitsky): lambda, alpha, beta, gamma,
 # omega and the order of the symmetry; a shape picks one, past the list one nudged
@@ -695,8 +694,10 @@ _ICONS = (
     (-2.05, 3.0, -16.79, 1.0, 0.0, 9),
     (-2.32, 2.32, 0.0, 0.75, 0.0, 5),
     (2.5, -2.5, 0.0, 0.9, 0.0, 3),
-    (1.5, -1.0, -0.2, -0.75, 0.04, 3),
+    (1.56, -1.0, 0.1, -0.82, 0.0, 3),
 )
+# the least share of a 32 x 32 grid an orbit must cover: the first three families fill the
+# plane, the others draw finer threads
 _SPREAD = {1: 0.2, 2: 0.2, 3: 0.2}
 # coefficients known to draw, when no draw of the shape's spreads (a family's classic values)
 _FALLBACK = {
