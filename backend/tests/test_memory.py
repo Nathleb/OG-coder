@@ -150,6 +150,15 @@ def test_past_its_limits_the_memory_guard_stops_what_runs_then_the_server():
         with pytest.raises(TooMuchMemory, match="mémoire"):
             job.tick("past the soft limit")
         assert kept.peek("grey") is None and caches.total == 0 and not left
+        # memory not given back yet stops nothing more; growing again, it does
+        later = jobs.start("other")
+        guard.check()
+        later.tick("the memory has not grown")
+        used[0] = 1600
+        guard.check()
+        with pytest.raises(TooMuchMemory):
+            later.tick("grown since the guard acted")
+        jobs.finish("other", later)
         used[0] = 2500
         guard.check()
         assert left == [3]

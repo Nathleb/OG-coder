@@ -18,6 +18,11 @@ from .progress import Jobs, TooMuchMemory
 SOFT_SHARE = 0.5  # of the machine's memory: past it the running computations stop
 HARD_SHARE = 0.75  # past it the server leaves
 PERIOD = 0.2  # s between two looks
+# once it has acted, the guard acts again only when the memory has grown by this share of the
+# soft limit, or after it fell below REARM of it: memory a stopped computation still holds,
+# or that the C heap keeps, would otherwise stop every new computation the moment it starts
+GROWTH = 0.05
+REARM = 0.9
 GB = 1024**3
 
 
@@ -55,6 +60,7 @@ class MemoryGuard:
         self.resident = resident
         self.leave = leave
         self.caches = caches
+        self.acted_at: int | None = None  # the memory when the guard last stopped the jobs
 
     def check(self) -> None:
         """One look at the memory, and what it calls for."""
@@ -67,8 +73,13 @@ class MemoryGuard:
             )
             self.leave(3)
             return
+        if used <= self.soft * REARM:
+            self.acted_at = None
         if used <= self.soft:
             return
+        if self.acted_at is not None and used <= self.acted_at + self.soft * GROWTH:
+            return  # what it stopped has not given its memory back yet: it is not growing
+        self.acted_at = used
         reason = TooMuchMemory(
             f"Calcul arrêté : il demandait plus de {self.soft / GB:.0f} Go de mémoire. "
             "Allégez ses réglages (un espacement plus large, une image moins grande) et relancez."
