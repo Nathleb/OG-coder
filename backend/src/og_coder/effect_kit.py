@@ -121,10 +121,10 @@ def clip_box(lines: list[Line], frame: Frame) -> list[Line]:
     if not kept:
         return []
     x0, y0, x1, y1 = frame
-    within = [
-        x0 <= ln.real.min() and ln.real.max() <= x1 and y0 <= ln.imag.min() and ln.imag.max() <= y1
-        for ln in kept
-    ]
+    pts = np.concatenate(kept)  # whether each line lies within, for all lines at once
+    out_of = (pts.real < x0) | (pts.real > x1) | (pts.imag < y0) | (pts.imag > y1)
+    starts = np.cumsum([0] + [len(ln) for ln in kept[:-1]])
+    within = ~np.logical_or.reduceat(out_of, starts)
     inside = [ln for ln, w in zip(kept, within, strict=True) if w]
     cross = [ln for ln, w in zip(kept, within, strict=True) if not w]
     if not cross:
