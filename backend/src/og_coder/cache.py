@@ -105,6 +105,18 @@ class CacheMemory:
                 if old is not None:
                     self.total -= old[2]
 
+    def drop_all(self) -> None:
+        """Let every entry of every cache go (the memory guard, past its limit)."""
+        with self._lock:
+            entries = list(self._entries.values())
+            keys = list(self._entries)
+            self._entries.clear()
+            self.total = 0
+        for (_, key), (ref, token, _) in zip(keys, entries, strict=True):
+            owner = ref()
+            if owner is not None:
+                owner._drop(key, token)
+
     def collected(self, serial: int) -> None:
         """A cache was garbage collected (a document closed without release): may run inside
         any other call, so it only leaves a note."""

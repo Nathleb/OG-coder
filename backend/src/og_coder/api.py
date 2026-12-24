@@ -67,7 +67,7 @@ from .notebook import Notebook, NotebookEntry
 from .pens import BoxPen, PenBox
 from .picture import Picture
 from .profiles import MachineProfile, ProfileStore
-from .progress import STOPPED, Jobs, Progress, Tick, no_tick
+from .progress import STOPPED, Jobs, Progress, Tick, TooMuchMemory, no_tick
 from .projects import VERSION, Files, Preset, PresetStore, ProjectInfo, ProjectStore, Settings
 from .sketch import (
     SHADER_TEMPLATE,
@@ -513,6 +513,13 @@ def zone_png(mask: np.ndarray) -> str:
     return "data:image/png;base64," + base64.b64encode(out.getvalue()).decode()
 
 
+def _stopped(exc: BaseException) -> HTTPException:
+    """The answer to a computation stopped: by the user or a newer one, or by the memory guard."""
+    if isinstance(exc, TooMuchMemory):
+        return HTTPException(507, str(exc))
+    return HTTPException(409, "Calcul annulé.")
+
+
 def _import_result(doc_id: str, doc: Document) -> ImportResult:
     return ImportResult(doc_id=doc_id, name=doc.name, kind=doc.kind, start=doc.start)
 
@@ -549,6 +556,7 @@ def create_app(
     known: dict[str, str] = {}  # what a document was opened from -> its id
     sessions_lock = threading.Lock()
     jobs = Jobs()
+    app.state.jobs = jobs  # for the memory guard
 
     def session(doc_id: str) -> Document:
         with sessions_lock:
@@ -1074,7 +1082,7 @@ def create_app(
         try:
             return Response(_answer(req, job.tick), media_type="application/json")
         except STOPPED as exc:
-            raise HTTPException(409, "Calcul annulé.") from exc
+            raise _stopped(exc) from exc
         finally:
             jobs.finish(key, job)
 
@@ -1099,7 +1107,7 @@ def create_app(
                 )
             )
         except STOPPED as exc:
-            raise HTTPException(409, "Calcul annulé.") from exc
+            raise _stopped(exc) from exc
         finally:
             jobs.finish(req.doc_id, job)
         if _empty(drawing):
@@ -1243,7 +1251,7 @@ def create_app(
                 cache.put(memo, hit)
             return Response(hit, media_type="application/json")
         except STOPPED as exc:
-            raise HTTPException(409, "Calcul annulé.") from exc
+            raise _stopped(exc) from exc
         finally:
             jobs.finish(key, job)
 

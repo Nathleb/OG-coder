@@ -17,9 +17,10 @@ from og_coder.cache import ARRAY_OVERHEAD, CacheMemory, Lru
 from og_coder.effects import EFFECTS
 from og_coder.generators import clamp_values
 from og_coder.image import MAX_SIDE, load
+from og_coder.memory_guard import MemoryGuard
 from og_coder.notebook import Notebook
 from og_coder.profiles import ProfileStore
-from og_coder.progress import Cancelled, Jobs, in_worker, interruptible
+from og_coder.progress import Cancelled, Jobs, TooMuchMemory, in_worker, interruptible
 from og_coder.projects import PresetStore, ProjectStore
 from og_coder.sketch import Sheet, SketchStore
 from og_coder.thumbs import SketchThumbs
@@ -125,3 +126,32 @@ def test_a_cancel_stops_the_growth_kernel():
     finally:
         jobs.finish("growth", job)
     assert time.monotonic() - start < 1.5
+
+
+def test_past_its_limits_the_memory_guard_stops_what_runs_then_the_server():
+    """A computation that grows without end is stopped with its reason and the caches
+    emptied; one that still grows, out of reach of a cancel, takes the server down before
+    the system kills it and other programs with it."""
+    caches = CacheMemory()
+    kept = Lru(4, caches)
+    kept.put("grey", np.zeros(1000))
+    used, left = [100], []
+    jobs = Jobs()
+    job = jobs.start("doc")
+    try:
+        guard = MemoryGuard(
+            jobs, soft=1000, hard=2000, resident=lambda: used[0], leave=left.append, caches=caches
+        )
+        guard.check()
+        job.tick("below the limit")
+        assert kept.peek("grey") is not None
+        used[0] = 1500
+        guard.check()
+        with pytest.raises(TooMuchMemory, match="mémoire"):
+            job.tick("past the soft limit")
+        assert kept.peek("grey") is None and caches.total == 0 and not left
+        used[0] = 2500
+        guard.check()
+        assert left == [3]
+    finally:
+        jobs.finish("doc", job)

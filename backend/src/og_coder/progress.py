@@ -33,6 +33,10 @@ class Cancelled(Exception):
     pass
 
 
+class TooMuchMemory(Cancelled):
+    """The computation was stopped by the memory guard (`memory_guard.py`), not by the user."""
+
+
 class Stopped(BaseException):
     """Raised inside running user code by a cancel; a BaseException, so that a sketch's own
     `except Exception` does not swallow it. `interruptible` turns it into `Cancelled`."""
@@ -123,15 +127,22 @@ class Job:
         self.stage = "Démarrage"
         self.fraction: float | None = None
         self.cancelled = threading.Event()
+        self.reason: Cancelled = Cancelled()  # what it raises once cancelled, a copy each time
         self.interrupter = _Interrupter(Stopped)  # stops user code running for this job
 
-    def cancel(self) -> None:
+    def cancel(self, reason: Cancelled | None = None) -> None:
+        if reason is not None and not self.cancelled.is_set():
+            self.reason = reason
         self.cancelled.set()
         self.interrupter.fire()
 
+    def stopped(self) -> Cancelled:
+        """A new exception for its reason: one instance raised twice would pile tracebacks."""
+        return type(self.reason)(*self.reason.args)
+
     def tick(self, stage: str, fraction: float | None = None) -> None:
         if self.cancelled.is_set():
-            raise Cancelled
+            raise self.stopped()
         self.stage, self.fraction = stage, fraction
 
     def progress(self) -> Progress:
@@ -167,6 +178,14 @@ class Jobs:
     def get(self, doc_id: str) -> Job | None:
         return self._jobs.get(doc_id)
 
+    def stop_all(self, reason: Cancelled) -> list[Job]:
+        """Cancel for this reason every running job not cancelled yet; returns them."""
+        with self._lock:
+            running = [job for job in self._jobs.values() if not job.cancelled.is_set()]
+        for job in running:
+            job.cancel(reason)
+        return running
+
     def cancel(self, doc_id: str, tag: str | None = None) -> bool:
         """Cancel the running job; with a tag, only if that job carries it."""
         job = self._jobs.get(doc_id)
@@ -186,10 +205,10 @@ def interruptible() -> Iterator[None]:
     try:
         with job.interrupter.armed():
             if job.cancelled.is_set():  # after arming: a cancel cannot slip in between
-                raise Cancelled
+                raise job.stopped()
             yield
     except Stopped:
-        raise Cancelled from None
+        raise job.stopped() from None
 
 
 @contextmanager

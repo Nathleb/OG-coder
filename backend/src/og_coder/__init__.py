@@ -24,6 +24,7 @@ def main() -> None:
     import uvicorn
 
     from .api import create_app
+    from .memory_guard import MemoryGuard
 
     parser = argparse.ArgumentParser(prog="og-coder")
     parser.add_argument("--port", type=int, default=8765)
@@ -42,5 +43,7 @@ def main() -> None:
         threading.Timer(1.0, open_browser, [url]).start()
     # a computation in a worker thread may not return for a long while: Ctrl+C waits at most
     # two seconds for the open requests, then the process leaves without joining its threads
-    uvicorn.run(create_app(), host="127.0.0.1", port=args.port, timeout_graceful_shutdown=2)
+    app = create_app()
+    MemoryGuard(app.state.jobs).start()
+    uvicorn.run(app, host="127.0.0.1", port=args.port, timeout_graceful_shutdown=2)
     os._exit(0)
