@@ -139,6 +139,8 @@ export function CardPicker(props: {
       if (section && section.offsetTop <= body.scrollTop + 24) seen = group
     }
     const atEnd = body.scrollTop + body.clientHeight >= body.scrollHeight - 2
+    // scrolled away from the end, or the group gone from a search: the jump is over
+    if (!atEnd || !groups.some(([group]) => group === jumped.current)) jumped.current = null
     setInView(atEnd && jumped.current ? jumped.current : seen)
   }, [groups, indexed])
   useEffect(follow, [follow])
