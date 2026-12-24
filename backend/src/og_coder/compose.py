@@ -543,12 +543,15 @@ def _random_value(spec: ParamSpec, rng: np.random.Generator) -> ParamValue | Non
     default = float(spec.default)
     top = 1.0 if spec.name in _COSTLY else _LARGEST
     bottom = 1.0 if spec.name in _FINE else _SMALLEST
+    # drawn within what the bounds leave of the change, so that a setting whose range is
+    # narrow next to its default (an angle of 137.5 in [130, 145]) is not piled on its bounds
     if default > 0:
-        value = default * math.exp(rng.uniform(math.log(bottom), math.log(top)))
+        low, high = max(default * bottom, lo), min(default * top, hi)
+        value = math.exp(rng.uniform(math.log(low), math.log(high))) if low < high else default
     else:
         span = (hi - lo) if math.isfinite(hi - lo) else 10.0
-        value = default + rng.uniform(-0.25, 0.25) * span
-    value = min(max(value, lo), hi)
+        low, high = max(default - 0.25 * span, lo), min(default + 0.25 * span, hi)
+        value = rng.uniform(low, high) if low < high else default
     if spec.type == "int":
         return round(value)
     step = spec.step or 0.01
