@@ -106,3 +106,21 @@ the user's decision; once written in the spec (or refused), its entry here is de
   rapide ») vient d'abord, et le calcul en taille réelle suit de lui-même, sans bouton ni touche.
   Les vignettes des variantes (APE-8) restent des aperçus rapides ; l'export n'utilise jamais
   l'aperçu.
+
+## The pen box (feat/unified-flow)
+
+- **STY-1** (built in part) La boîte de stylos est enregistrée pour tous les projets : nom,
+  couleur, largeur de trait en mm. Elle se modifie depuis le choix du stylo de n'importe quelle
+  couche (« Gérer ma boîte de stylos… ») ; une boîte neuve a quatre stylos (noir 0,5, noir fin
+  0,1, rouge 0,5, bleu 0,5). Un projet garde une copie des stylos qu'il utilise : il se rouvre
+  pareil si un stylo est retiré de la boîte, et suit la boîte quand un stylo y est modifié. Type,
+  valeur S, vitesse et séchage restent à faire.
+- **STY-2** (changed) Chaque couche prend un stylo de la boîte, d'un clic sur sa pastille dans la
+  liste des couches ou dans ses réglages ; une couche nouvelle prend celui de la couche
+  sélectionnée. Les couches du même stylo sont tracées ensemble, un changement de stylo entre
+  deux stylos : la notion de calque disparaît de l'interface. Une couche dont l'effet donne ses
+  propres calques peut les garder (« Stylos de l'effet »). La liste « Stylos » de la feuille
+  change le stylo de toutes les couches qui l'utilisent. L'export nomme chaque calque du nom de
+  son stylo (SVG, fichiers séparés par calque). Une feuille trace avec 24 stylos au plus.
+- **GEN-12** (changed) Séparer les couleurs donne à chaque couleur le stylo de la boîte le plus
+  proche, quand il y en a un assez proche ; sinon la couleur garde son encre et attend un stylo.
