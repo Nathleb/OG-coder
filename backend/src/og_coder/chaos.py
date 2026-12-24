@@ -357,13 +357,16 @@ BIFURCATION = Effect(
 
 
 @njit(cache=True, parallel=True)
-def _lyapunov(seq: np.ndarray, box: np.ndarray, steps: int, out: np.ndarray) -> None:
+def _lyapunov(
+    seq: np.ndarray, box: np.ndarray, steps: int, out: np.ndarray, first: int, height: int
+) -> None:
     """The Lyapunov exponent of the logistic map whose rate follows the sequence `seq` (0 a,
-    1 b), for (a, b) over `box` (a across, b up)."""
+    1 b), for (a, b) over `box` (a across, b up), on the rows of `out`, rows `first` on of a
+    grid of `height` rows: each band gets the very rates of the whole grid."""
     h, w = out.shape
     n = len(seq)
     for row in prange(h):
-        b = box[3] - (box[3] - box[1]) * (row + 0.5) / h
+        b = box[3] - (box[3] - box[1]) * (first + row + 0.5) / height
         for col in range(w):
             a = box[0] + (box[2] - box[0]) * (col + 0.5) / w
             x = 0.5
@@ -386,8 +389,13 @@ def _lyapunov_draw(sheet: Sheet, p: P, rng: np.random.Generator) -> None:
     seq = np.array([0 if ch == "A" else 1 for ch in text], dtype=np.int64)
     a0, a1 = _rates(float(p["a_min"]), float(p["a_max"]))
     b0, b1 = _rates(float(p["b_min"]), float(p["b_max"]))
+    steps = int(p["iterations"])
     out = np.zeros((rows, cols))
-    _lyapunov(seq, np.array([a0, b0, a1, b1]), int(p["iterations"]), out)
+    # in bands of rows, each a fraction of a second, so that a cancel is not kept waiting
+    band = max(16, rows * 200 // steps)
+    box = np.array([a0, b0, a1, b1])
+    for top in range(0, rows, band):
+        _lyapunov(seq, box, steps, out[top : top + band], top, rows)
     # order (exponent below 0) in greys that darken toward the most stable; chaos white
     stable = np.clip(-out, 0, None)
     gray = 1.0 - (stable / max(float(np.percentile(stable, 99)), 1e-9)).clip(0, 1) ** float(
