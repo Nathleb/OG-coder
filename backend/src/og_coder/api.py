@@ -27,7 +27,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .assets import Asset, AssetStore, UnknownFormat
-from .cache import give_back
+from .cache import Lru, give_back
 from .calibration import PressureTest, pressure_test_gcode
 from .cleanup import CleanupResult, Step, Transform, placement_info, simplify_many
 from .colors import lab_hex
@@ -36,6 +36,7 @@ from .compose import (
     SKETCH_PREFIX,
     Couche,
     Example,
+    Part,
     Parts,
     random_example,
     reroll,
@@ -87,8 +88,7 @@ MAX_DOCUMENTS = 4
 
 
 VARIANT_TOLERANCE = 0.2  # mm, thumbnail lines
-GHOST_TOLERANCE = 0.3  # mm on the sheet, the lines of a couche dragged in the preview
-GHOST_POINTS = 20_000  # at most, per couche: past it, one line in so many is kept
+GHOST_POINTS = 20_000  # about, per couche dragged in the preview
 
 
 class ImportResult(BaseModel):
@@ -376,21 +376,44 @@ def _pair(z: complex) -> tuple[float, float]:
     return (complex(z).real, complex(z).imag)
 
 
-def _ghosts(parts: Parts, transform: Transform, tick: Tick = no_tick) -> list[CoucheGhost]:
-    """CMP-8: each couche's lines placed, simplified, and thinned past GHOST_POINTS."""
+def _ghost_lines(part: Part, transform: Transform) -> list[LayerGeometry]:
+    """A couche's lines placed and thinned to about GHOST_POINTS: one line in so many when
+    their ends alone are too many, then one point in so many along each, its ends kept. The
+    drag shows an outline of the couche, made without one geometry per line."""
     out = []
-    ticks: Tick = lambda _stage, _fraction: tick("Statistiques", 0.8)  # noqa: E731
+    count = sum(len(ln) for v in part.layers.values() for ln in v)
+    lines = sum(len(v) for v in part.layers.values())
+    every = max(1, -(-2 * lines // GHOST_POINTS))
+    stride = max(1, -(-count // (every * GHOST_POINTS)))
+    for k, v in part.layers.items():
+        kept = [ln for ln in v[::every] if len(ln) >= 2]
+        if stride > 1 and kept:
+            sizes = np.array([len(ln) for ln in kept])
+            z = np.concatenate(kept)
+            at = np.arange(len(z)) - np.repeat(np.cumsum(sizes) - sizes, sizes)
+            keep = (at % stride == 0) | (at == np.repeat(sizes - 1, sizes))
+            ends = np.cumsum(np.bincount(np.repeat(np.arange(len(kept)), sizes)[keep]))
+            kept = np.split(z[keep], ends[:-1])
+        placed = [ln * transform.k + transform.t for ln in kept]
+        out.append(LayerGeometry.model_construct(id=k, name="", lines=_flat(placed, 2)))
+    return out
+
+
+def _ghosts(
+    parts: Parts, transform: Transform, cache: Lru | None = None, tick: Tick = no_tick
+) -> list[CoucheGhost]:
+    """CMP-8: each couche's lines placed, for dragging it; a couche that did not change, on
+    a placement that did not, keeps the ones it had."""
+    out = []
+    where = repr((complex(transform.k), complex(transform.t)))
     for uid, part in parts.items():
-        placed = {
-            k: simplify_many([ln * transform.k + transform.t for ln in v], GHOST_TOLERANCE, ticks)
-            for k, v in part.layers.items()
-        }
-        count = sum(len(ln) for v in placed.values() for ln in v)
-        every = max(1, -(-count // GHOST_POINTS))
-        geometry = [
-            LayerGeometry.model_construct(id=k, name="", lines=_flat(v[::every], 2))
-            for k, v in placed.items()
-        ]
+        key = f"ghost-{part.key}-{where}" if part.key and cache is not None else ""
+        geometry = cache.peek(key) if key and cache is not None else None
+        if not isinstance(geometry, list):
+            tick("Statistiques", 0.8)
+            geometry = _ghost_lines(part, transform)
+            if key and cache is not None:
+                cache.put(key, geometry)
         whole = part.transform.then(transform.k, transform.t)
         out.append(
             CoucheGhost.model_construct(
@@ -1083,7 +1106,7 @@ def create_app(
         joined_geometry = _geometry(joined)
         steps = [_step_summary(st) for st in result.steps]
         tick("Statistiques", 0.8)
-        ghosts = _ghosts(src.couches, result.transform, tick)
+        ghosts = _ghosts(src.couches, result.transform, session(req.doc_id).views, tick)
         tick("Statistiques", 1.0)
         return ProcessResult(
             sheet=sheet,

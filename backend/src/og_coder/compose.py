@@ -16,20 +16,23 @@ Ready-made compositions are in `EXAMPLES`; `random_example` draws one at random.
 
 from __future__ import annotations
 
+import hashlib
 import math
 import zlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Literal
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .cache import Lru
 from .cleanup import Transform
 from .edits import Edit, apply_edits
 from .generators import ParamSpec, ParamValue, clamp_values
 from .image import ImageParams
-from .lineops import Region, clip, region_raster, silhouette
+from .lineops import Raster, Region, clip, region_raster, silhouette
 from .model import Drawing, Layer, LayerPen, Line
 from .modifiers import MODIFIERS, ModContext, region_kept
 from .progress import Tick
@@ -42,7 +45,10 @@ DRAWING = "drawing"  # the effect of a couche whose lines come from a file, or a
 IMAGE_SOURCE = 1  # the grey source that is the couche's image
 SILHOUETTE_MM = 0.25  # cell of the rasters of the masks
 MAX_PEN = 24
-MAX_SHIFT = 2000.0  # mm, a couche's position either way
+# a couche's position either way, mm, and its size, %: wide enough for a tiny file fitted to a
+# sheet, or a G-code drawn far from its origin
+MAX_SHIFT = 20_000.0
+MAX_SCALE = 100_000.0
 
 
 class Step(BaseModel):
@@ -82,7 +88,7 @@ class Couche(BaseModel):
     edits: list[Edit] = Field(default_factory=list, max_length=5000)  # CMP-10
     # CMP-8: its size, rotation and position, applied after its modifiers and retouches, mm
     # rightwards and upwards like the placement's offset; its surface and its image follow
-    scale: float = Field(100.0, gt=0, le=2000, description="%")
+    scale: float = Field(100.0, gt=0, le=MAX_SCALE, description="%")
     rotation: float = Field(0.0, ge=-360, le=360, description="degrees, anticlockwise")
     dx: float = Field(0.0, ge=-MAX_SHIFT, le=MAX_SHIFT)
     dy: float = Field(0.0, ge=-MAX_SHIFT, le=MAX_SHIFT)
@@ -165,6 +171,7 @@ class Part:
 
     layers: dict[int, list[Line]]
     transform: Transform
+    key: str = ""  # of everything it comes from; empty: not cached
 
 
 Parts = dict[str, Part]  # by couche uid
@@ -180,84 +187,167 @@ def _moved(layers: dict[int, list[Line]], tr: Transform) -> dict[int, list[Line]
     return {k: [ln * tr.k + tr.t for ln in v] for k, v in layers.items()}
 
 
+@dataclass
+class _Shaped:
+    """One couche once modified, retouched and placed: its lines by output layer, what it
+    names and sets of those layers, and the mask it lays on the couches below it."""
+
+    layers: dict[int, list[Line]]
+    place: Transform
+    names: dict[int, str]
+    pens: dict[int, LayerPen]
+    colors: dict[int, str]
+    mask: Raster | None  # cover, clip and cut only
+
+
+@dataclass
+class _Below:
+    """What the couches drew so far, from the bottom up, and their parts."""
+
+    lines: dict[int, list[Line]] = field(default_factory=dict)
+    names: dict[int, str] = field(default_factory=dict)
+    pens: dict[int, LayerPen] = field(default_factory=dict)
+    colors: dict[int, str] = field(default_factory=dict)
+    parts: Parts = field(default_factory=dict)
+
+    def copy(self) -> _Below:
+        """Another state to go on from: its lists are its own, the lines shared."""
+        lines = {k: list(v) for k, v in self.lines.items()}
+        return _Below(lines, dict(self.names), dict(self.pens), dict(self.colors), dict(self.parts))
+
+
+def _shape(
+    couche: Couche, drawn: Drawn, sheet: tuple[float, float], tick: Callable[[], None]
+) -> _Shaped:
+    width, height = sheet
+    rng = np.random.default_rng([couche.seed, zlib.crc32(couche.uid.encode()), 7])
+    ctx = ModContext(width, height, rng)
+    mods = [MODIFIERS[m.id] for m in couche.modifiers if m.id in MODIFIERS]
+    layers = drawn.layers
+    for step in couche.modifiers:
+        mod = MODIFIERS.get(step.id)
+        if mod is None:
+            continue
+        values = clamp_values(mod.params, step.params)
+        tick()  # a modifier may take a while on a dense couche
+        layers = {k: mod.apply(v, values, ctx) for k, v in layers.items()}
+    pivot = complex(width / 2, height / 2) if drawn.pivot is None else drawn.pivot
+    place = couche.transform(pivot)
+    whole = layers  # the retouches take ink off, never surface
+    if couche.edits:
+        tick()
+        layers = apply_edits(layers, couche.edits, couche.pen or 1)
+    layers = _moved(layers, place)
+    names: dict[int, str] = {}
+    pens: dict[int, LayerPen] = {}
+    if couche.pen:
+        layers = {couche.pen: [ln for lines in layers.values() for ln in lines]}
+        names[couche.pen] = couche.name or f"Calque {couche.pen}"
+    else:
+        # the effect's layers keep their names and pen settings; a forced pen drops them
+        for k in layers:
+            own = drawn.names.get(k)
+            # a file's layers keep their own names, an effect's take the couche's
+            first, then = (own, couche.name) if couche.asset else (couche.name, own)
+            names[k] = first or then or f"Calque {k}"
+            if k in drawn.pens:
+                pens[k] = drawn.pens[k]
+    colors: dict[int, str] = {}
+    for k, color in drawn.colors.items():
+        colors.setdefault(couche.pen or k, color)
+    mask = None
+    if couche.mode != "draw":
+        tick()
+        if drawn.region is not None and region_kept(mods):
+            region = _moved_region(drawn.region, place)
+            mask = region_raster(region, width, height, SILHOUETTE_MM)
+        else:
+            mine = [ln for lines in _moved(whole, place).values() for ln in lines]
+            mask = silhouette(mine, width, height, SILHOUETTE_MM, solid=drawn.solid)
+        mask = mask.grown(couche.gap)
+    return _Shaped(layers, place, names, pens, colors, mask)
+
+
+def _lay(
+    below: _Below, couche: Couche, shaped: _Shaped, key: str, tick: Callable[[], None]
+) -> None:
+    """One couche on the ones below it: it covers or masks them, then adds its lines."""
+    for k, name in shaped.names.items():
+        if k not in below.names:
+            below.names[k] = name
+            if k in shaped.pens:
+                below.pens[k] = shaped.pens[k]
+    for k, color in shaped.colors.items():
+        below.colors.setdefault(k, color)
+    below.parts[couche.uid] = Part(shaped.layers, shaped.place, key)
+    if shaped.mask is not None and below.lines:
+        tick()
+        keep_inside = couche.mode == "clip"
+        below.lines = {k: clip(v, shaped.mask, keep_inside) for k, v in below.lines.items()}
+    if couche.mode in ("draw", "cover"):
+        for k, v in shaped.layers.items():
+            below.lines.setdefault(k, []).extend(v)
+
+
+def _digest(*parts: str) -> str:
+    return hashlib.sha1("|".join(parts).encode()).hexdigest()
+
+
 def compose(
     couches: list[Couche],
     sheet: tuple[float, float],
     draw: Callable[[Couche, int], Drawn],
     tick: Tick,
     parts: Parts | None = None,
+    keys: list[str] | None = None,
+    cache: Lru | None = None,
 ) -> Drawing:
     """Run the couches from the bottom up. `draw(couche, index)` runs one effect, whose
     result may be cached: the couche's modifiers, retouches (CMP-10) and place on the sheet
     (CMP-8) apply here. `parts` receives the lines of each couche, before the couches above
-    it cover or mask them."""
-    width, height = sheet
-    below: dict[int, list[Line]] = {}
-    names: dict[int, str] = {}
-    pens: dict[int, LayerPen] = {}
-    colors: dict[int, str] = {}
+    it cover or mask them.
+
+    With `keys` (of everything each couche's drawing comes from) and a `cache`, a couche
+    that did not change is not shaped again, and the couches below the lowest one that
+    changed are not laid again: their state is taken where it was."""
     shown = [(i, c) for i, c in enumerate(couches) if c.visible]
-    for done, (index, couche) in enumerate(reversed(shown)):
+    order = list(reversed(shown))
+    own: list[str] = []
+    chain: list[str] = []
+    if keys is not None and cache is not None:
+        size = repr(list(sheet))
+        for index, couche in order:
+            own.append(_digest(keys[index], couche.model_dump_json(), size))
+            chain.append(_digest(chain[-1] if chain else "", own[-1]))
+    below = _Below()
+    start = 0
+    for n in range(len(chain) - 1, -1, -1):  # the highest state already laid
+        hit = cache.peek("below-" + chain[n]) if cache is not None else None
+        if isinstance(hit, _Below):
+            below, start = hit.copy(), n + 1
+            break
+    for done in range(start, len(order)):
+        index, couche = order[done]
         stage = f"Couche {index + 1}"
-        tick(stage, done / max(len(shown), 1))
-        drawn = draw(couche, index)
-        rng = np.random.default_rng([couche.seed, zlib.crc32(couche.uid.encode()), 7])
-        ctx = ModContext(width, height, rng)
-        mods = [MODIFIERS[m.id] for m in couche.modifiers if m.id in MODIFIERS]
-        layers = drawn.layers
-        for step in couche.modifiers:
-            mod = MODIFIERS.get(step.id)
-            if mod is None:
-                continue
-            values = clamp_values(mod.params, step.params)
-            tick(stage, None)  # a modifier may take a while on a dense couche
-            layers = {k: mod.apply(v, values, ctx) for k, v in layers.items()}
-        pivot = complex(width / 2, height / 2) if drawn.pivot is None else drawn.pivot
-        place = couche.transform(pivot)
-        whole = layers  # the retouches take ink off, never surface
-        if couche.edits:
-            tick(stage, None)
-            layers = apply_edits(layers, couche.edits, couche.pen or 1)
-        layers = _moved(layers, place)
-        if couche.pen:
-            merged = [ln for lines in layers.values() for ln in lines]
-            layers = {couche.pen: merged}
-            names.setdefault(couche.pen, couche.name or f"Calque {couche.pen}")
-        else:
-            # the effect's layers keep their names and pen settings; a forced pen drops them
-            for k in layers:
-                if k not in names:
-                    own = drawn.names.get(k)
-                    # a file's layers keep their own names, an effect's take the couche's
-                    first, then = (own, couche.name) if couche.asset else (couche.name, own)
-                    names[k] = first or then or f"Calque {k}"
-                    if k in drawn.pens:
-                        pens[k] = drawn.pens[k]
-        if parts is not None:
-            parts[couche.uid] = Part(layers, place)
-        for k, color in drawn.colors.items():
-            colors.setdefault(couche.pen or k, color)
-        if couche.mode != "draw" and below:
-            tick(stage, None)
-            if drawn.region is not None and region_kept(mods):
-                region = _moved_region(drawn.region, place)
-                mask = region_raster(region, width, height, SILHOUETTE_MM)
-            else:
-                mine = [ln for lines in _moved(whole, place).values() for ln in lines]
-                mask = silhouette(mine, width, height, SILHOUETTE_MM, solid=drawn.solid)
-            mask = mask.grown(couche.gap)
-            tick(stage, None)
-            keep_inside = couche.mode == "clip"
-            below = {k: clip(v, mask, keep_inside) for k, v in below.items()}
-        if couche.mode in ("draw", "cover"):
-            for k, v in layers.items():
-                below.setdefault(k, []).extend(v)
+        tick(stage, done / max(len(order), 1))
+        step = partial(tick, stage, None)
+        shaped = cache.peek("shape-" + own[done]) if cache is not None and own else None
+        if not isinstance(shaped, _Shaped):
+            shaped = _shape(couche, draw(couche, index), sheet, step)
+            if cache is not None and own:
+                cache.put("shape-" + own[done], shaped)
+        _lay(below, couche, shaped, own[done] if own else "", step)
+        if cache is not None and chain:
+            cache.put("below-" + chain[done], below.copy())
+    if parts is not None:
+        parts.update(below.parts)
     out = []
-    for k in sorted(below):
-        if below[k]:
-            pen = pens.get(k, LayerPen())
-            name = names.get(k, f"Calque {k}")
-            out.append(Layer(k, name, below[k], colors.get(k), servo=pen.servo, feed=pen.feed))
+    for k in sorted(below.lines):
+        if below.lines[k]:
+            pen = below.pens.get(k, LayerPen())
+            name = below.names.get(k, f"Calque {k}")
+            color = below.colors.get(k)
+            out.append(Layer(k, name, below.lines[k], color, servo=pen.servo, feed=pen.feed))
     return Drawing(out)
 
 

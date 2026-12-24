@@ -951,7 +951,7 @@ export default function App() {
         uid: uid(),
         name: `Couleur ${i + 1}`,
         pen: pen + i,
-        trace: { ...trace, darker_than: 100, lighter_than: 0, color },
+        trace: { ...trace, darker_than: 100, lighter_than: 0, color, tolerance: null }, // shared out
       }))
       setLayers(withSeparated(sheetCouches, same, separated), separated[0]?.uid)
       setPens((ps) => ({ ...ps, ...Object.fromEntries(colors.map((color, i) => [pen + i, { ...ps[pen + i], color }])) }))

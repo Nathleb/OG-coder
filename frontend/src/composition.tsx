@@ -41,7 +41,8 @@ const SKETCHES_CATEGORY = 'Sketches'
 const MAX_SEED = 99999
 const PENS = 24
 const COUCHE_FILES = 'image/*,.svg,.gcode,.nc,.ngc,.gc,.tap,.txt'
-const MAX_SHIFT = 2000 // mm, as the server bounds it
+const MAX_SHIFT = 20000 // mm, as the server bounds it
+const MAX_SCALE = 100000 // %
 
 const MODES: { id: CoucheMode; label: string; icon: IconName; help: string }[] = [
   { id: 'draw', label: 'Tracer', icon: 'modeDraw', help: 'ses traits s’ajoutent à ceux du dessous.' },
@@ -243,7 +244,8 @@ export function CompositionEditor(props: {
     const image = c.image ?? couche?.image ?? Object.keys(images)[0] ?? null
     if (id === FIELD) {
       const params: Record<string, ParamValue> = image ? { field: IMAGE_SOURCE, margin: 0 } : {}
-      return { ...c, effect: { id, params }, image, trace: newTrace(props.generators, image !== null), asset: null }
+      // its zone is in its trace: the zone of the effect it was goes
+      return { ...c, effect: { id, params }, image, trace: newTrace(props.generators, image !== null), zone: null, asset: null }
     }
     const effect = { id, params: {} }
     const reads = id !== SELF && !id.startsWith(SKETCH_PREFIX) && readsImage(effect, specOf(id))
@@ -540,7 +542,7 @@ function CoucheInspector(props: {
     const next = { ...c, effect: { ...c.effect, params: { ...c.effect.params, [name]: v } } }
     // a grey that becomes the image takes the one on the sheet, one that no longer is leaves it
     if (name === 'field' && Number(v) === IMAGE_SOURCE) next.image = c.image ?? Object.keys(props.images)[0] ?? null
-    else if (name === 'field' && !c.trace?.color && !c.zone) next.image = null
+    else if (name === 'field' && !c.trace?.color) next.image = null
     props.onChange(next)
   }
   const drawing = c.effect.id === DRAWING
@@ -748,7 +750,7 @@ function CoucheInspector(props: {
           unit="%"
           step={1}
           min={1}
-          max={2000}
+          max={MAX_SCALE}
           slider={false}
           value={c.scale ?? 100}
           onChange={(v) => props.onChange({ ...c, scale: v })}

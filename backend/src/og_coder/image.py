@@ -84,6 +84,8 @@ def _eight_bit(img: Image.Image) -> Image.Image:
         top, bottom = 1.0, 0.0
     elif img.mode == "F" and low >= 0 and high <= 255:
         top, bottom = 255.0, 0.0
+    elif img.mode == "I" and low >= 0 and high <= 255:
+        top, bottom = 255.0, 0.0  # 8-bit values stored as 32-bit integers
     elif img.mode == "I" and low >= 0 and high <= 65535:
         top, bottom = 65535.0, 0.0  # a 16-bit grey read as 32-bit integers
     else:

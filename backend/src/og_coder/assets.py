@@ -28,7 +28,10 @@ from .profiles import config_dir
 
 GCODE_SUFFIXES = {".gcode", ".nc", ".ngc", ".gc", ".tap", ".txt"}
 DRAWING_SUFFIX = ".json"
-MAX_PICTURES = 6  # decoded images kept in memory, the least recently used freed past it
+# decoded images kept in memory, the least recently used freed past either bound: a sheet of
+# many images keeps them all through a computation
+MAX_PICTURES = 24
+PICTURE_BYTES = 768 * 1024**2
 
 _ID = re.compile(r"[0-9a-f]{16}")
 
@@ -166,7 +169,10 @@ class AssetStore:
         freed = []
         with self._lock:
             picture = self._pictures.setdefault(asset_id, picture)
-            while len(self._pictures) > MAX_PICTURES:
+            while len(self._pictures) > 1 and (
+                len(self._pictures) > MAX_PICTURES
+                or sum(p.nbytes for p in self._pictures.values()) > PICTURE_BYTES
+            ):
                 freed.append(self._pictures.popitem(last=False)[1])
         for old in freed:
             old.release()

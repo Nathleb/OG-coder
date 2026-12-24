@@ -87,6 +87,9 @@ the user's decision; once written in the spec (or refused), its entry here is de
   gardée est affichée. « Voir la zone » assombrit dans l'aperçu ce que la zone laisse. Une
   pipette prend la bande sur l'image : un clic garde les gris à 10 % de part et d'autre de celui
   du point cliqué.
+- **GEN-4** (changed) La bande comprend sa borne claire et pas sa borne sombre, sauf 100 % : de 0 % elle
+  garde le noir pur, jusqu'à 100 % le blanc pur, et deux bandes qui se touchent ne partagent aucun
+  point.
 - **GEN-12** (added) La couleur d'une zone peut avoir un écart (ΔE CIELAB) : la zone garde alors
   les points dont la couleur s'en écarte de moins de cet écart, quelles que soient les couleurs
   des autres couches. Sans écart, chaque point va à la couleur la plus proche parmi celles des

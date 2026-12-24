@@ -16,7 +16,7 @@ from .colors import color_distance, dominant_colors, nearest_color, to_lab
 from .image import ImageParams, fill_transparent, frame, load, opaque, preprocess, to_jpeg, to_png
 from .progress import Tick, no_tick
 
-CACHE_SIZE = 16
+CACHE_SIZE = 32  # greys, shades, zones and colours of several settings and quick previews
 
 
 def make_key(*parts: object) -> str:
@@ -32,6 +32,9 @@ class Picture:
         # RGB, its transparent areas white (the colours); and RGBA if it has transparency,
         # whose transparent pixels are out of the drawing (ENT-1)
         self.image, self.transparent = load(data)
+        self.nbytes = len(self.image.getbands()) * self.image.width * self.image.height
+        if self.transparent is not None:
+            self.nbytes += 4 * self.transparent.width * self.transparent.height
         self._gray = Lru(CACHE_SIZE)
         self._png = Lru(CACHE_SIZE)
         self._params = Lru(CACHE_SIZE)  # image settings by key, for the views

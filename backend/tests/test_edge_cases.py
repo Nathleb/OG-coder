@@ -144,12 +144,6 @@ def test_tiny_and_flat_images_give_a_drawing_on_the_paper(image, tmp_path):
     assert_on_paper(doc.cleaned(src, params, SHEET).drawing, params.min_length)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="#40: Document.cleaned keeps a result whose OPT-5 steps were abandoned (a cold "
-    "numba compile, a busy machine): the same input then keeps the degraded drawing, its "
-    "export included, until a setting changes",
-)
 def test_a_step_abandoned_once_is_not_kept_for_the_same_input(monkeypatch, tmp_path):
     """TST-3: same input, same output; a step given up for lack of time is tried again."""
     lines = [SQUARE, SQUARE + 2, np.array([60 + 60j, 80 + 60j]), np.array([80 + 60j, 90 + 70j])]

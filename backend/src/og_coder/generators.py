@@ -141,8 +141,10 @@ SPECKS = ParamSpec(
 
 
 def zone_mask(gray: np.ndarray, darker_than: float, lighter_than: float) -> np.ndarray:
-    """GEN-4: pixels darker than A % and lighter than B %."""
-    return (gray < darker_than / 100) & (gray > lighter_than / 100)
+    """GEN-4: pixels darker than A % and at least as light as B %. Pure black is in a band from
+    0 %, pure white in one up to 100 %, and two bands that meet share no pixel."""
+    below = gray <= 1.0 if darker_than >= 100 else gray < darker_than / 100
+    return np.asarray(below & (gray >= lighter_than / 100))
 
 
 def ink_mask(gray: np.ndarray, zone: np.ndarray, threshold: float, specks: int) -> np.ndarray:

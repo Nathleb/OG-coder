@@ -69,7 +69,7 @@ from .techniques import GENERATORS
 from .traces import Trace, Zone
 from .zones import zone_pixels
 
-CACHE_SIZE = 16  # generator results: several couches and techniques at once
+CACHE_SIZE = 256  # lines of the techniques, full size and previews: the byte budget bounds them
 
 __all__ = ["GeneratorChoice", "Pen"]  # also used by the projects and the scripts
 
@@ -134,10 +134,15 @@ def start_with(asset: Asset, store: AssetStore, sheet: tuple[float, float]) -> S
 # --- the settings of a computation ----------------------------------------------------------------
 
 
-def _colors(couches: list[Couche], image: str | None) -> list[str]:
-    """GEN-12: the colours of the couches of an image, each keeping the pixels nearest its
-    own."""
-    zones = [c.trace if c.effect.id == FIELD else c.zone for c in couches if c.image == image]
+def _colors(couches: list[Couche], images: dict[str, SheetImage], asset: str) -> list[str]:
+    """GEN-12: the colours the couches of an image file share out, each pixel going to the
+    nearest. Every couche of the file counts, hidden or drawn with settings of its own (a
+    copy, a quick preview), so each keeps the same pixels."""
+    zones = [
+        c.trace if c.effect.id == FIELD else c.zone
+        for c in couches
+        if c.image in images and images[c.image].asset == asset
+    ]
     return list(dict.fromkeys(z.nearest for z in zones if z is not None and z.nearest))
 
 
@@ -361,16 +366,21 @@ class Document:
     # every cache below also shares the memory budget of all documents (cache.py)
     _lines: Lru = field(default_factory=lambda: Lru(CACHE_SIZE))
     # loaded sketches and their drawings, and the drawing of each couche (CMP-1)
-    _sketch: Lru = field(default_factory=lambda: Lru(64))
+    _sketch: Lru = field(default_factory=lambda: Lru(CACHE_SIZE))
     # the last cleanups: another view of the same settings (APE-7) reruns none of them
     _cleaned: Lru = field(default_factory=lambda: Lru(4))
     # the couches composed (modifiers, masks), with each couche's own lines (CMP-8): a change
     # of placement or cleanup recomposes nothing
     _composed: Lru = field(default_factory=lambda: Lru(4))
+    # each couche shaped (modifiers, retouches, place, mask) and the state of the couches
+    # below each one: a change of one couche shapes it alone and lays only the ones above
+    _layered: Lru = field(default_factory=lambda: Lru(CACHE_SIZE))
+    views: Lru = field(default_factory=lambda: Lru(CACHE_SIZE))  # what the interface is sent
 
     def release(self) -> None:
         """Empty every cache, their bytes given back to the budget: the document is closed."""
-        for cache in (self._lines, self._sketch, self._cleaned, self._composed):
+        caches = (self._lines, self._sketch, self._cleaned, self._composed, self._layered)
+        for cache in (*caches, self.views):
             cache.release()
 
     def cleaned(
@@ -391,10 +401,11 @@ class Document:
         where = [complex(tr.k).real, complex(tr.k).imag, tr.t.real, tr.t.imag]
         rest = params.model_dump(exclude=PLACEMENT_FIELDS)
         key = _key(digest.hexdigest(), rest, where, list(sheet), src.frame)
-        result = self._cleaned.fetch(
-            key,
-            lambda: run_cleanup(src.drawing, params, sheet, src.frame, tick, content=src.content),
-        )
+        result = self._cleaned.peek(key)
+        if result is None:
+            result = run_cleanup(src.drawing, params, sheet, src.frame, tick, content=src.content)
+            if not result.skipped:  # OPT-5: a step given up for lack of time is tried again
+                self._cleaned.put(key, result)
         assert isinstance(result, CleanupResult)
         return result
 
@@ -492,8 +503,10 @@ class Document:
         sketch_code: SketchCode,
         cleanup: CleanupParams | None,
         tick: Tick,
+        everyone: list[Couche] | None = None,
     ) -> tuple[_Ctx, Frame | None]:
-        """What the couches share, and what they draw on (`Source.content`)."""
+        """What the couches share, and what they draw on (`Source.content`). `everyone`: the
+        whole composition, when `couches` are some of it, for the colours they share."""
         shown: dict[str, _Shown] = {}
         for i, couche in enumerate(couches):
             name = couche.image
@@ -510,7 +523,13 @@ class Document:
             gray_key, gray = picture.gray(image.params, tick)
             rect, mm_per_px = _image_rect(gray, sheet)
             shown[name] = _Shown(
-                picture, image.params, gray, gray_key, rect, mm_per_px, _colors(couches, name)
+                picture,
+                image.params,
+                gray,
+                gray_key,
+                rect,
+                mm_per_px,
+                _colors(everyone or couches, images, image.asset),
             )
         ctx = _Ctx(
             sheet=sheet,
@@ -588,7 +607,10 @@ class Document:
         hit = self._composed.peek(key)
         if hit is None:
             parts: Parts = {}
-            drawing = compose(couches, ctx.sheet, lambda c, i: plans[i][1](), tick, parts)
+            keys = [plans[i][0] if i in plans else "" for i in range(len(couches))]
+            drawing = compose(
+                couches, ctx.sheet, lambda c, i: plans[i][1](), tick, parts, keys, self._layered
+            )
             hit = (drawing, parts)
             self._composed.put(key, hit)
         assert isinstance(hit, tuple)
@@ -664,7 +686,9 @@ class Document:
                 run = lambda: self._draw_trace(effect, params, rng, ctx, trace, shown, paper)  # noqa: E731
             else:
                 run = lambda: self._draw_effect(effect, params, rng, ctx.new_sheet(shown))  # noqa: E731
-        zone = couche.zone if shown is not None and couche.zone and not couche.zone.whole else None
+        # CMP-11; a Gris tracé has its zone in its trace
+        zoned = shown is not None and eff.id != FIELD and couche.zone and not couche.zone.whole
+        zone = couche.zone if zoned else None
         key = _key(
             "couche",
             zone.key() if zone else None,
@@ -876,7 +900,9 @@ class Document:
                 return False
             if picture.known(images[image].params) is None:
                 return False
-        ctx, _ = self._context(sheet, images, tracing, None, _no_sketches, None, no_tick)
+        ctx, _ = self._context(
+            sheet, images, tracing, None, _no_sketches, None, no_tick, everyone=couches
+        )
         if cleanup is not None:
             # the fit depends on every couche, not on the ones that trace an image only
             content = self._content(couches, ctx) if cleanup.fit else None

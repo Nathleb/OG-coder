@@ -15,9 +15,11 @@ import shapely
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from shapely.geometry.base import BaseGeometry
 
+from .lineops import flatten, unflatten
 from .model import Line
 
 MAX_NUMBERS = 40_000  # of one gesture's points
+CUT_MM = 0.05  # where a line is cut by the eraser, within this
 
 
 class Edit(BaseModel):
@@ -53,8 +55,8 @@ class Edit(BaseModel):
         return shapely.buffer(geom, self.size / 2, quad_segs=8)
 
 
-def _touched(lines: list[Line], area: BaseGeometry) -> tuple[np.ndarray, np.ndarray]:
-    """The indices of the lines that meet the area, and their geometries. The boxes sort out
+def _touched(lines: list[Line], area: BaseGeometry) -> np.ndarray:
+    """The indices of the lines that meet the area. The boxes sort out
     most of a dense drawing before any geometry is made."""
     counts = np.array([len(ln) for ln in lines])
     starts = np.concatenate([[0], np.cumsum(counts)[:-1]])
@@ -68,37 +70,38 @@ def _touched(lines: list[Line], area: BaseGeometry) -> tuple[np.ndarray, np.ndar
         & (counts >= 2)
     )
     if not len(near):
-        return near, np.array([], dtype=object)
+        return near
     picked = [lines[i] for i in near]
     z = np.concatenate(picked)
     owner = np.repeat(np.arange(len(near)), counts[near])
     geoms = shapely.linestrings(z.real, z.imag, indices=owner)
     shapely.prepare(area)
     hit = shapely.intersects(area, geoms)
-    return near[hit], geoms[hit]
+    return np.asarray(near[hit])
 
 
-def _pieces(geom: BaseGeometry) -> list[Line]:
-    parts = shapely.get_parts(geom)
-    parts = parts[(shapely.get_type_id(parts) == 1) & (shapely.length(parts) > 0)]
-    out = []
-    for part in parts:
-        xy = shapely.get_coordinates(part)
-        out.append(xy[:, 0] + 1j * xy[:, 1])
-    return out
+def _outside(lines: list[Line], area: BaseGeometry) -> list[Line]:
+    """The parts of the lines the area does not cover. A line is cut only where it enters or
+    leaves the area, within CUT_MM: an overlay of GEOS would also split it at each of its own
+    crossings."""
+    pts = flatten(lines, CUT_MM)
+    if pts is None:
+        return []
+    inside = shapely.contains_xy(area, pts.z.real, pts.z.imag)
+    return unflatten(pts, ~inside, thin=True)
 
 
 def _rub_out(lines: list[Line], area: BaseGeometry, whole: bool) -> list[Line]:
     """The lines without what the area covers, or without the whole lines it touches."""
     if not lines or area.is_empty:
         return lines
-    hit, geoms = _touched(lines, area)
+    hit = _touched(lines, area)
     if not len(hit):
         return lines
     left: dict[int, list[Line]] = {i: [] for i in hit.tolist()}
     if not whole:
-        rest = shapely.difference(geoms, area)
-        left = {int(i): _pieces(g) for i, g in zip(hit, rest, strict=True)}
+        shapely.prepare(area)
+        left = {int(i): _outside([lines[i]], area) for i in hit.tolist()}
     out: list[Line] = []
     for i, ln in enumerate(lines):
         out.extend(left.get(i, [ln]))  # the lines keep their order

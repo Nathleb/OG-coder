@@ -170,3 +170,36 @@ def test_a_colour_with_a_tolerance_keeps_what_is_near_it(tmp_path):
     narrow, wide = width(5, None), width(40, None)
     assert wide > 1.8 * narrow  # the tolerance takes the other red in
     assert width(40, "#c83c32") == pytest.approx(wide, abs=0.5)  # whatever the others share
+
+
+def test_the_eraser_cuts_a_line_only_under_it():
+    """CMP-10: a rub on a curve that crosses itself takes off what the brush covers and
+    nothing else: no gaps where the curve crosses itself away from the gesture."""
+    t = np.linspace(0, 40 * np.pi, 4000)
+    curve = (100 + 50 * np.cos(t) + 30 * np.cos(7.3 * t)) + 1j * (
+        100 + 50 * np.sin(t) + 30 * np.sin(7.3 * t)
+    )
+    rub = Edit(tool="erase", size=2, points=[curve[1000].real, curve[1000].imag])
+    out = apply_edits({1: [curve]}, [rub])[1]
+    left = points(out)
+    assert np.abs(left - curve[1000]).min() >= 1 - 0.06  # the brush's radius, within a cut
+    near = np.abs(points([curve]) - curve[1000]) < 1
+    gone = line_lengths([curve]).sum() - line_lengths(out).sum()
+    assert gone == pytest.approx(near.sum() * 0.1, abs=0.5)  # only what was under it
+    assert all(line_lengths([ln])[0] > 1 for ln in out[1:-1])  # no crumbs
+
+
+def test_a_couche_changed_alone_draws_what_the_whole_sheet_would(sheet_doc, tmp_path):
+    """Each couche is shaped and laid once and kept: changing the lowest one, then one in the
+    middle, gives the drawing a document computing everything again gives."""
+    doc, images = sheet_doc
+    doc.source(SHEET, images=images, composition=STACK)
+    for k, (uid, update) in enumerate((("photo", {"dx": 12.0}), ("waves", {"rotation": 35.0}))):
+        changed = [c.model_copy(update=update) if c.uid == uid else c for c in STACK]
+        cached = doc.source(SHEET, images=images, composition=changed).drawing
+        fresh = Document(f"fresh{k}", "sheet", doc.assets)
+        whole = fresh.source(SHEET, images=images, composition=changed).drawing
+        assert [la.id for la in cached.layers] == [la.id for la in whole.layers]
+        for a, b in zip(cached.layers, whole.layers, strict=True):
+            assert len(a.lines) == len(b.lines)
+            assert all(np.array_equal(x, y) for x, y in zip(a.lines, b.lines, strict=True))
