@@ -2,8 +2,8 @@
 // cards, each a thumbnail, a name and one line, in groups and optionally in tabs. Arrows
 // move between cards, Entrée picks, Échap closes; hovering a card enlarges its picture. A search
 // field filters the cards by name and description, accents ignored; Entrée in it picks the first.
-// A long catalogue (many groups) gets an index of its groups on the left, which jumps to one and
-// marks the one in view.
+// A long catalogue (many cards in many groups) gets an index of its groups on the left, which
+// jumps to one and marks the one in view.
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { Floating } from './floating'
 
@@ -60,7 +60,8 @@ function matches(item: PickItem, words: string[]): boolean {
   return words.every((w) => text.includes(w))
 }
 
-const INDEXED = 5 // from this many groups, the picker shows their index
+const INDEXED = 5 // from this many groups, the picker shows their index,
+const INDEXED_CARDS = 24 // when it holds more cards than this
 const INDEX_WIDTH = 150 // px, the index column, added to the picker's width
 
 function groupsOf(items: PickItem[]): [string, PickItem[]][] {
@@ -116,7 +117,11 @@ export function CardPicker(props: {
   const search = useRef<HTMLInputElement>(null)
   // the search field has the focus first; the cards take it once the arrows reach them
   const inCards = useRef(false)
-  const indexed = groups.length >= INDEXED
+  // decided on the whole catalogue: a search does not take the index away nor narrow the panel
+  const indexed = useMemo(() => {
+    const items = current?.items ?? []
+    return items.length > INDEXED_CARDS && new Set(items.map((item) => item.group)).size >= INDEXED
+  }, [current])
   const sections = useRef(new Map<string, HTMLElement>())
   const [inView, setInView] = useState<string | null>(null)
 
