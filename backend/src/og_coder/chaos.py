@@ -301,6 +301,14 @@ BUDDHABROT = Effect(
 # --- bifurcation -----------------------------------------------------------------------------
 
 
+def _rates(lo: float, hi: float) -> tuple[float, float]:
+    """A range of rates of the logistic map, at least 0.01 wide and never past 4, where x
+    leaves [0, 1] and the orbit runs off to infinity."""
+    lo, hi = sorted((lo, hi))
+    hi = min(max(hi, lo + 0.01), 4.0)
+    return min(lo, hi - 0.01), hi
+
+
 @njit(cache=True, parallel=True)
 def _bifurcation(r0: float, r1: float, count: int, hist: np.ndarray) -> None:
     """The logistic map x -> r x (1 - x) for one r per column: after 500 steps, `count`
@@ -321,9 +329,9 @@ def _bifurcation(r0: float, r1: float, count: int, hist: np.ndarray) -> None:
 def _bifurcation_draw(sheet: Sheet, p: P, rng: np.random.Generator) -> None:
     frame = frame_of(sheet, float(p["margin"]))
     cols, rows = grid_over(frame, STEP)
-    r0, r1 = sorted((float(p["r_min"]), float(p["r_max"])))
+    r0, r1 = _rates(float(p["r_min"]), float(p["r_max"]))
     hist = np.zeros((rows, cols))
-    _bifurcation(r0, max(r1, r0 + 0.01), int(p["iterations"]), hist)
+    _bifurcation(r0, r1, int(p["iterations"]), hist)
     render_style(sheet, density_gray(hist, float(p["gamma"])), STEP, frame[:2], p)
 
 
@@ -376,12 +384,10 @@ def _lyapunov_draw(sheet: Sheet, p: P, rng: np.random.Generator) -> None:
     cols, rows = grid_over(frame, step)
     text = "".join(ch for ch in str(p["sequence"]).upper() if ch in "AB") or "AB"
     seq = np.array([0 if ch == "A" else 1 for ch in text], dtype=np.int64)
-    a0, a1 = sorted((float(p["a_min"]), float(p["a_max"])))
-    b0, b1 = sorted((float(p["b_min"]), float(p["b_max"])))
+    a0, a1 = _rates(float(p["a_min"]), float(p["a_max"]))
+    b0, b1 = _rates(float(p["b_min"]), float(p["b_max"]))
     out = np.zeros((rows, cols))
-    _lyapunov(
-        seq, np.array([a0, b0, max(a1, a0 + 0.01), max(b1, b0 + 0.01)]), int(p["iterations"]), out
-    )
+    _lyapunov(seq, np.array([a0, b0, a1, b1]), int(p["iterations"]), out)
     # order (exponent below 0) in greys that darken toward the most stable; chaos white
     stable = np.clip(-out, 0, None)
     gray = 1.0 - (stable / max(float(np.percentile(stable, 99)), 1e-9)).clip(0, 1) ** float(
