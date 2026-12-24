@@ -1665,27 +1665,11 @@ main.home-main > .error {
   flex: 1;
   min-width: 0;
 }
-.layer-pen-row input[type='color'] {
-  width: 26px;
-  height: 22px;
-  padding: 0;
-  border: none;
-  background: none;
-}
 .layer-pens {
   display: flex;
   flex-direction: column;
   gap: 4px;
 }
-.layer-pen-row .pen-width-field {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-.layer-pen-row .pen-width {
-  width: 58px;
-}
-
 /* --- work area: one toolbar, the preview, the status bar ------------------------------------ */
 .view-area {
   flex: 1;
@@ -4115,4 +4099,108 @@ button.icon.dice:hover:not(:disabled) {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+/* --- the pens (STY-1, STY-2): a stroke of each pen's ink, as wide as its tip -------------- */
+.pen-swatch {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  width: 22px;
+  height: 14px;
+}
+
+.pen-swatch > span {
+  width: 100%;
+  border-radius: 999px;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 25%, transparent);
+}
+
+/* the effect's own pens: a hollow stroke */
+.pen-swatch.own::before {
+  content: '';
+  width: 100%;
+  height: 6px;
+  border: 1px dashed var(--ink);
+  border-radius: 999px;
+}
+
+.pen-button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  text-align: left;
+}
+
+.pen-button .pen-name,
+.pen-choice .pen-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pen-field {
+  gap: 8px;
+}
+
+.outline-row .row-pen {
+  flex: none;
+  padding: 2px;
+}
+
+.pen-picker .pen-choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.pen-picker .pen-choice.on {
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
+  font-weight: 600;
+}
+
+.pen-picker .pen-manage {
+  border-top: 1px solid var(--border);
+}
+
+.pen-box-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+}
+
+.pen-edit-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pen-edit-row input[type='color'] {
+  width: 26px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  background: none;
+}
+
+.pen-edit-name {
+  flex: 1;
+  min-width: 0;
+}
+
+.pen-edit-width {
+  width: 48px;
+}
+
+.pen-edit-actions {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
 }

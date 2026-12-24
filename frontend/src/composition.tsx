@@ -3,7 +3,7 @@
 // its modifiers, and draws, covers or masks the couches below it. The outline lists the
 // couches in compact rows, the inspector under it shows the settings of the selected one.
 import { useRef, useState } from 'react'
-import { api, sketches, type Couche, type CoucheMode, type EffectCatalogue, type EffectSpec, type GeneratorSpec, type ImageParams, type ParamSpec, type ParamValue, type Pen, type SheetImage, type SketchFile, type Step, WHOLE_ZONE } from './api'
+import { api, sketches, type Couche, type CoucheMode, type EffectCatalogue, type EffectSpec, type GeneratorSpec, type ImageParams, type ParamSpec, type ParamValue, type BoxPen, type Pen, type SheetImage, type SketchFile, type Step, WHOLE_ZONE } from './api'
 import {
   canFreeze,
   DRAWING,
@@ -16,7 +16,6 @@ import {
   newCouche,
   newPen,
   newTrace,
-  nextPen,
   readsImage,
   SELF,
   SELF_COUCHE,
@@ -26,8 +25,10 @@ import {
   uid,
   usedImages,
 } from './couches'
-import { ChoiceField, DiceButton, NumberField, SeedField, Segmented } from './fields'
+import { DiceButton, NumberField, SeedField, Segmented } from './fields'
 import { MoreMenu } from './floating'
+import { freeLayers, MAX_LAYER } from './penBox'
+import { PenPicker, PenSwatch } from './penPicker'
 import { LAYER_COLORS } from './geometry'
 import { CardPicker, Thumb, type PickItem, type ThumbSource } from './picker'
 import { firstSentence, fr } from './text'
@@ -39,7 +40,6 @@ import { Icon, type IconName } from './ui'
 
 const SKETCHES_CATEGORY = 'Sketches'
 const MAX_SEED = 99999
-const PENS = 24
 const COUCHE_FILES = 'image/*,.svg,.gcode,.nc,.ngc,.gc,.tap,.txt'
 const MAX_SHIFT = 20000 // mm, as the server bounds it
 const MAX_SCALE = 100000 // %
@@ -159,7 +159,7 @@ export function CompositionEditor(props: {
   onDraw: () => void // CMP-10: an empty couche, the pencil in hand
   onMerge: (couches: Couche[], all?: boolean) => void // CMP-9
   onReroll: () => void // CMP-5
-  freePen: number // an output layer nothing draws on yet
+  usedLayers: number[] // the output layers drawn on, a new pen takes another
   cropping: string | null // the image being cropped, by key
   onCrop: (key: string | null) => void
   onImageCopy: (key: string, image: SheetImage) => void
@@ -171,7 +171,9 @@ export function CompositionEditor(props: {
   generators: GeneratorSpec[] // the techniques of a Gris tracé couche (CMP-6)
   mmPerPx: (couche: Couche) => number | null // a pixel of its image on paper
   pens: Record<string, Pen> // STY-2: the pens of the output layers
-  onPen: (id: number, pen: Pen) => void
+  box: BoxPen[] // STY-1: the user's pens
+  onChoosePen: (couche: string, pen: string) => void // a pen of the box, or 'effect'
+  onBox: (box: BoxPen[]) => void
   onSeparate: (couche: Couche, count: number) => Promise<void> // GEN-12
   onCompare: (couche: string, technique: number | null) => void // every technique on the image
   zoneTools: ZoneTools // GEN-4, GEN-12: the pipette and the zone over the image
@@ -183,6 +185,8 @@ export function CompositionEditor(props: {
   const pics: Pictures = { index, files: props.sketchFiles, self: props.self?.file ?? '', images }
   const file = useRef<HTMLInputElement>(null)
   const [picking, setPicking] = useState<Picking | null>(null)
+  const [penPicking, setPenPicking] = useState<{ anchor: HTMLElement; uid: string } | null>(null)
+  const penOf = penPicking ? couches.find((c) => c.uid === penPicking.uid) : undefined
   const [openModifier, setOpenModifier] = useState<number | null>(0)
   const effects = catalogue?.effects ?? []
   const modifiers = catalogue?.modifiers ?? []
@@ -252,14 +256,18 @@ export function CompositionEditor(props: {
     return { ...c, effect, image: reads || c.zone ? image : null, trace: undefined, asset: null }
   }
   const addCouche = (id: string) => {
-    const fresh = withEffect({ ...newCouche(id), pen: newPen(couches) }, id)
+    const fresh = withEffect({ ...newCouche(id), pen: newPen(couches, couche) }, id)
     set([fresh, ...couches])
     props.onSelect(fresh.uid)
   }
   /** CMP-4: the couches of an example, above the images and the drawings already there. */
   const startFrom = (example: Couche[]) => {
     const kept = couches.filter(isOwn)
-    set([...example.map((c) => ({ ...c, uid: uid(), pen: kept.length ? props.freePen - 1 + (c.pen || 1) : c.pen })), ...kept])
+    // the pens of the example, on layers of their own when the sheet keeps couches
+    const used = kept.length ? [...props.usedLayers, ...kept.map((c) => c.pen)] : []
+    const free = freeLayers(MAX_LAYER, used)
+    const layer = (pen: number) => (kept.length ? (free[(pen || 1) - 1] ?? 0) : pen)
+    set([...example.map((c) => ({ ...c, uid: uid(), pen: layer(c.pen) })), ...kept])
     props.onSelect('')
   }
   const visible = couches.filter((c) => c.visible)
@@ -308,9 +316,18 @@ export function CompositionEditor(props: {
             <Icon name={c.locked ? 'lock' : 'unlock'} />
           </button>
         )}
-        {c.pen > 0 || c.trace?.color ? (
-          <span className="layer-dot" style={{ background: penColor(c.pen, props.pens, c) }} aria-hidden="true" />
-        ) : null}
+        <button
+          type="button"
+          className="icon row-pen"
+          onClick={(e) => {
+            e.stopPropagation()
+            setPenPicking({ anchor: e.currentTarget, uid: c.uid })
+          }}
+          title={`Stylo : ${c.pen > 0 ? props.pens[c.pen]?.name || `calque ${c.pen}` : 'ceux de l’effet'}. Cliquer pour en changer`}
+          aria-label={`Stylo de la couche ${titleOf(c)}`}
+        >
+          {c.pen > 0 ? <PenSwatch color={penColor(c.pen, props.pens, c)} width={props.pens[c.pen]?.width} /> : <PenSwatch own />}
+        </button>
         {c.effect.id === DRAWING ? <span className="mini thumb own-lines" aria-hidden="true"><Icon name="pencil" /></span> : <Thumb thumb={coucheThumb(c, pics)} className="mini" />}
         <span className="row-text">
           <span className="row-name">{titleOf(c)}</span>
@@ -330,7 +347,7 @@ export function CompositionEditor(props: {
             {
               label: 'Dupliquer',
               onClick: () => {
-                const copy = { ...c, uid: uid(), ...(c.pen > 0 ? { pen: nextPen(couches) } : {}), name: c.name ? `${c.name} (copie)`.slice(0, 60) : '' }
+                const copy = { ...c, uid: uid(), name: c.name ? `${c.name} (copie)`.slice(0, 60) : '' } // the same pen
                 set([...couches.slice(0, i + 1), copy, ...couches.slice(i + 1)])
                 props.onSelect(copy.uid)
               },
@@ -449,7 +466,7 @@ export function CompositionEditor(props: {
           generators={props.generators}
           mmPerPx={drawsImage(couche) ? props.mmPerPx(couche) : null}
           pens={props.pens}
-          onPen={props.onPen}
+          onOpenPen={(anchor) => setPenPicking({ anchor, uid: couche.uid })}
           onCompare={drawsImage(couche) ? (t) => props.onCompare(couche.uid, t) : undefined}
           zoneTools={props.zoneTools}
           colors={sharedColors(couches, couche.image)}
@@ -461,6 +478,20 @@ export function CompositionEditor(props: {
         />
       )}
 
+      {penPicking && penOf && (
+        <PenPicker
+          anchor={penPicking.anchor}
+          box={props.box}
+          current={penOf.pen > 0 ? (props.pens[penOf.pen]?.box ?? null) : 'effect'}
+          effect={penOf.effect.id !== FIELD}
+          onPick={(pen) => {
+            props.onChoosePen(penOf.uid, pen)
+            setPenPicking(null)
+          }}
+          onBox={props.onBox}
+          onClose={() => setPenPicking(null)}
+        />
+      )}
       {picking && picking.kind !== 'modifier' && (
         <CardPicker
           anchor={picking.anchor}
@@ -526,7 +557,7 @@ function CoucheInspector(props: {
   generators: GeneratorSpec[]
   mmPerPx: number | null
   pens: Record<string, Pen>
-  onPen: (id: number, pen: Pen) => void
+  onOpenPen: (anchor: HTMLElement) => void
   onCompare?: (technique: number | null) => void
   onChange: (c: Couche) => void
   onChangeEffect: (anchor: HTMLElement) => void
@@ -626,38 +657,23 @@ function CoucheInspector(props: {
           help="La surface de la couche élargie de cet écart (négatif : rétrécie), pour laisser du blanc autour."
         />
       )}
-      <ChoiceField
-        label="Stylo"
-        value={c.pen}
-        min={0}
-        choices={['Calque : selon l’effet', ...Array.from({ length: PENS }, (_, k) => `Calque ${k + 1}`)]}
-        onChange={(v) => props.onChange({ ...c, pen: v })}
-        help="Le calque (le stylo) de ses traits. Deux calques se tracent l’un après l’autre, avec deux stylos. Selon l’effet : les calques que l’effet donne lui-même."
-      />
-      {pen && (
-        <>
-          <div className="field layer-color">
-            <span>Encre</span>
-            <input
-              type="color"
-              value={penColor(c.pen, props.pens, c)}
-              onChange={(e) => props.onPen(c.pen, { ...pen, color: e.target.value })}
-              aria-label="Couleur de l'encre"
-              title="La couleur du stylo de ce calque dans l'aperçu"
-            />
-          </div>
-          <NumberField
-            label="Largeur de la pointe"
-            unit="mm"
-            step={0.05}
-            min={0.05}
-            max={5}
-            value={pen.width ?? 0}
-            onChange={(v) => props.onPen(c.pen, { ...pen, width: v > 0 ? v : null })}
-            help="La largeur du trait de ce stylo, pour juger la densité dans l'aperçu. 0 : la largeur de l'aperçu (menu ⋯ de la barre)."
-          />
-        </>
-      )}
+      <div className="field pen-field">
+        <span>Stylo</span>
+        <button
+          type="button"
+          className="pen-button"
+          onClick={(e) => props.onOpenPen(e.currentTarget)}
+          title="Le stylo de ses traits, pris dans votre boîte. Les couches du même stylo sont tracées ensemble, un changement de stylo entre deux stylos."
+        >
+          {c.pen > 0 ? (
+            <PenSwatch color={penColor(c.pen, props.pens, c)} width={pen?.width} />
+          ) : (
+            <PenSwatch own />
+          )}
+          <span className="pen-name">{c.pen > 0 ? pen?.name || `Calque ${c.pen}` : 'Stylos de l’effet'}</span>
+          <span className="chevron" aria-hidden="true" />
+        </button>
+      </div>
       {!self && !ofImage && !drawing && (
         <SeedField
           label="Graine de la couche"

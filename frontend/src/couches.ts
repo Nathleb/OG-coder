@@ -70,15 +70,10 @@ export function keptByChance(c: Couche): boolean {
   return Boolean(c.locked) || isOwn(c)
 }
 
-/** The output layer of a new couche: one of its own, unless every couche follows the layers
- * of its effect. */
-export function newPen(couches: Couche[]): number {
-  return couches.some((c) => c.pen > 0) ? nextPen(couches) : 0
-}
-
-/** The first output layer no couche uses yet. */
-export function nextPen(couches: Couche[]): number {
-  return Math.max(0, ...couches.map((c) => c.pen)) + 1
+/** STY-2: the pen of a new couche: that of the couche selected, else of the first couche
+ * with a pen; 0, the effect's own pens, when none has one. */
+export function newPen(couches: Couche[], selected?: Couche): number {
+  return selected?.pen || couches.find((c) => c.pen > 0)?.pen || 0
 }
 
 /** The techniques of a couche in a few words: "Hachures tonales + Contours par seuil". */

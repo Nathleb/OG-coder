@@ -1,9 +1,11 @@
-// STY-2, APE-3: the layers of the drawing, each with its visibility in the preview, its ink
-// and the width of its pen tip. Shared by the ⋯ menu of the toolbar and the Sketch panel; a
-// change redraws the preview and recomputes nothing.
-import type { Pen } from './api'
+// STY-2, APE-3: the pens of the drawing, one per output layer: what each is drawn with, and
+// whether the preview shows it. A click on a pen takes another from the box for every couche
+// on it. Shared by the ⋯ menu of the toolbar and the Couches panel; a change redraws the
+// preview and recomputes nothing.
+import { useState } from 'react'
+import type { BoxPen, Pen } from './api'
 import { LAYER_COLORS } from './geometry'
-import { fr } from './text'
+import { PenPicker, PenSwatch } from './penPicker'
 
 export interface PenLayer {
   id: number
@@ -16,51 +18,52 @@ export function LayerPens(props: {
   layers: PenLayer[]
   pens: Record<number, Pen>
   visible: Record<number, boolean>
-  defaultWidth: number // the preview's width, used by a pen without its own
-  onPen: (id: number, pen: Pen) => void
+  box: BoxPen[]
+  onPen: (layer: number, pen: string) => void // a pen of the box for the layer
+  onBox: (box: BoxPen[]) => void
   onVisible: (id: number, on: boolean) => void
 }) {
+  const [picking, setPicking] = useState<{ anchor: HTMLElement; layer: number } | null>(null)
   return (
     <div className="layer-pens">
       {props.layers.map((l, i) => {
         const pen = props.pens[l.id] ?? {}
+        const name = pen.name || l.name
         return (
           <div key={l.id} className="layer-pen-row">
-            <label className="check layer-toggle" title={l.servo != null ? `Stylo baissé à S${l.servo}` : undefined}>
-              <input
-                type="checkbox"
-                checked={props.visible[l.id] !== false}
-                onChange={(e) => props.onVisible(l.id, e.target.checked)}
-              />
-              <span>{l.name}</span>
-            </label>
             <input
-              type="color"
-              value={pen.color || l.color || LAYER_COLORS[i % LAYER_COLORS.length]}
-              onChange={(e) => props.onPen(l.id, { ...pen, color: e.target.value })}
-              aria-label={`Encre du calque ${l.name}`}
-              title="Couleur de l'encre dans l'aperçu (STY-2)"
+              type="checkbox"
+              checked={props.visible[l.id] !== false}
+              onChange={(e) => props.onVisible(l.id, e.target.checked)}
+              aria-label={`Montrer ${name} dans l’aperçu`}
+              title="Montrer ce stylo dans l’aperçu ; l’export le trace toujours"
             />
-            <span className="pen-width-field">
-              <input
-                type="number"
-                className="pen-width"
-                min={0}
-                max={5}
-                step={0.05}
-                value={pen.width ?? ''}
-                placeholder={fr(props.defaultWidth)}
-                onChange={(e) =>
-                  props.onPen(l.id, { ...pen, width: e.target.valueAsNumber > 0 ? e.target.valueAsNumber : null })
-                }
-                aria-label={`Pointe du calque ${l.name}, mm`}
-                title="Largeur de la pointe, mm ; vide : la largeur de l'aperçu"
-              />
-              <span className="unit">mm</span>
-            </span>
+            <button
+              type="button"
+              className="pen-button"
+              onClick={(e) => setPicking({ anchor: e.currentTarget, layer: l.id })}
+              title={l.servo != null ? `Stylo baissé à S${l.servo}. Cliquer pour changer de stylo` : 'Changer de stylo'}
+            >
+              <PenSwatch color={pen.color || l.color || LAYER_COLORS[i % LAYER_COLORS.length]} width={pen.width} />
+              <span className="pen-name">{name}</span>
+              {!pen.box && <span className="muted small">choisir un stylo</span>}
+            </button>
           </div>
         )
       })}
+      {picking && (
+        <PenPicker
+          anchor={picking.anchor}
+          box={props.box}
+          current={props.pens[picking.layer]?.box ?? null}
+          onPick={(pen) => {
+            props.onPen(picking.layer, pen)
+            setPicking(null)
+          }}
+          onBox={props.onBox}
+          onClose={() => setPicking(null)}
+        />
+      )}
     </div>
   )
 }

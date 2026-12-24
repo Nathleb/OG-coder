@@ -33,6 +33,7 @@ from .cleanup import CleanupResult, Step, Transform, placement_info, simplify_ma
 from .colors import lab_hex
 from .compose import (
     EXAMPLES,
+    MAX_PEN,
     SKETCH_PREFIX,
     Couche,
     Example,
@@ -43,6 +44,7 @@ from .compose import (
 )
 from .documents import (
     Document,
+    Pen,
     Source,
     Start,
     draft_settings,
@@ -61,6 +63,7 @@ from .lift_target import LiftTargetResult, suggest
 from .model import Drawing, Layer, Line, line_lengths
 from .modifiers import modifier_specs
 from .notebook import Notebook, NotebookEntry
+from .pens import BoxPen, PenBox
 from .picture import Picture
 from .profiles import MachineProfile, ProfileStore
 from .progress import STOPPED, Jobs, Progress, Tick, no_tick
@@ -470,6 +473,18 @@ def _attachment(stem: str, suffix: str) -> dict[str, str]:
     }
 
 
+def _pens_named(drawing: Drawing, pens: dict[int, Pen]) -> Drawing:
+    """STY-2: each layer drawn with a pen of the box takes its name and ink in the files."""
+
+    def named(la: Layer) -> Layer:
+        pen = pens.get(la.id)
+        if pen is None or not pen.name:
+            return la
+        return replace(la, name=pen.name, color=pen.color or la.color)
+
+    return Drawing([named(la) for la in drawing.layers])
+
+
 def zone_png(mask: np.ndarray) -> str:
     """A zone as a picture to lay over its image: clear inside, darkened outside."""
     from PIL import Image
@@ -494,6 +509,7 @@ def create_app(
     sketch_store: SketchStore | None = None,
     sketch_thumbs: SketchThumbs | None = None,
     asset_store: AssetStore | None = None,
+    pen_box: PenBox | None = None,
 ) -> FastAPI:
     app = FastAPI(title="OG-coder")
 
@@ -716,6 +732,20 @@ def create_app(
             grey=round(float(gray[near].mean()) * 100, 1),
             color=lab_hex(lab[near].reshape(-1, 3).mean(axis=0)),
         )
+
+    box = pen_box or PenBox()
+
+    @app.get("/api/pens")
+    def pen_list() -> list[BoxPen]:
+        """STY-1: the pen box."""
+        return box.all()
+
+    @app.put("/api/pens")
+    def pen_save(pens: list[BoxPen]) -> list[BoxPen]:
+        try:
+            return box.save(pens)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
 
     @app.get("/api/profiles")
     def list_profiles() -> list[MachineProfile]:
@@ -1061,7 +1091,8 @@ def create_app(
         asset = assets.add_drawing(req.name, drawing)
         couche = drawing_couche("fusion-" + uuid.uuid4().hex[:8], req.name, asset.id)
         layer = drawing.layers[0]
-        if len(drawing.layers) == 1 and layer.servo is None and layer.feed is None:
+        alone = len(drawing.layers) == 1 and layer.servo is None and layer.feed is None
+        if alone and layer.id <= MAX_PEN:
             couche.pen = layer.id  # its pen is then set like any couche's
         return couche
 
@@ -1165,7 +1196,7 @@ def create_app(
     def gcode_files(
         req: ExportRequest, profile: MachineProfile
     ) -> tuple[Drawing, list[str], list[GcodeIssue]]:
-        drawing = clean(req, profile)[1].drawing
+        drawing = _pens_named(clean(req, profile)[1].drawing, req.pens)
         groups = [[la] for la in drawing.layers] if req.split_layers else [drawing.layers]
         files = [write_gcode(group, profile) for group in groups]
         issues = [issue for text in files for issue in validate_gcode(text, profile)]
@@ -1235,7 +1266,7 @@ def create_app(
     def export_svg(req: ExportRequest) -> Response:
         s = session(req.doc_id)
         profile = profiles.get(req.profile_id)
-        drawing = clean(req, profile)[1].drawing
+        drawing = _pens_named(clean(req, profile)[1].drawing, req.pens)
         if _empty(drawing):
             raise HTTPException(422, EMPTY)
         response = Response(

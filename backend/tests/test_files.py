@@ -133,3 +133,31 @@ def test_an_empty_drawing_is_not_exported(client, tmp_path, kind):
     res = client.post(f"/api/export/{kind}", json={"doc_id": doc})
     assert res.status_code == 422 and "vide" in res.json()["detail"]
     assert client.get("/api/notebook").json() == []
+
+
+def test_the_pen_box_names_the_layers_of_the_export(tmp_path):
+    """STY-1, STY-2: a layer drawn with a pen of the box is named after it in the SVG; the
+    box is the user's, kept between sessions."""
+    from og_coder.pens import PenBox
+    from og_coder.profiles import ProfileStore
+
+    app = create_app(
+        store=ProfileStore(tmp_path / "profiles.json"),
+        asset_store=AssetStore(tmp_path / "fichiers"),
+        pen_box=PenBox(tmp_path / "stylos.json"),
+    )
+    client = TestClient(app)
+    box = [{"id": "sepia", "name": "Sépia 0,3", "color": "#704214", "width": 0.3}]
+    assert client.put("/api/pens", json=box).status_code == 200
+    assert client.get("/api/pens").json() == box
+    assert client.put("/api/pens", json=box + box).status_code == 422  # one id, one pen
+    doc = client.post("/api/sheets", json={"name": "stylos"}).json()["doc_id"]
+    couche = {"uid": "a", "effect": {"id": "shape", "params": {}}, "pen": 3}
+    settings = {
+        "doc_id": doc,
+        "composition": [couche],
+        "pens": {"3": {"box": "sepia", "name": "Sépia 0,3", "color": "#704214"}},
+    }
+    assert client.post("/api/export/gcode", json=settings).status_code == 200
+    svg = client.post("/api/export/svg", json=settings)
+    assert "Sépia 0,3" in svg.text and "#704214" in svg.text.lower()

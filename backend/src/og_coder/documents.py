@@ -76,10 +76,13 @@ __all__ = ["GeneratorChoice", "Pen"]  # also used by the projects and the script
 
 class Pen(BaseModel):
     """STY-2: the pen of a layer, as the preview draws it: ink colour and tip width, and
-    whether the preview shows it (APE-3). Not used by the computation; unset, the preview
-    picks a colour and the width of its view."""
+    whether the preview shows it (APE-3); the pen of the box it is (STY-1), whose name the
+    export gives the layer. Not used by the computation; unset, the preview picks a colour
+    and the width of its view."""
 
     model_config = ConfigDict(allow_inf_nan=False)  # NaN or Infinity from the API: 422
+    box: str | None = Field(None, max_length=24, description="STY-1: the id of a pen of the box")
+    name: str | None = Field(None, max_length=40)
     color: str | None = Field(None, pattern=r"^#[0-9a-fA-F]{6}$")
     width: float | None = Field(None, gt=0, le=20, description="tip width, mm")
     hidden: bool = Field(False, description="APE-3: left out of the preview, not the export")

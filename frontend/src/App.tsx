@@ -24,6 +24,7 @@ import {
   type ZoneView,
   WHOLE_ZONE,
   type Start,
+  type BoxPen,
   type Pen,
   type Preset,
   type ProjectInfo,
@@ -50,6 +51,7 @@ import {
   shadeOf,
   handCouche,
   keptByChance,
+  newPen,
   newTrace,
   placeKey,
   placeOf,
@@ -67,6 +69,7 @@ import { RetouchBar } from './retouchBar'
 import { sketchTitle } from './text'
 import { SHORT_OVERLAY } from './geometry'
 import { LayerPens } from './pens'
+import { freeLayers, layerOfPen, nearestPen, penCopy, synced, withPens } from './penBox'
 import { Preview, type PreviewHandle, type PreviewOptions, type View } from './Preview'
 import { CleanupSettings, LiftTarget, MachineSettings } from './panels'
 import { CompareHeader } from './compare'
@@ -157,6 +160,7 @@ export default function App() {
   const [pens, setPens] = useState<Record<string, Pen>>({})
   // the selected couche of the outline, kept across recomputes and steps
   const [selectedCouche, setSelectedCouche] = useState<string | null>(null)
+  const [box, setBox] = useState<BoxPen[]>([]) // STY-1: the user's pens
   const [chosenPreset, setChosenPreset] = useState('')
   const [catalogue, setCatalogue] = useState<EffectCatalogue | null>(null) // CMP-2, CMP-3
   // APE-5: settings kept to compare with the current ones, and their results by view
@@ -316,6 +320,13 @@ export default function App() {
     notebook.list().then(setEntries).catch(() => setEntries([]))
     sketches.list().then(setSketchFiles).catch(() => setSketchFiles([]))
     api
+      .pens()
+      .then((b) => {
+        setBox(b)
+        setPens((ps) => synced(ps, b)) // a project restored before the box came
+      })
+      .catch(() => setBox([]))
+    api
       .generators()
       .then(setGenerators)
       .catch((e: Error) => setError(e.message))
@@ -356,7 +367,6 @@ export default function App() {
   const layerVisible: Record<number, boolean> = Object.fromEntries(
     Object.entries(pens).map(([id, pen]) => [Number(id), !pen.hidden]),
   )
-  const setLayerPen = (id: number, pen: Pen) => setPens((ps) => ({ ...ps, [id]: pen }))
   const setLayerVisible = (id: number, on: boolean) =>
     setPens((ps) => ({ ...ps, [id]: { ...ps[id], hidden: !on } }))
   const previewOptions = { ...preview, visible: layerVisible, pens: layerPens, imageOnly: viewStep === 'image' }
@@ -551,7 +561,7 @@ export default function App() {
         setSketch({ seed: 1 })
         setImages(res.start.images)
         setComposition(couches)
-        setPens({})
+        setPens(withPens({}, (couches ?? []).map((c) => c.pen), box))
         setSelectedCouche(couches?.[0]?.uid ?? null)
         setChosenPreset('')
         setSketchInfo(null)
@@ -567,7 +577,7 @@ export default function App() {
         setError((e as Error).message)
       }
     },
-    [resetHistory, goTo, persist],
+    [resetHistory, goTo, persist, box],
   )
 
   const openProject = useCallback(
@@ -584,7 +594,7 @@ export default function App() {
         setSketch(st.sketch ?? { seed: 1 })
         const couches = st.composition ?? (opened.document.kind === 'sheet' ? [] : null)
         setComposition(couches)
-        setPens(st.pens ?? {})
+        setPens(synced(st.pens ?? {}, box)) // the pens of the box as they are now
         setSelectedCouche(couches?.[0]?.uid ?? null)
         setChosenPreset('')
         setSketchInfo(null)
@@ -605,7 +615,7 @@ export default function App() {
         else setError((e as Error).message)
       }
     },
-    [profiles, resetHistory, goTo, persist],
+    [profiles, resetHistory, goTo, persist, box],
   )
 
   // the last open project comes back on reload, once the profiles are known
@@ -682,10 +692,40 @@ export default function App() {
   // --- couches of the open sheet (CMP-7, CMP-9, CMP-10) -----------------------------------------
   const setLayers = (next: Couche[], select?: string | null) => {
     changeCouches(next)
+    setPens((ps) => withPens(ps, next.map((c) => c.pen), box)) // STY-2: a new layer gets a pen
     if (select) setSelectedCouche(select)
   }
-  /** An output layer nothing draws on yet: a new couche of the user's gets a pen of its own. */
-  const freePen = Math.max(0, ...sheetCouches.map((c) => c.pen), ...(result?.layers ?? []).map((la) => la.id)) + 1
+  // STY-2: the output layers drawn on; a pen of the box new to the sheet takes another one
+  const usedLayers = [...sheetCouches.map((c) => c.pen), ...(result?.layers ?? []).map((la) => la.id)].filter((id) => id > 0)
+  /** The pen of a new couche: the one the selected couche draws with, as the user goes on. */
+  const defaultPen = () => newPen(sheetCouches, sheetCouches.find((c) => c.uid === selectedCouche))
+  /** STY-1: the box edited, saved for every project, and the copies of the open one with it. */
+  const changeBox = (next: BoxPen[]) => {
+    setBox(next)
+    setPens((ps) => synced(ps, next))
+    api.savePens(next).catch((e: Error) => setError(e.message))
+  }
+  /** STY-2: a pen of the box for a couche ('effect': the pens its effect gives). The couches
+   * with the same pen share its output layer. */
+  const choosePen = (couche: string, pick: string) => {
+    if (pick === 'effect') return setLayers(sheetCouches.map((c) => (c.uid === couche ? { ...c, pen: 0 } : c)))
+    const pen = box.find((p) => p.id === pick)
+    if (!pen) return
+    const layer = layerOfPen(pen.id, pens, usedLayers)
+    if (!layer) return setError('Une feuille trace avec 24 stylos au plus.')
+    setPens((ps) => ({ ...ps, [layer]: { ...ps[layer], ...penCopy(pen) } }))
+    setLayers(sheetCouches.map((c) => (c.uid === couche ? { ...c, pen: layer } : c)))
+  }
+  /** STY-2: another pen of the box for an output layer, so for every couche on it. When that
+   * pen already has a layer, the couches go there: they are drawn together. */
+  const chooseLayerPen = (layer: number, pick: string) => {
+    const pen = box.find((p) => p.id === pick)
+    if (!pen) return
+    const other = Object.entries(pens).find(([id, p]) => p.box === pen.id && Number(id) !== layer)
+    const moved = sheetCouches.some((c) => c.pen === layer) && other
+    if (moved) setLayers(sheetCouches.map((c) => (c.pen === layer ? { ...c, pen: Number(other[0]) } : c)))
+    else setPens((ps) => ({ ...ps, [layer]: { ...ps[layer], ...penCopy(pen) } }))
+  }
   /** CMP-7: a file becomes a couche on top of the others, its image under a key of its own. */
   const addFile = async (file: File) => {
     if (!doc) return
@@ -695,7 +735,7 @@ export default function App() {
       const key = `image-${uid()}`
       const image = couche.image ? start.images[couche.image] : null
       if (image) setImages((all) => ({ ...all, [key]: image }))
-      const added = { ...couche, uid: uid(), image: image ? key : null, pen: couche.pen ? freePen : 0 }
+      const added = { ...couche, uid: uid(), image: image ? key : null, pen: couche.pen ? defaultPen() || couche.pen : 0 }
       setLayers([added, ...sheetCouches], added.uid)
       goTo('couches')
       notify(`« ${file.name} » ajouté sur la feuille`)
@@ -802,7 +842,7 @@ export default function App() {
     setCompare(false)
   }
   const drawByHand = () => {
-    const own = handCouche(freePen)
+    const own = handCouche(defaultPen() || 1)
     setLayers([own, ...sheetCouches], own.uid)
     takeBrush('draw')
   }
@@ -821,7 +861,7 @@ export default function App() {
     if (ofSketch && (!isSketch || !/\.py$/i.test(e.document))) return
     setImages(boundImages(s.images, images, composition))
     setComposition(couches && boundCouches(couches, s.images, composition))
-    setPens(s.pens ?? {})
+    setPens(synced(s.pens ?? {}, box))
     setSketch(s.sketch ?? {}) // GNR-3: the seed and the settings of the sketch
   }
 
@@ -943,18 +983,29 @@ export default function App() {
       const colors = await api.palette(image.asset, image.params, count)
       const same = (c: Couche) => drawsImage(c) && c.image === couche.image
       const others = sheetCouches.filter((c) => !same(c))
-      const pen = Math.max(0, ...others.map((c) => c.pen)) + 1
+      // GEN-12: each colour drawn by the pen of the box nearest it, else on a layer of its own,
+      // in its colour, its pen to choose
+      const taken = [...others.map((c) => c.pen), ...Object.entries(pens).filter(([, p]) => p.box).map(([id]) => Number(id))]
+      const free = freeLayers(colors.length, taken)
+      const added: Record<number, Pen> = {}
+      const layers = colors.map((color) => {
+        const near = nearestPen(color, box)
+        const layer = near ? layerOfPen(near.id, { ...pens, ...added }, taken) : (free.shift() ?? 0)
+        if (layer) added[layer] = near ? penCopy(near) : { color }
+        if (layer) taken.push(layer)
+        return layer
+      })
       const trace = couche.trace ?? newTrace(generators, true)
       const separated = colors.map((color, i): Couche => ({
         ...couche,
         ...placeOf(couche),
         uid: uid(),
         name: `Couleur ${i + 1}`,
-        pen: pen + i,
+        pen: layers[i],
         trace: { ...trace, darker_than: 100, lighter_than: 0, color, tolerance: null }, // shared out
       }))
       setLayers(withSeparated(sheetCouches, same, separated), separated[0]?.uid)
-      setPens((ps) => ({ ...ps, ...Object.fromEntries(colors.map((color, i) => [pen + i, { ...ps[pen + i], color }])) }))
+      setPens((ps) => ({ ...ps, ...Object.fromEntries(Object.entries(added).map(([id, p]) => [id, { ...ps[id], ...p }])) }))
     } catch (e) {
       setError((e as Error).message)
     }
@@ -1254,8 +1305,9 @@ export default function App() {
                     layers={result.layers}
                     pens={layerPens}
                     visible={layerVisible}
-                    defaultWidth={preview.penWidth}
-                    onPen={setLayerPen}
+                    box={box}
+                    onPen={chooseLayerPen}
+                    onBox={changeBox}
                     onVisible={setLayerVisible}
                   />
                 </>
@@ -1718,7 +1770,7 @@ export default function App() {
                     onDraw: drawByHand,
                     onMerge: (chosen, all) => void mergeCouches(chosen, all),
                     onReroll: () => void reroll(false),
-                    freePen,
+                    usedLayers,
                     cropping,
                     onCrop: setCropping,
                     catalogue,
@@ -1728,7 +1780,9 @@ export default function App() {
                     generators,
                     mmPerPx,
                     pens,
-                    onPen: setLayerPen,
+                    box,
+                    onChoosePen: choosePen,
+                    onBox: changeBox,
                     onSeparate: separateColors,
                     onCompare: compareTechniques,
                     zoneTools,
@@ -1739,8 +1793,9 @@ export default function App() {
                         layers={result.layers}
                         pens={layerPens}
                         visible={layerVisible}
-                        defaultWidth={preview.penWidth}
-                        onPen={setLayerPen}
+                        box={box}
+                        onPen={chooseLayerPen}
+                        onBox={changeBox}
                         onVisible={setLayerVisible}
                       />
                     ) : null

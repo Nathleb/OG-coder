@@ -103,7 +103,19 @@ export interface GeneratorChoice {
 
 /** STY-2: the pen of an output layer as the preview draws it; unset, a colour of the palette
  * and the line width of the view. The computation does not use it. */
+/** STY-1: a pen of the box, the user's real pens, shared by every project. */
+export interface BoxPen {
+  id: string
+  name: string
+  color: string // #rrggbb
+  width: number // tip width, mm
+}
+
+/** STY-2: the pen of an output layer in a project: a copy of a pen of the box, or an ink of
+ * its own (older projects, colours not matched to a pen). */
 export interface Pen {
+  box?: string | null // the id of a pen of the box
+  name?: string | null
   color?: string | null // #rrggbb
   width?: number | null // tip width, mm
   hidden?: boolean // APE-3: left out of the preview, not of the export
@@ -486,6 +498,13 @@ export const api = {
     call<Preset[]>(`/api/presets/${encodeURIComponent(name)}`, { method: 'DELETE' }),
   progress: (docId: string) => call<Progress | null>(`/api/progress/${docId}`),
   cancel: (docId: string) => call<boolean>(`/api/cancel/${docId}`, { method: 'POST' }),
+  pens: () => call<BoxPen[]>('/api/pens'),
+  savePens: (pens: BoxPen[]) =>
+    call<BoxPen[]>('/api/pens', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(pens),
+    }),
   saveProfile: (p: MachineProfile) =>
     call<MachineProfile[]>('/api/profiles', {
       method: 'PUT',
