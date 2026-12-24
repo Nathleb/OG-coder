@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import gc
+import hashlib
 import io
 import re
 import threading
@@ -16,7 +17,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 from fastapi import FastAPI, HTTPException, Query, Request, UploadFile
@@ -369,6 +370,18 @@ def _geometry(layers: list[Layer]) -> list[LayerGeometry]:
     ]
 
 
+FOREVER = {"Cache-Control": "public, max-age=31536000, immutable"}
+
+
+class ForeverFiles(StaticFiles):
+    """Files named by their content, which never change under their name."""
+
+    def file_response(self, *args: Any, **kwargs: Any) -> Response:
+        response = super().file_response(*args, **kwargs)
+        response.headers.update(FOREVER)
+        return response
+
+
 def _json(model: BaseModel) -> Response:
     """The model as JSON, serialised once, without FastAPI validating it again: a dense
     drawing's response holds a million numbers."""
@@ -675,7 +688,7 @@ def create_app(
         jpeg = picture(asset_id).original(key)
         if jpeg is None:
             raise HTTPException(404, "Image expirée : relancez le calcul.")
-        return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "max-age=3600"})
+        return Response(jpeg, media_type="image/jpeg", headers=FOREVER)
 
     @app.get("/api/source/{asset_id}.jpg", include_in_schema=False)
     def source_image(
@@ -689,14 +702,14 @@ def create_app(
         small, to show it in the settings."""
         params = ImageParams(rotate=rotate, mirror_x=mirror_x, mirror_y=mirror_y, resolution=size)
         jpeg = to_jpeg(frame(picture(asset_id).image, params))
-        return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "max-age=3600"})
+        return Response(jpeg, media_type="image/jpeg", headers=FOREVER)
 
     @app.get("/api/image/{asset_id}/{key}.png", include_in_schema=False)
     def image(asset_id: str, key: str) -> Response:
         png = picture(asset_id).png(key)
         if png is None:
             raise HTTPException(404, "Image expirée : relancez le calcul.")
-        return Response(png, media_type="image/png", headers={"Cache-Control": "max-age=3600"})
+        return Response(png, media_type="image/png", headers=FOREVER)
 
     @app.post("/api/palette")
     def palette(req: PaletteRequest) -> list[str]:
@@ -1056,7 +1069,7 @@ def create_app(
         key = f"{req.job}:{req.doc_id}" if req.job else req.doc_id
         job = jobs.start(key)  # cancels the previous computation of this document
         try:
-            return _json(_process(req, job.tick))
+            return Response(_answer(req, job.tick), media_type="application/json")
         except STOPPED as exc:
             raise HTTPException(409, "Calcul annulé.") from exc
         finally:
@@ -1096,10 +1109,37 @@ def create_app(
             couche.pen = layer.id  # its pen is then set like any couche's
         return couche
 
-    def _process(req: ProcessRequest, tick: Tick) -> ProcessResult:
+    def _answer(req: ProcessRequest, tick: Tick) -> bytes:
+        """The answer to a process request as JSON. The same result, on the same view, is
+        sent again as it was made: a reload, a step looked at again, an undo."""
         profile = profiles.get(req.profile_id)
-        sheet = (profile.width, profile.height)
         src, result, draft = clean(req, profile, tick, req.draft)
+        parts = [part.key for part in src.couches.values()]
+        if not all(parts):  # a couche not kept: what it gives cannot be named
+            return _process(req, profile, src, result, draft, tick).model_dump_json().encode()
+        images = [
+            (im.couche, im.image, im.asset, im.key, im.rect, im.transform.k, im.transform.t)
+            for im in src.images
+        ]
+        view = (result.token, req.step, draft, profile.model_dump_json(), images, parts)
+        key = "answer-" + hashlib.sha1(repr(view).encode()).hexdigest()
+        cache = session(req.doc_id).views
+        hit = cache.peek(key)
+        if isinstance(hit, bytes):
+            return hit
+        made = _process(req, profile, src, result, draft, tick).model_dump_json().encode()
+        cache.put(key, made)
+        return made
+
+    def _process(
+        req: ProcessRequest,
+        profile: MachineProfile,
+        src: Source,
+        result: CleanupResult,
+        draft: bool,
+        tick: Tick,
+    ) -> ProcessResult:
+        sheet = (profile.width, profile.height)
         tick("Statistiques", None)
         # "before" is the input cut at its frame and placed, on the same scale as "after",
         # so lengths compare; what it has past the sheet is what the sheet's edge cuts (PLA-3)
@@ -1169,18 +1209,28 @@ def create_app(
         try:
             profile = profiles.get(req.profile_id)
             # a thumbnail: a quick preview is enough
-            drawing = clean(req, profile, job.tick, draft=True)[1].drawing
-            thin = [
-                replace(la, lines=simplify_many(la.lines, VARIANT_TOLERANCE))
-                for la in drawing.layers
-            ]
-            return _json(
-                VariantResult(
-                    sheet=(profile.width, profile.height),
-                    layers=_geometry(thin),
-                    total=compute_stats(drawing, profile).total,
+            result = clean(req, profile, job.tick, draft=True)[1]
+            cache = session(req.doc_id).views
+            name = repr((result.token, profile.model_dump_json()))
+            memo = "variant-" + hashlib.sha1(name.encode()).hexdigest()
+            hit = cache.peek(memo)
+            if not isinstance(hit, bytes):  # a grid opened again finds its cells
+                drawing = result.drawing
+                thin = [
+                    replace(la, lines=simplify_many(la.lines, VARIANT_TOLERANCE))
+                    for la in drawing.layers
+                ]
+                hit = (
+                    VariantResult(
+                        sheet=(profile.width, profile.height),
+                        layers=_geometry(thin),
+                        total=compute_stats(drawing, profile).total,
+                    )
+                    .model_dump_json()
+                    .encode()
                 )
-            )
+                cache.put(memo, hit)
+            return Response(hit, media_type="application/json")
         except STOPPED as exc:
             raise HTTPException(409, "Calcul annulé.") from exc
         finally:
@@ -1196,10 +1246,21 @@ def create_app(
     def gcode_files(
         req: ExportRequest, profile: MachineProfile
     ) -> tuple[Drawing, list[str], list[GcodeIssue]]:
-        drawing = _pens_named(clean(req, profile)[1].drawing, req.pens)
+        """The G-code of a drawing and what the validator says of it, kept under the cleanup
+        it comes from: the checklist, then the export, write and check it once."""
+        result = clean(req, profile)[1]
+        named = {k: (p.name, p.color) for k, p in req.pens.items() if p.name}
+        view = (result.token, profile.model_dump_json(), req.split_layers, sorted(named.items()))
+        key = "gcode-" + hashlib.sha1(repr(view).encode()).hexdigest()
+        cache = session(req.doc_id).views
+        hit = cache.peek(key)
+        if isinstance(hit, tuple):
+            return hit
+        drawing = _pens_named(result.drawing, req.pens)
         groups = [[la] for la in drawing.layers] if req.split_layers else [drawing.layers]
         files = [write_gcode(group, profile) for group in groups]
         issues = [issue for text in files for issue in validate_gcode(text, profile)]
+        cache.put(key, (drawing, files, issues))
         return drawing, files, issues
 
     @app.post("/api/export/check")
@@ -1278,13 +1339,15 @@ def create_app(
         return response
 
     if FRONTEND_DIST.is_dir():
-        app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"), name="assets")
+        # the scripts and styles are named by their content: kept for good; the thumbnails a
+        # day; the page itself asked again each time, so a new build is seen at once
+        app.mount("/assets", ForeverFiles(directory=FRONTEND_DIST / "assets"), name="assets")
 
         @app.get("/{path:path}", include_in_schema=False)
         def frontend(path: str) -> FileResponse:
             file = (FRONTEND_DIST / path).resolve()
             if path and file.is_file() and file.is_relative_to(FRONTEND_DIST):
-                return FileResponse(file)
-            return FileResponse(FRONTEND_DIST / "index.html")
+                return FileResponse(file, headers={"Cache-Control": "max-age=86400"})
+            return FileResponse(FRONTEND_DIST / "index.html", headers={"Cache-Control": "no-cache"})
 
     return app

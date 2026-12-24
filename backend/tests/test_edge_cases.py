@@ -180,3 +180,36 @@ def test_svg_groups_become_layers_in_order_whatever_their_ids():
     layers = import_svg(svg).layers
     assert [layer.id for layer in layers] == list(range(1, 31))
     assert [round(layer.lines[0][0].real) for layer in layers] == list(range(30))
+
+
+def test_a_cleanup_resumed_from_its_kept_steps_draws_what_a_whole_one_would():
+    """The steps of each layer are kept between computations: a change of one setting, or of
+    one layer, reruns the steps from there, and must give the same G-code as a fresh run."""
+    from og_coder.cache import Lru
+
+    rng = np.random.default_rng(5)
+
+    def walk(n: int) -> np.ndarray:
+        return np.cumsum(rng.normal(0, 1.5, n) + 1j * rng.normal(0, 1.5, n)) + 100 + 80j
+
+    a = [walk(30) for _ in range(150)]
+    b = [walk(20) for _ in range(100)]
+    sheet = (PROFILE.width, PROFILE.height)
+    memo = Lru(64)
+    first = CleanupParams(overlap_tolerance=0.3, min_length=0.5, group_tolerance=0.2)
+    variants = [
+        (first, (a, b)),
+        (first.model_copy(update={"min_length": 2.0}), (a, b)),  # a setting in the middle
+        (first.model_copy(update={"smooth": 1}), (a, b)),  # one early
+        (first, (a, b[:50])),  # one layer changed alone
+        (first, (a, b)),  # back to the first
+    ]
+    for params, (one, two) in variants:
+        drawing = Drawing([Layer(1, "a", lines=one), Layer(2, "b", lines=two)])
+        keys = [f"a{len(one)}", f"b{len(two)}"]
+        kept = run_cleanup(drawing, params, sheet, memo=memo, keys=keys)
+        fresh = run_cleanup(drawing, params, sheet)
+        assert write_gcode(kept.drawing.layers, PROFILE) == write_gcode(
+            fresh.drawing.layers, PROFILE
+        )
+        assert [s.id for s in kept.steps] == [s.id for s in fresh.steps]

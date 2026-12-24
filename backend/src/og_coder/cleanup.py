@@ -18,12 +18,14 @@ cuts a line where another one's end lands in its middle.
 
 from __future__ import annotations
 
+import hashlib
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from functools import partial
 from itertools import pairwise
-from typing import Literal
+from typing import Literal, cast
 
 import numpy as np
 import shapely
@@ -32,6 +34,7 @@ from scipy.spatial import cKDTree
 from shapely import LineString
 
 from . import overlaps
+from .cache import Lru
 from .model import Drawing, Line, line_lengths
 from .network import merge_network
 from .ordering import greedy_order
@@ -83,6 +86,9 @@ class CleanupResult:
     steps: list[Step]  # APE-7: output of each step, in order, ending with "result"
     placed: Drawing  # the input cut at its frame and placed, before the cut at the sheet
     skipped: list[str] = field(default_factory=list)  # OPT-5: the steps abandoned, in order
+    # names this result while it is kept: what is made from it (the answer to the interface,
+    # the G-code) is kept under it
+    token: str = field(default_factory=lambda: uuid.uuid4().hex, compare=False)
 
     @property
     def warnings(self) -> list[str]:
@@ -598,50 +604,97 @@ def cut_to_frame(
     return Drawing(kept), [p[1] for p in parts]
 
 
+class _Stages:
+    """The steps of one layer's cleanup kept between computations: each is keyed by the key
+    of its input and its own settings, so a change of one setting reruns its step and those
+    after it, and a layer that did not change reruns nothing. Once a step is abandoned for
+    lack of time (OPT-5), nothing after it is kept: its input passed through unchanged."""
+
+    def __init__(self, memo: Lru | None, key: str) -> None:
+        self.memo = memo
+        self.key = key if memo is not None else ""
+
+    def run[T](self, name: str, settings: object, work: Callable[[], T | None]) -> T | None:
+        if self.memo is None or not self.key:
+            return work()
+        key = hashlib.sha1(f"{self.key}|{name}|{settings!r}".encode()).hexdigest()
+        hit = self.memo.peek(key)
+        if isinstance(hit, tuple):
+            self.key = key
+            return cast("T", hit[0])
+        value = work()
+        if value is None:  # abandoned: what follows works on its input, unchanged
+            self.key = ""
+            return None
+        self.memo.put(key, (value,))
+        self.key = key
+        return value
+
+
 def clean_lines(
     lines: list[Line],
     params: CleanupParams,
     record: _Recorder | None = None,
     tick: Tick = no_tick,
     budget: _Budget | None = None,
+    stages: _Stages | None = None,
 ) -> tuple[list[Line], list[Line]]:
     """Steps NET-7 to OPT-1 on one layer. Returns kept and removed lines."""
     rec = record or _Recorder()
     budget = budget or _Budget(STEP_BUDGET, tick)
+    run = (stages or _Stages(None, "")).run
     if params.group_tolerance > 0:
         tick("Regroupement", None)
-        lines, joined = _joins(lines, params.group_tolerance, tick=tick)
+        gt, before = params.group_tolerance, lines
+        grouped = run("group", gt, lambda: _joins(before, gt, tick=tick))
+        assert grouped is not None
+        lines, joined = grouped
         rec("group", "Regroupement", lines, joined=joined)
     if params.smooth or params.simplify:
         # each smoothing pass doubles the points: always simplify a little after it
         tolerance = max(params.simplify, SMOOTH_SIMPLIFY_MM) if params.smooth else params.simplify
-        lines = simplify_many(chaikin_many(lines, params.smooth, tick), tolerance, tick)
+        before = lines
+        smoothed = run(
+            "smooth",
+            (params.smooth, tolerance),
+            lambda: simplify_many(chaikin_many(before, params.smooth, tick), tolerance, tick),
+        )
+        assert smoothed is not None
+        lines = smoothed
         rec("smooth", "Lissage et simplification", lines)
     overlapped: list[Line] = []
     if params.overlap_tolerance > 0:
-        tol = params.overlap_tolerance
-        done = budget.run("overlaps", lambda t: remove_overlaps(lines, tol, t))
+        tol, before = params.overlap_tolerance, lines
+        done = run(
+            "overlaps",
+            tol,
+            lambda: budget.run("overlaps", lambda t: remove_overlaps(before, tol, t)),
+        )
         if done is not None:
             lines, overlapped = done
         rec("overlaps", "Superpositions", lines, removed=overlapped, skipped=done is None)
-    lines, short = filter_short(lines, params.min_length)
+    before = lines
+    filtered = run("min_length", params.min_length, lambda: filter_short(before, params.min_length))
+    assert filtered is not None
+    lines, short = filtered
     if params.min_length > 0:
         rec("min_length", "Longueur minimale", lines, removed=short)
     if params.merge_tolerance > 0:
-        tol = params.merge_tolerance
+        tol, before = params.merge_tolerance, lines
 
-        def merge(t: Tick) -> tuple[list[Line], list[Line]]:
+        def merge(t: Tick) -> tuple[list[Line], list[Line], list[Line]]:
             t("Fusion", None)
-            return _joins(lines, tol, network=True, tick=t)
+            out, joined = _joins(before, tol, network=True, tick=t)
+            # the merge cuts a line where another one's end lands in its middle: a piece
+            # drawn alone may be shorter than the minimum length (NET-2, TST-3)
+            out, cut = filter_short(out, params.min_length)
+            return out, joined, cut
 
-        merged = budget.run("merge", merge)
+        merged = run("merge", tol, lambda: budget.run("merge", merge))
         cut_short: list[Line] = []
         joined = []
         if merged is not None:
-            lines, joined = merged
-            # the merge cuts a line where another one's end lands in its middle: a piece
-            # drawn alone may be shorter than the minimum length (NET-2, TST-3)
-            lines, cut_short = filter_short(lines, params.min_length)
+            lines, joined, cut_short = merged
             short = short + cut_short
         rec("merge", "Fusion", lines, removed=cut_short, joined=joined, skipped=merged is None)
     # what lies off the sheet is shown by its own step only, never over the drawing
@@ -656,9 +709,14 @@ def run_cleanup(
     tick: Tick = no_tick,
     budget: float | None = None,
     content: Frame | None = None,
+    memo: Lru | None = None,
+    keys: list[str] | None = None,
 ) -> CleanupResult:
     """PLA-3: the lines are cut at their frame before placement, so that fitting puts what
-    the frame shows inside the margins, then at the sheet's edge; NET-7 to OPT-1 follow."""
+    the frame shows inside the margins, then at the sheet's edge; NET-7 to OPT-1 follow.
+
+    With a `memo` and the `keys` of the layers of the drawing (of their lines), the steps of
+    each layer are kept between computations (`_Stages`)."""
     height = sheet[1]
     tick("Cadre", None)
     framed, frame_cut = cut_to_frame(drawing, frame, tick)
@@ -675,16 +733,21 @@ def run_cleanup(
     budgets = _Budget(STEP_BUDGET if budget is None else budget, tick)
     # the step exists for every layer or none, so that the steps line up across layers
     off_sheet = any(frame_cut) or any(_outside(la.lines, page).any() for la in placed.layers)
-    for source, layer, cut in zip(drawing.layers, placed.layers, frame_cut, strict=True):
+    layers = zip(drawing.layers, placed.layers, frame_cut, strict=True)
+    for index, (source, layer, cut) in enumerate(layers):
         lines = layer.lines
         record("input", "Entrée", move(source.lines) if cut else lines)
         if off_sheet:
             lines, sheet_cut = clip_to_rect(lines, page, tick)
             # what lies off the frame or the sheet is shown by this step only
             record("sheet", "Hors feuille", lines, removed=move(cut) + sheet_cut)
-        kept, removed = clean_lines(lines, params, record, tick, budgets)
+        where = (complex(transform.k), complex(transform.t), sheet, frame, content, off_sheet)
+        start = f"{keys[index]}|{where!r}" if keys is not None else ""
+        stages = _Stages(memo, start)
+        kept, removed = clean_lines(lines, params, record, tick, budgets, stages)
         if params.sort:
-            done = budgets.run("sort", partial(sort_lines, kept, pen, params.reloop))
+            work = partial(budgets.run, "sort", partial(sort_lines, kept, pen, params.reloop))
+            done = stages.run("sort", (complex(pen), params.reloop), work)
             if done is not None:
                 kept, pen = done
             elif kept:  # abandoned: the lines keep their order

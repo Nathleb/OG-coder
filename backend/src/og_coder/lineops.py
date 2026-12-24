@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import shapely
+from numba import njit
 from PIL import Image, ImageDraw
 from scipy import ndimage
 from shapely.geometry.base import BaseGeometry
@@ -39,33 +40,68 @@ def flatten(lines: Sequence[Line], step: float | None = None) -> Points | None:
     lid = np.repeat(np.arange(len(kept)), lengths)
     if step is None:
         return Points(pts, lid, np.ones(len(pts), dtype=bool))
-    a, b = pts[:-1], pts[1:]
-    same = lid[:-1] == lid[1:]
-    n = np.where(same, np.maximum(1, np.ceil(np.abs(b - a) / step)), 1).astype(np.int64)
-    seg = np.repeat(np.arange(len(a)), n)
-    k = np.arange(int(n.sum())) - np.repeat(np.cumsum(n) - n, n)
-    t = np.where(same[seg], k / n[seg], 0.0)
-    z = np.append(a[seg] + (b - a)[seg] * t, pts[-1])
-    return Points(z, np.append(lid[:-1][seg], lid[-1]), np.append(k == 0, True))
+    z, line, vertex = _resample(pts, lid, float(step))
+    return Points(z, line, vertex)
+
+
+@njit(cache=True)
+def _resample(
+    pts: np.ndarray, lid: np.ndarray, step: float
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Each segment of a line cut in as few equal parts as keep them within `step`; the
+    last point of each line closes it. One pass to count, one to fill: a dense drawing
+    gives tens of millions of points."""
+    m = len(pts)
+    counts = np.ones(m - 1, dtype=np.int64)
+    total = 1
+    for i in range(m - 1):
+        if lid[i] == lid[i + 1]:
+            c = int(np.ceil(abs(pts[i + 1] - pts[i]) / step))
+            counts[i] = max(c, 1)
+        total += counts[i]
+    z = np.empty(total, dtype=np.complex128)
+    line = np.empty(total, dtype=np.int64)
+    vertex = np.empty(total, dtype=np.bool_)
+    o = 0
+    for i in range(m - 1):
+        a = pts[i]
+        d = pts[i + 1] - a if lid[i] == lid[i + 1] else 0j
+        c = counts[i]
+        for k in range(c):
+            z[o] = a + d * (k / c)
+            line[o] = lid[i]
+            vertex[o] = k == 0
+            o += 1
+    z[o] = pts[m - 1]
+    line[o] = lid[m - 1]
+    vertex[o] = True
+    return z, line, vertex
 
 
 def unflatten(pts: Points, keep: np.ndarray | None = None, thin: bool = False) -> list[Line]:
-    """Lines back from points: runs of kept points of one line. `thin` keeps only the
-    original vertices and the ends of each run."""
+    """Lines back from points: runs of kept points of one line, of two points at least.
+    `thin` keeps only the original vertices and the ends of each run. Worked out on every
+    point at once, then split in one go."""
     idx = np.flatnonzero(keep) if keep is not None else np.arange(len(pts.z))
     if len(idx) < 2:
         return []
     breaks = np.flatnonzero((np.diff(idx) != 1) | (pts.line[idx[1:]] != pts.line[idx[:-1]])) + 1
-    out: list[Line] = []
-    for run in np.split(idx, breaks):
-        if len(run) < 2:
-            continue
-        if thin:
-            mask = pts.vertex[run].copy()
-            mask[0] = mask[-1] = True
-            run = run[mask]
-        out.append(pts.z[run])
-    return out
+    starts = np.concatenate([[0], breaks])
+    ends = np.concatenate([breaks, [len(idx)]])
+    sizes = ends - starts
+    run = np.repeat(np.arange(len(sizes)), sizes)
+    chosen = (sizes >= 2)[run]
+    if thin:
+        ends_too = pts.vertex[idx].copy()
+        ends_too[starts] = True
+        ends_too[ends - 1] = True
+        chosen &= ends_too
+    kept = idx[chosen]
+    if not len(kept):
+        return []
+    counts = np.bincount(run[chosen], minlength=len(sizes))
+    counts = counts[counts > 0]
+    return np.split(pts.z[kept], np.cumsum(counts)[:-1])
 
 
 def map_points(

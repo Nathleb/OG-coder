@@ -50,7 +50,7 @@ from .effects import EFFECTS, FIELD_STEP, Effect, Keep, draw_field
 from .generators import GeneratorChoice, ParamSpec, ParamValue, clamp_values
 from .image import ImageParams
 from .lineops import clip, grid_region
-from .model import Drawing, LayerPen, Line
+from .model import Drawing, Layer, LayerPen, Line
 from .picture import Picture
 from .picture import make_key as _key
 from .progress import INTERRUPTIONS, Tick, interruptible, no_tick, time_limit
@@ -135,6 +135,17 @@ def start_with(asset: Asset, store: AssetStore, sheet: tuple[float, float]) -> S
 
 
 # --- the settings of a computation ----------------------------------------------------------------
+
+
+def _layer_key(layer: Layer) -> str:
+    """The key of a layer: its settings and its lines, hashed at once."""
+    digest = hashlib.sha1(
+        repr((layer.id, layer.name, layer.color, layer.servo, layer.feed)).encode()
+    )
+    if layer.lines:
+        digest.update(np.fromiter(map(len, layer.lines), np.int64, len(layer.lines)).tobytes())
+        digest.update(np.concatenate(layer.lines).astype(np.complex128, copy=False).tobytes())
+    return digest.hexdigest()
 
 
 def _colors(couches: list[Couche], images: dict[str, SheetImage], asset: str) -> list[str]:
@@ -379,11 +390,12 @@ class Document:
     # below each one: a change of one couche shapes it alone and lays only the ones above
     _layered: Lru = field(default_factory=lambda: Lru(CACHE_SIZE))
     views: Lru = field(default_factory=lambda: Lru(CACHE_SIZE))  # what the interface is sent
+    _stages: Lru = field(default_factory=lambda: Lru(CACHE_SIZE))  # of each layer's cleanup
 
     def release(self) -> None:
         """Empty every cache, their bytes given back to the budget: the document is closed."""
         caches = (self._lines, self._sketch, self._cleaned, self._composed, self._layered)
-        for cache in (*caches, self.views):
+        for cache in (*caches, self.views, self._stages):
             cache.release()
 
     def cleaned(
@@ -391,22 +403,25 @@ class Document:
     ) -> CleanupResult:
         """The cleanup of a source, kept by the source's lines and the settings, so it holds
         whatever the source was computed from (an edited sketch file included)."""
-        digest = hashlib.sha1()
-        for layer in src.drawing.layers:
-            meta = (layer.id, layer.name, layer.color, layer.servo, layer.feed)
-            digest.update(repr(meta).encode())
-            for line in layer.lines:
-                digest.update(np.ascontiguousarray(line).tobytes())
-                digest.update(b"|")
+        layers = [_layer_key(layer) for layer in src.drawing.layers]
         # keyed by the placement it gives, not the settings that make it: a setting that
         # leaves the drawing where it is (the margin out of the fit mode) reruns nothing
         tr = placed_by(src.frame, params, sheet, src.content)
         where = [complex(tr.k).real, complex(tr.k).imag, tr.t.real, tr.t.imag]
         rest = params.model_dump(exclude=PLACEMENT_FIELDS)
-        key = _key(digest.hexdigest(), rest, where, list(sheet), src.frame)
+        key = _key(layers, rest, where, list(sheet), src.frame)
         result = self._cleaned.peek(key)
         if result is None:
-            result = run_cleanup(src.drawing, params, sheet, src.frame, tick, content=src.content)
+            result = run_cleanup(
+                src.drawing,
+                params,
+                sheet,
+                src.frame,
+                tick,
+                content=src.content,
+                memo=self._stages,
+                keys=layers,
+            )
             if not result.skipped:  # OPT-5: a step given up for lack of time is tried again
                 self._cleaned.put(key, result)
         assert isinstance(result, CleanupResult)

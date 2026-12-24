@@ -26,8 +26,8 @@ _nbytes = attrgetter("nbytes")
 
 
 def footprint(value: object) -> int:
-    """About how many bytes a cached value holds: its arrays, images and bytes. A list held
-    twice counts once; an array in two lists (a line kept by several steps of a cleanup)
+    """About how many bytes a cached value holds: its arrays, images, bytes and texts. A
+    list held twice counts once; an array in two lists (a line kept by several steps of a cleanup)
     counts twice, which errs on the safe side and stays fast on a million lines."""
     return _walk(value, set())
 
@@ -35,7 +35,7 @@ def footprint(value: object) -> int:
 def _walk(value: object, seen: set[int]) -> int:
     if isinstance(value, np.ndarray):
         return value.nbytes + ARRAY_OVERHEAD
-    if isinstance(value, bytes | bytearray):
+    if isinstance(value, bytes | bytearray | str):  # a G-code text, an answer made
         return len(value)
     if isinstance(value, Image.Image):
         return value.width * value.height * len(value.getbands())

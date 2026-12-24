@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from skan import Skeleton, summarize
 from skimage import morphology
 
+from .lineops import flatten, unflatten
 from .model import Line
 
 ParamValue = float | int | bool | str
@@ -663,15 +664,13 @@ def clip_to_mask(lines: list[Line], mask: np.ndarray) -> list[Line]:
     """Keep the parts of the lines whose points fall in the mask."""
     if mask.all():
         return lines
+    pts = flatten(lines)  # every point at once: a contour map has thousands of lines
+    if pts is None:
+        return []
     h, w = mask.shape
-    out: list[Line] = []
-    for ln in lines:
-        col = np.clip(np.floor(ln.real).astype(int), 0, w - 1)
-        row = np.clip(np.floor(ln.imag).astype(int), 0, h - 1)
-        for start, end in runs(mask[row, col]):
-            if end - start >= 2:
-                out.append(ln[start:end])
-    return out
+    col = np.clip(np.floor(pts.z.real).astype(np.int64), 0, w - 1)
+    row = np.clip(np.floor(pts.z.imag).astype(np.int64), 0, h - 1)
+    return unflatten(pts, mask[row, col])
 
 
 def _levels(gray: np.ndarray, zone: np.ndarray, v: dict[str, ParamValue]) -> list[Line]:
