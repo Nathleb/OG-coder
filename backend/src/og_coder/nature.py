@@ -383,7 +383,8 @@ def visible_runs(rows: list[np.ndarray], xs: np.ndarray) -> list[Line]:
 def _ridges(sheet: Sheet, p: P, rng: np.random.Generator) -> None:
     x0, y0, x1, y1 = frame_of(sheet, float(p["margin"]))
     count = int(p["count"])
-    amp = float(p["amplitude"])
+    # the back row's peaks stay in the frame, with room left for the rows to stack
+    amp = min(float(p["amplitude"]), 0.75 * (y1 - y0))
     xs = np.linspace(x0, x1, max(int((x1 - x0) / 0.5), 2))
     u = (xs - x0) / (x1 - x0)
     base = np.linspace(y1, y0 + amp, count)  # the front row first
