@@ -276,7 +276,8 @@ def _penrose(sheet: Sheet, p: P, rng: np.random.Generator) -> None:
             seen.setdefault(key, np.array([u, v]))
     centre = complex((x0 + x1) / 2, (y0 + y1) / 2)
     if int(p["frame"]) == 1:  # the sun larger than the frame, cut at its edges
-        scale = math.hypot(x1 - x0, y1 - y0) / 2
+        # a decagon of radius 1, its sides cos 18° from its centre: they pass the corners
+        scale = math.hypot(x1 - x0, y1 - y0) / 2 / math.cos(math.pi / 10)
         lines = [centre + seg * scale for seg in seen.values()]
         sheet.lines(clip_box(lines, frame))
     else:
