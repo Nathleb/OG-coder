@@ -124,3 +124,11 @@ the user's decision; once written in the spec (or refused), its entry here is de
   son stylo (SVG, fichiers séparés par calque). Une feuille trace avec 24 stylos au plus.
 - **GEN-12** (changed) Séparer les couleurs donne à chaque couleur le stylo de la boîte le plus
   proche, quand il y en a un assez proche ; sinon la couleur garde son encre et attend un stylo.
+
+## Stippling with dashes (feat/unified-flow)
+
+- **GEN-14** (changed) Sur chaque point, la marque est un petit cercle ou un tiret d'un seul
+  trait (« Marque »), la taille du point étant le rayon du cercle ou la demi-longueur du tiret.
+  Les tirets suivent les contours de l'image (là où le gris est uni, ils prennent l'angle
+  choisi), sont tous parallèles à cet angle, ou tournés au hasard (« Sens des tirets »). Le
+  cercle reste la marque par défaut.

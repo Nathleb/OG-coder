@@ -231,6 +231,8 @@ _STYLES: tuple[tuple[str, str, dict[str, float]], ...] = (
     ("Relief", "relief", {"spacing": 10, "amplitude": 30}),
     ("Trame de cercles", "halftone", {"cell": 14, "spiral": True}),
     ("Gribouillis", "scribble", {"points": 2500, "loop": 8, "period": 6}),
+    # last: a style is saved by its number
+    ("Tirets", "stipple", {"points": 9000, "radius": 2.0, "mark": 1, "orient": 0}),
 )
 # how each setting follows the density: more points, or closer lines
 _DENSER = {
@@ -246,7 +248,7 @@ STYLE_HELP = " · ".join(f"{i} {name.lower()}" for i, name in enumerate(STYLES, 
 
 
 def shader_style(index: int, density: float = 1.0) -> tuple[str, dict[str, ParamValue]]:
-    """The technique and settings of style `index` (1 to 8, see STYLE_HELP) at `density`."""
+    """The technique and settings of style `index` (from 1, see STYLE_HELP) at `density`."""
     _, technique, base = _STYLES[(int(index) - 1) % len(_STYLES)]
     out: dict[str, ParamValue] = {}
     for name, value in base.items():

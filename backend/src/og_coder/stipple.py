@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import numpy as np
 from numba import njit, prange
+from scipy import ndimage
 from scipy.spatial import cKDTree
 
 from .generators import Generator, GeneratorSpec, ParamSpec, ParamValue
@@ -203,11 +204,54 @@ def _values_points(gray: np.ndarray, zone: np.ndarray, v: dict[str, ParamValue])
     )
 
 
+MARKS = ["Cercle", "Tiret"]
+ORIENTATIONS = ["Suit les contours", "Angle fixe", "Au hasard"]
+FLAT = 1e-6  # structure tensor energy below which the grey has no direction: the fixed angle
+
+
+def _sample(field: np.ndarray, pts: np.ndarray) -> np.ndarray:
+    """The value of a grid at each point (complex x + iy, pixels), nearest cell."""
+    h, w = field.shape
+    x = np.clip(np.rint(pts.real).astype(np.int64), 0, w - 1)
+    y = np.clip(np.rint(pts.imag).astype(np.int64), 0, h - 1)
+    return field[y, x]
+
+
+def _dash_turns(gray: np.ndarray, pts: np.ndarray, v: dict[str, ParamValue]) -> np.ndarray:
+    """The direction of each dash, a unit complex: along the contours of the grey (across
+    its gradient, read from the structure tensor so that it holds steady), a fixed angle,
+    or at random. Where the grey is flat, the contours have no direction: the fixed angle."""
+    fixed = np.exp(1j * np.radians(float(v["angle"])))  # the same sense as the hatching
+    orient = int(v["orient"])
+    if orient == 2:
+        # a stream of its own: the seed's first draws placed the points, and the same draws
+        # would turn each dash with where its point started
+        rng = np.random.default_rng([int(v["seed"]), 1])
+        return np.exp(1j * rng.uniform(0, np.pi, len(pts)))
+    if orient == 1 or len(pts) == 0:
+        return np.full(len(pts), fixed)
+    # smoothed over about the gap between points, so neighbours lean the same way
+    gap = np.sqrt(gray.size / max(len(pts), 1))
+    g = ndimage.gaussian_filter(gray.astype(np.float64), max(gap / 2, 1.0))
+    gy, gx = ndimage.sobel(g, 0), ndimage.sobel(g, 1)
+    sigma = max(gap, 2.0)
+    jxx = ndimage.gaussian_filter(gx * gx, sigma)
+    jyy = ndimage.gaussian_filter(gy * gy, sigma)
+    jxy = ndimage.gaussian_filter(gx * gy, sigma)
+    a, b, c = _sample(jxx, pts), _sample(jyy, pts), _sample(jxy, pts)
+    across = 0.5 * np.arctan2(2 * c, a - b)  # the gradient's axis
+    turns = np.exp(1j * (across + np.pi / 2))
+    return np.asarray(np.where(a + b > FLAT, turns, fixed), dtype=complex)
+
+
 def _stipple(gray: np.ndarray, zone: np.ndarray, v: dict[str, ParamValue]) -> list[Line]:
     radius = float(v["radius"])
     pts = _values_points(gray, zone, v)
     if not len(pts):
         return []
+    if int(v["mark"]) == 1:  # a dash of one stroke on each point
+        half = radius * _dash_turns(gray, pts, v)
+        return list(np.column_stack([pts - half, pts + half]))
     shape = _dot(0j, radius)  # every dot is the same polygon: built once, shifted
     return list(pts[:, None] + shape[None, :])
 
@@ -217,10 +261,23 @@ STIPPLE = Generator(
         id="stipple",
         name="Pointillisme",
         description="Points plus serrés dans les sombres, espacés régulièrement. "
-        "Chaque point est un petit cercle, donc une levée : préférez la ligne unique pour un "
-        "tracé rapide.",
+        "Chaque point est un petit cercle ou un tiret, donc une levée : préférez la ligne "
+        "unique pour un tracé rapide.",
         params=[
             POINTS,
+            ParamSpec(
+                name="mark",
+                label="Marque",
+                type="int",
+                default=0,
+                min=0,
+                max=len(MARKS) - 1,
+                step=1,
+                choices=MARKS,
+                help="Ce qui est tracé sur chaque point. Cercle : un petit rond. Tiret : un "
+                "trait d'un seul geste, plus rapide à tracer, qui peut suivre les contours de "
+                "l'image comme une gravure.",
+            ),
             ParamSpec(
                 name="radius",
                 label="Taille du point",
@@ -230,7 +287,32 @@ STIPPLE = Generator(
                 max=20,
                 step=0.1,
                 unit="px",
-                help="Rayon du petit cercle tracé à chaque point.",
+                help="Rayon du cercle, ou demi-longueur du tiret.",
+            ),
+            ParamSpec(
+                name="orient",
+                label="Sens des tirets",
+                type="int",
+                default=0,
+                min=0,
+                max=len(ORIENTATIONS) - 1,
+                step=1,
+                choices=ORIENTATIONS,
+                help="Suit les contours : chaque tiret longe les formes de l'image ; là où le "
+                "gris est uni, il prend l'angle fixe. Angle fixe : tous parallèles. Au hasard : "
+                "un sens tiré pour chacun.",
+            ),
+            ParamSpec(
+                name="angle",
+                label="Angle des tirets",
+                type="float",
+                default=45,
+                min=-180,
+                max=180,
+                step=5,
+                unit="°",
+                help="Direction des tirets en angle fixe, et dans les gris unis : 0 horizontal, "
+                "90 vertical.",
             ),
             RELAX,
             GAMMA,
