@@ -151,3 +151,6 @@ the user's decision; once written in the spec (or refused), its entry here is de
   qui écarte la poussière de points autour de la figure.
 - **CMP-5** (addition) ... Le tirage garde le cadrage d'une fractale (centre, zoom, constante de
   Julia), et ne monte jamais un ordre de récursion ni un nombre de branches.
+- **APE-10** Le choix d'un effet range ses cartes par familles ; à partir de cinq familles, un
+  index à gauche les liste avec leur nombre d'effets, mène à l'une d'un clic et marque celle qui
+  est sous les yeux.

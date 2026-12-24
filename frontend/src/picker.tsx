@@ -2,7 +2,9 @@
 // cards, each a thumbnail, a name and one line, in groups and optionally in tabs. Arrows
 // move between cards, Entrée picks, Échap closes; hovering a card enlarges its picture. A search
 // field filters the cards by name and description, accents ignored; Entrée in it picks the first.
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+// A long catalogue (many groups) gets an index of its groups on the left, which jumps to one and
+// marks the one in view.
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { Floating } from './floating'
 
 export interface PickItem {
@@ -58,6 +60,9 @@ function matches(item: PickItem, words: string[]): boolean {
   return words.every((w) => text.includes(w))
 }
 
+const INDEXED = 5 // from this many groups, the picker shows their index
+const INDEX_WIDTH = 150 // px, the index column, added to the picker's width
+
 function groupsOf(items: PickItem[]): [string, PickItem[]][] {
   const out = new Map<string, PickItem[]>()
   for (const item of items) out.set(item.group, [...(out.get(item.group) ?? []), item])
@@ -111,6 +116,36 @@ export function CardPicker(props: {
   const search = useRef<HTMLInputElement>(null)
   // the search field has the focus first; the cards take it once the arrows reach them
   const inCards = useRef(false)
+  const indexed = groups.length >= INDEXED
+  const sections = useRef(new Map<string, HTMLElement>())
+  const [inView, setInView] = useState<string | null>(null)
+
+  // the group jumped to: the last groups cannot reach the top, the list ending first
+  const jumped = useRef<string | null>(null)
+
+  // the group in view: the last whose title has reached the top of the scrolled cards, or at
+  // the end of the list the one jumped to
+  const follow = useCallback(() => {
+    const body = grid.current
+    if (!body || !indexed) return
+    let seen = groups[0]?.[0] ?? null
+    for (const [group] of groups) {
+      const section = sections.current.get(group)
+      if (section && section.offsetTop <= body.scrollTop + 24) seen = group
+    }
+    const atEnd = body.scrollTop + body.clientHeight >= body.scrollHeight - 2
+    setInView(atEnd && jumped.current ? jumped.current : seen)
+  }, [groups, indexed])
+  useEffect(follow, [follow])
+
+  const jump = (group: string) => {
+    const body = grid.current
+    const section = sections.current.get(group)
+    if (!body || !section) return
+    jumped.current = group
+    body.scrollTop = section.offsetTop - 4
+    follow()
+  }
 
   // the focused element follows the keyboard (on the next frame: the panel is hidden until it
   // is placed, and hidden elements take no focus)
@@ -167,7 +202,7 @@ export function CardPicker(props: {
     <Floating
       anchor={props.anchor}
       onClose={props.onClose}
-      width={props.width ?? 640}
+      width={(props.width ?? 640) + (indexed ? INDEX_WIDTH : 0)}
       className={`picker-pop${props.small ? ' small' : ''}`}
       label={props.title}
     >
@@ -207,44 +242,69 @@ export function CardPicker(props: {
           onKeyDown={onSearchKey}
         />
       </div>
-      <div className="pick-body" ref={grid} onKeyDown={onKey} role="listbox" aria-label={props.title}>
-        {flat.length === 0 && <p className="muted small pick-empty">{query ? `Rien ne correspond à « ${query} ».` : (current?.empty ?? 'Rien à choisir.')}</p>}
-        {groups.map(([group, items]) => (
-          <section key={group} className="pick-group">
-            {group && <h3>{group}</h3>}
-            <div className="pick-grid">
-              {items.map((item) => {
-                const index = flat.indexOf(item)
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    role="option"
-                    aria-selected={item.id === props.value}
-                    tabIndex={index === active ? 0 : -1}
-                    className={`pick-card${item.id === props.value ? ' selected' : ''}`}
-                    title={item.title}
-                    onFocus={() => {
-                      inCards.current = true
-                      setActive(index)
-                    }}
-                    onClick={() => pick(item)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault()
-                        pick(item)
-                      }
-                    }}
-                  >
-                    <Thumb thumb={item.thumb} className="pick-thumb" />
-                    <span className="pick-name">{item.name}</span>
-                    {item.line && <span className="pick-line">{item.line}</span>}
-                  </button>
-                )
-              })}
-            </div>
-          </section>
-        ))}
+      <div className="pick-main">
+        {indexed && (
+          <nav className="pick-index" aria-label="Familles">
+            {groups.map(([group, items]) => (
+              <button
+                key={group}
+                type="button"
+                className={group === inView ? 'on' : ''}
+                aria-current={group === inView ? 'true' : undefined}
+                onClick={() => jump(group)}
+              >
+                <span>{group || 'Autres'}</span>
+                <span className="pick-count">{items.length}</span>
+              </button>
+            ))}
+          </nav>
+        )}
+        <div className="pick-body" ref={grid} onKeyDown={onKey} onScroll={follow} role="listbox" aria-label={props.title}>
+          {flat.length === 0 && <p className="muted small pick-empty">{query ? `Rien ne correspond à « ${query} ».` : (current?.empty ?? 'Rien à choisir.')}</p>}
+          {groups.map(([group, items]) => (
+            <section
+              key={group}
+              className="pick-group"
+              ref={(el) => {
+                if (el) sections.current.set(group, el)
+                else sections.current.delete(group)
+              }}
+            >
+              {group && <h3>{group}</h3>}
+              <div className="pick-grid">
+                {items.map((item) => {
+                  const index = flat.indexOf(item)
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="option"
+                      aria-selected={item.id === props.value}
+                      tabIndex={index === active ? 0 : -1}
+                      className={`pick-card${item.id === props.value ? ' selected' : ''}`}
+                      title={item.title}
+                      onFocus={() => {
+                        inCards.current = true
+                        setActive(index)
+                      }}
+                      onClick={() => pick(item)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault()
+                          pick(item)
+                        }
+                      }}
+                    >
+                      <Thumb thumb={item.thumb} className="pick-thumb" />
+                      <span className="pick-name">{item.name}</span>
+                      {item.line && <span className="pick-line">{item.line}</span>}
+                    </button>
+                  )
+                })}
+              </div>
+            </section>
+          ))}
+        </div>
       </div>
       {props.footer && <div className="pick-foot">{props.footer}</div>}
     </Floating>
