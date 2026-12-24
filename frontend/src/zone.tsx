@@ -52,10 +52,7 @@ export function ZoneEditor(props: {
   }, [request, uid, onView])
   useEffect(() => () => onView(uid, null), [uid, onView])
 
-  const set = (patch: Partial<Zone>) => {
-    props.onChange({ ...zone, ...patch })
-    if (!tools.shown) tools.onShown(true)
-  }
+  const set = (patch: Partial<Zone>) => props.onChange({ ...zone, ...patch })
   const pipette = (mode: PickMode) => {
     const on = tools.picking?.couche === props.couche && tools.picking.mode === mode
     return (

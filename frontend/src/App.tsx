@@ -124,7 +124,7 @@ export default function App() {
     penWidth: 0.3,
     showTravel: false,
     showSmall: false, // the short traces overlay hides the drawing: off until asked
-    showRemoved: true,
+    showRemoved: false, // the changes overlay tints the drawing: off until asked
     imageOpacity: 0.35,
     imageOnly: false,
     originalImage: false,
@@ -823,7 +823,6 @@ export default function App() {
           ? { ...couche, trace: { ...couche.trace, ...picked(couche.trace, pick.mode, value) } }
           : { ...couche, zone: picked(couche.zone ?? WHOLE_ZONE, pick.mode, value) }
       setLayers(sheetCouches.map((c) => (c.uid === couche.uid ? next : c)))
-      setZoneShown(true)
     } catch (e) {
       setError((e as Error).message)
     }

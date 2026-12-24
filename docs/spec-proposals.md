@@ -84,7 +84,7 @@ the user's decision; once written in the spec (or refused), its entry here is de
 
 - **GEN-4** (added) ... Les gris se choisissent sur l'histogramme de l'image telle que la couche
   la voit (son contraste et son inversion compris), dessiné sous le réglage ; la part de l'image
-  gardée est affichée. « Voir la zone » assombrit dans l'aperçu ce que la zone laisse. Une
+  gardée est affichée. « Voir la zone », éteint tant qu'on ne l'allume pas, assombrit dans l'aperçu ce que la zone laisse. Une
   pipette prend la bande sur l'image : un clic garde les gris à 10 % de part et d'autre de celui
   du point cliqué.
 - **GEN-4** (changed) La bande comprend sa borne claire et pas sa borne sombre, sauf 100 % : de 0 % elle
