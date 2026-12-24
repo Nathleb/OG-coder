@@ -6,6 +6,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
+from numba import njit
 
 from .effect_kit import Effect, P, clip_box, fitted, frame_of, margin_param, seed_of
 from .generators import ParamValue, iso_lines
@@ -105,56 +106,81 @@ PLANTS: list[tuple[str, str, dict[str, str], float]] = [
 ]
 
 
-def branched_turtle(s: str, angle: float, jitter: float, rng: np.random.Generator) -> list[Line]:
-    """The lines of a turtle with branches: [ keeps its place and heading, ] goes back to
-    them and starts a new line; each turn varies by up to `jitter` of the angle."""
-    lines: list[Line] = []
+@njit(cache=True)
+def _branched(codes: np.ndarray, a: float, noise: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The turtle with branches over the ASCII codes of its string: the points of its lines
+    one after the other, and where each line ends."""
+    pts = np.empty(len(codes) + 1, dtype=np.complex128)  # each letter adds a point at most
+    ends = np.empty(len(codes) + 1, dtype=np.int64)
+    stack_pos = np.empty(len(codes), dtype=np.complex128)
+    stack_heading = np.empty(len(codes))
     pos, heading = 0j, -math.pi / 2  # growing up the page
-    current = [pos]
-    stack: list[tuple[complex, float]] = []
-    a = math.radians(angle)
-    noise = iter(rng.uniform(-jitter, jitter, s.count("+") + s.count("-") + 1))
-    for ch in s:
-        if ch == "F":
+    pts[0] = pos
+    k, first, lines, depth, turn = 1, 0, 0, 0, 0
+    for ch in codes:
+        if ch == 70:  # F
             pos += complex(math.cos(heading), math.sin(heading))
-            current.append(pos)
-        elif ch == "+":
-            heading -= a * (1 + next(noise))
-        elif ch == "-":
-            heading += a * (1 + next(noise))
-        elif ch == "[":
-            stack.append((pos, heading))
-        elif ch == "]" and stack:
-            if len(current) >= 2:
-                lines.append(np.array(current))
-            pos, heading = stack.pop()
-            current = [pos]
-    if len(current) >= 2:
-        lines.append(np.array(current))
-    return lines
+            pts[k] = pos
+            k += 1
+        elif ch == 43:  # +
+            heading -= a * (1 + noise[turn])
+            turn += 1
+        elif ch == 45:  # -
+            heading += a * (1 + noise[turn])
+            turn += 1
+        elif ch == 91:  # [
+            stack_pos[depth] = pos
+            stack_heading[depth] = heading
+            depth += 1
+        elif ch == 93 and depth > 0:  # ]
+            if k - first >= 2:  # the line so far is kept, else dropped
+                ends[lines] = k
+                lines += 1
+            else:
+                k = first
+            depth -= 1
+            pos, heading = stack_pos[depth], stack_heading[depth]
+            first = k
+            pts[k] = pos
+            k += 1
+    if k - first >= 2:
+        ends[lines] = k
+        lines += 1
+    return pts, ends[:lines]
+
+
+def branched_turtle(
+    codes: np.ndarray, angle: float, jitter: float, rng: np.random.Generator
+) -> tuple[np.ndarray, np.ndarray]:
+    """The lines of a turtle with branches over the ASCII codes of its string: [ keeps its
+    place and heading, ] goes back to them and starts a new line; each turn varies by up to
+    `jitter` of the angle. Their points one after the other, and where each line ends: each
+    starts where the one before it ended."""
+    turns = int(np.count_nonzero((codes == ord("+")) | (codes == ord("-"))))
+    pts, ends = _branched(codes, math.radians(angle), rng.uniform(-jitter, jitter, turns + 1))
+    return pts[: ends[-1] if len(ends) else 0], ends
 
 
 def _plants(sheet: Sheet, p: P, rng: np.random.Generator) -> None:
     _, axiom, rules, angle = PLANTS[int(p["plant"]) - 1]
-    s = _grow(axiom, rules, int(p["order"]))
+    codes = np.frombuffer(_grow(axiom, rules, int(p["order"])).encode("ascii"), dtype=np.uint8)
     x0, y0, x1, y1 = frame_of(sheet, float(p["margin"]))
     count = int(p["count"])
     width = (x1 - x0) / count
     out: list[Line] = []
     for k in range(count):
-        lines = branched_turtle(s, angle, float(p["jitter"]), rng)
-        if not lines:
+        pts, ends = branched_turtle(codes, angle, float(p["jitter"]), rng)
+        if not len(ends):
             continue
         lean = np.exp(1j * math.radians(float(p["lean"]) + rng.uniform(-1, 1) * 8 * (count > 1)))
-        lines = [ln * lean for ln in lines]
+        pts = pts * lean
         tall = (y1 - y0) * (rng.uniform(0.65, 1.0) if count > 1 else 1.0)
-        pts = np.concatenate(lines)
         bx0, bx1, by0, by1 = pts.real.min(), pts.real.max(), pts.imag.min(), pts.imag.max()
         scale = min(
             tall / max(by1 - by0, 1e-9), width * (1.6 if count > 1 else 1) / max(bx1 - bx0, 1e-9)
         )
         foot = complex(x0 + width * (k + 0.5), y1)  # the root at the bottom of its column
-        out += [foot + (ln - complex(0, by1)) * scale for ln in lines]
+        out += np.split(foot + (pts - complex(0, by1)) * scale, ends[:-1])
     sheet.lines(clip_box(out, (x0, y0, x1, y1)))
 
 
