@@ -356,20 +356,26 @@ export default function App() {
     [profileId, cleanup, images, sketch, composition, pens],
   )
   // what the computation reads: the pens and the preview's hidden layers change no line
-  const computeKey = JSON.stringify({ ...settings, pens: undefined })
+  const computeKey = useMemo(() => JSON.stringify({ ...settings, pens: undefined }), [settings])
   // stable while only a pen or a visibility changes, so that recomputes nothing
   const computeSettings = useMemo(() => JSON.parse(computeKey) as Settings, [computeKey])
   // STY-2, APE-3: each output layer has its pen and its visibility by id, saved with the
   // project; a couche keeps its output layer when it moves
-  const layerPens: Record<number, Pen> = Object.fromEntries(
-    Object.entries(pens).map(([id, pen]) => [Number(id), pen]),
+  const layerPens = useMemo<Record<number, Pen>>(
+    () => Object.fromEntries(Object.entries(pens).map(([id, pen]) => [Number(id), pen])),
+    [pens],
   )
-  const layerVisible: Record<number, boolean> = Object.fromEntries(
-    Object.entries(pens).map(([id, pen]) => [Number(id), !pen.hidden]),
+  const layerVisible = useMemo<Record<number, boolean>>(
+    () => Object.fromEntries(Object.entries(pens).map(([id, pen]) => [Number(id), !pen.hidden])),
+    [pens],
   )
   const setLayerVisible = (id: number, on: boolean) =>
     setPens((ps) => ({ ...ps, [id]: { ...ps[id], hidden: !on } }))
-  const previewOptions = { ...preview, visible: layerVisible, pens: layerPens, imageOnly: viewStep === 'image' }
+  // the same object while nothing it holds changes: the preview redraws only then
+  const previewOptions = useMemo(
+    () => ({ ...preview, visible: layerVisible, pens: layerPens, imageOnly: viewStep === 'image' }),
+    [preview, layerVisible, layerPens, viewStep],
+  )
   const sketchVersion = sketchInfo?.version
   const fileStem = project?.name ?? (doc ? stemOf(doc.name) : 'dessin') // EXP-4: PNG file name
   /** Size on the paper of one pixel of the image of a couche, to show px settings in mm. */
@@ -489,7 +495,7 @@ export default function App() {
   }
 
   // --- automatic saving: every open document is a project ----------------------------------
-  const settingsKey = `${JSON.stringify(settings)}|${sketchVersion ?? ''}`
+  const settingsKey = useMemo(() => `${JSON.stringify(settings)}|${sketchVersion ?? ''}`, [settings, sketchVersion])
   const hasResult = result !== null
   const latest = useRef({ doc, project, settings, key: settingsKey, hasResult })
   useEffect(() => {

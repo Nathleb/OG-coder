@@ -206,52 +206,60 @@ function layerWidth(id: number, options: PreviewOptions): number {
   return options.pens?.[id]?.width || options.penWidth
 }
 
-/** Draws the sheet and its lines, in mm (the transform is set by the caller). */
-function drawScene(ctx: CanvasRenderingContext2D, scene: Scene) {
-  const { result, paths, options, images, shift, ghost, px, sim, zone } = scene
-  const [sheetW, sheetH] = result.sheet
+/** The white sheet and its edge, in mm. */
+function drawPaper(ctx: CanvasRenderingContext2D, sheet: [number, number], px: number) {
   ctx.fillStyle = '#ffffff'
-  ctx.fillRect(0, 0, sheetW, sheetH)
+  ctx.fillRect(0, 0, sheet[0], sheet[1])
   ctx.lineWidth = px
   ctx.strokeStyle = '#888'
-  ctx.strokeRect(0, 0, sheetW, sheetH)
+  ctx.strokeRect(0, 0, sheet[0], sheet[1])
+}
+
+/** What lies on the sheet, in mm (the transform is set by the caller), without moving it:
+ * `rest` is everything but the couche dragged (faded while one is), `ghost` that couche alone,
+ * its image and zone included. In the simulation, `rest` is what is still to draw. */
+function drawContent(ctx: CanvasRenderingContext2D, scene: Scene, part: 'rest' | 'ghost') {
+  const { result, paths, options, images, ghost, px, sim, zone } = scene
   ctx.lineCap = 'round'
   ctx.lineJoin = 'round'
-  if (shift) ctx.translate(shift.dx, shift.dy)
+  const mine = (couche: string) => (ghost?.uid === couche) === (part === 'ghost')
   const opacity = options.imageOnly ? 1 : options.imageOpacity
   for (const { view, bitmap } of opacity > 0 ? images : []) {
-    if (!bitmap) continue
+    if (!bitmap || !mine(view.couche)) continue
     // PLA-1: an image turns with its lines, about the centre of its rect
     const [ix0, iy0, ix1, iy1] = view.rect
-    const moved = ghost?.uid === view.couche ? ghost : null
     ctx.save()
     ctx.globalAlpha = opacity
-    ctx.translate((ix0 + ix1) / 2 + (moved?.dx ?? 0), (iy0 + iy1) / 2 + (moved?.dy ?? 0))
+    ctx.translate((ix0 + ix1) / 2, (iy0 + iy1) / 2)
     if (view.angle) ctx.rotate(view.angle)
     ctx.drawImage(bitmap, -(ix1 - ix0) / 2, -(iy1 - iy0) / 2, ix1 - ix0, iy1 - iy0)
     ctx.restore()
   }
-  if (zone) {
+  if (zone && mine(zone.view.couche)) {
     const [ix0, iy0, ix1, iy1] = zone.view.rect
-    const moved = ghost?.uid === zone.view.couche ? ghost : null
     ctx.save()
     ctx.imageSmoothingEnabled = false
-    ctx.translate((ix0 + ix1) / 2 + (moved?.dx ?? 0), (iy0 + iy1) / 2 + (moved?.dy ?? 0))
+    ctx.translate((ix0 + ix1) / 2, (iy0 + iy1) / 2)
     if (zone.view.angle) ctx.rotate(zone.view.angle)
     ctx.drawImage(zone.bitmap, -(ix1 - ix0) / 2, -(iy1 - iy0) / 2, ix1 - ix0, iy1 - iy0)
     ctx.restore()
   }
-  if (options.imageOnly) {
-    if (shift) ctx.translate(-shift.dx, -shift.dy)
+  if (options.imageOnly) return
+  if (part === 'ghost') {
+    for (const [id, path] of ghost?.paths ?? []) {
+      if (options.visible[id] === false) continue
+      const i = result.layers.findIndex((la) => la.id === id)
+      ctx.strokeStyle = i >= 0 ? layerColor(result, i, options) : options.pens?.[id]?.color || LAYER_COLORS[0]
+      ctx.lineWidth = layerWidth(id, options)
+      ctx.stroke(path)
+    }
     return
   }
   if (sim) {
-    // APE-4: what is still to draw in light grey, then what the plotter has drawn
+    // APE-4: what is still to draw in light grey; what the plotter has drawn goes over it
     ctx.lineWidth = options.penWidth
     ctx.strokeStyle = 'rgba(0, 0, 0, 0.12)'
     for (const layer of result.layers) ctx.stroke(paths.layers.get(layer.id)!)
-    drawAt(ctx, sim.timeline, sim.t, (i) => layerColor(result, i, options), px)
-    if (shift) ctx.translate(-shift.dx, -shift.dy)
     return
   }
   if (options.showRemoved) {
@@ -267,18 +275,7 @@ function drawScene(ctx: CanvasRenderingContext2D, scene: Scene) {
     ctx.lineWidth = layerWidth(layer.id, options)
     ctx.stroke(paths.layers.get(layer.id)!)
   })
-  if (ghost) {
-    ctx.globalAlpha = 1
-    ctx.translate(ghost.dx, ghost.dy)
-    for (const [id, path] of ghost.paths) {
-      if (options.visible[id] === false) continue
-      const i = result.layers.findIndex((la) => la.id === id)
-      ctx.strokeStyle = i >= 0 ? layerColor(result, i, options) : options.pens?.[id]?.color || LAYER_COLORS[0]
-      ctx.lineWidth = layerWidth(id, options)
-      ctx.stroke(path)
-    }
-    ctx.translate(-ghost.dx, -ghost.dy)
-  }
+  ctx.globalAlpha = 1
   if (options.showRemoved) {
     ctx.strokeStyle = 'rgba(20, 170, 90, 0.9)'
     ctx.lineWidth = Math.max(options.penWidth * 1.5, 2 * px)
@@ -310,7 +307,69 @@ function drawScene(ctx: CanvasRenderingContext2D, scene: Scene) {
     ctx.stroke(paths.back)
     ctx.setLineDash([])
   }
-  if (shift) ctx.translate(-shift.dx, -shift.dy)
+}
+
+/** The whole sheet at rest, for the thumbnail and the PNG. */
+function drawScene(ctx: CanvasRenderingContext2D, scene: Scene) {
+  drawPaper(ctx, scene.result.sheet, scene.px)
+  drawContent(ctx, scene, 'rest')
+}
+
+/** A part of the drawing drawn once ahead, for a view, so that moving the view or the part
+ * only lays the picture again: retracing a dense drawing takes a long time. */
+interface Layer {
+  canvas: HTMLCanvasElement
+  screen: Screen // the view it was drawn for
+  inputs: unknown[] // what it was drawn from, compared one by one
+}
+
+const AHEAD = 0.25 // drawn past each side of the canvas, as a share of it: a pan shows it at once
+const SETTLE_MS = 150 // the view still this long: the part is drawn again, sharp, for it
+const sameInputs = (a: unknown[], b: unknown[]) => a.length === b.length && a.every((v, i) => v === b[i])
+
+/** The part drawn for the view `screen` on a canvas of `size` CSS px. */
+function drawLayer(
+  layer: Layer | null,
+  size: { w: number; h: number },
+  dpr: number,
+  screen: Screen,
+  inputs: unknown[],
+  draw: (ctx: CanvasRenderingContext2D) => void,
+): Layer {
+  const canvas = layer?.canvas ?? document.createElement('canvas')
+  const w = Math.round(size.w * (1 + 2 * AHEAD) * dpr)
+  const h = Math.round(size.h * (1 + 2 * AHEAD) * dpr)
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w
+    canvas.height = h
+  }
+  const ctx = canvas.getContext('2d')!
+  ctx.setTransform(1, 0, 0, 1, 0, 0)
+  ctx.clearRect(0, 0, w, h)
+  const { scale, x, y } = screen
+  ctx.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * (x + AHEAD * size.w), dpr * (y + AHEAD * size.h))
+  draw(ctx)
+  return { canvas, screen, inputs }
+}
+
+/** Lays a part on the canvas for the view `now`, moved by (dx, dy) mm; whether it shows that
+ * view as sharp as drawing it would (same scale, the canvas covered). */
+function layLayer(
+  ctx: CanvasRenderingContext2D,
+  layer: Layer,
+  size: { w: number; h: number },
+  dpr: number,
+  now: Screen,
+  dx = 0,
+  dy = 0,
+): boolean {
+  const k = now.scale / layer.screen.scale
+  const x = now.x - (layer.screen.x + AHEAD * size.w) * k + dx * now.scale
+  const y = now.y - (layer.screen.y + AHEAD * size.h) * k + dy * now.scale
+  const w = (layer.canvas.width / dpr) * k
+  const h = (layer.canvas.height / dpr) * k
+  ctx.drawImage(layer.canvas, x * dpr, y * dpr, w * dpr, h * dpr)
+  return Math.abs(k - 1) < 1e-9 && x <= 0.5 && y <= 0.5 && x + w >= size.w - 0.5 && y + h >= size.h - 0.5
 }
 
 const MAX_POINTS = 20_000 // numbers of one gesture, below what the server takes
@@ -499,35 +558,88 @@ export function Preview({
 
   const scaleOne = () => setView({ ...shown, scale: CSS_PX_PER_MM })
 
+  // the parts drawn ahead: everything but a couche dragged, and that couche
+  const rest = useRef<Layer | null>(null)
+  const moving = useRef<Layer | null>(null)
   useEffect(() => {
     const canvas = canvasRef.current
     if (!canvas) return
     const dpr = window.devicePixelRatio || 1
-    canvas.width = Math.round(size.w * dpr)
-    canvas.height = Math.round(size.h * dpr)
+    const w = Math.round(size.w * dpr)
+    const h = Math.round(size.h * dpr)
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w
+      canvas.height = h
+    }
     const ctx = canvas.getContext('2d')
     if (!ctx) return
-    const { scale, x, y } = current
-    ctx.setTransform(1, 0, 0, 1, 0, 0)
-    ctx.fillStyle = getComputedStyle(canvas).getPropertyValue('--canvas-bg') || '#d9d9d9'
-    ctx.fillRect(0, 0, canvas.width, canvas.height)
-    ctx.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * x, dpr * y)
-    const px = 1 / scale // one CSS pixel in mm
-    // the sheet lifts off the table a little
-    ctx.save()
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.22)'
-    ctx.shadowBlur = 16 * dpr
-    ctx.shadowOffsetY = 3 * dpr
-    ctx.fillStyle = '#ffffff'
-    ctx.fillRect(0, 0, sheetW, sheetH)
-    ctx.restore()
-    const simScene = timeline && sim ? { timeline, t: sim.t } : null
-    drawScene(ctx, { result, paths, options, images, shift, ghost, px, sim: simScene, zone: zoneScene })
-    // machine origin, bottom-left corner
-    ctx.fillStyle = '#e63946'
-    ctx.beginPath()
-    ctx.arc(0, sheetH, 3 * px, 0, Math.PI * 2)
-    ctx.fill()
+    const simOnly = Boolean(timeline && sim)
+    const scene: Scene = {
+      result,
+      paths,
+      options,
+      images,
+      shift: null,
+      ghost,
+      px: 1 / current.scale,
+      sim: simOnly && timeline ? { timeline, t: 0 } : null,
+      zone: zoneScene,
+    }
+    const restInputs = [result, paths, options, images, ghost?.uid, ghost?.paths, zoneScene, simOnly, size.w, size.h, dpr]
+    const ghostInputs = [result, options, images, ghost?.uid, ghost?.paths, zoneScene, size.w, size.h, dpr]
+    // a part moved by (dx, dy) mm is drawn for the view where it lies once moved
+    const at = (now: Screen, dx = 0, dy = 0): Screen => ({ ...now, x: now.x + dx * now.scale, y: now.y + dy * now.scale })
+    const draw = (now: Screen, sharp: boolean): boolean => {
+      // drawn again when what it shows changes, or sharp for the view once it is still
+      const forView = { ...scene, px: 1 / now.scale }
+      if (!rest.current || !sameInputs(rest.current.inputs, restInputs) || sharp) {
+        const where = at(now, shift?.dx, shift?.dy)
+        rest.current = drawLayer(rest.current, size, dpr, where, restInputs, (c) => drawContent(c, forView, 'rest'))
+      }
+      if (ghost && (!moving.current || !sameInputs(moving.current.inputs, ghostInputs) || sharp)) {
+        const where = at(now, ghost.dx, ghost.dy)
+        moving.current = drawLayer(moving.current, size, dpr, where, ghostInputs, (c) => drawContent(c, forView, 'ghost'))
+      }
+      if (!ghost) moving.current = null
+      const { scale, x, y } = now
+      const px = 1 / scale // one CSS pixel in mm
+      ctx.setTransform(1, 0, 0, 1, 0, 0)
+      ctx.fillStyle = getComputedStyle(canvas).getPropertyValue('--canvas-bg') || '#d9d9d9'
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+      ctx.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * x, dpr * y)
+      // the sheet lifts off the table a little
+      ctx.save()
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.22)'
+      ctx.shadowBlur = 16 * dpr
+      ctx.shadowOffsetY = 3 * dpr
+      ctx.fillStyle = '#ffffff'
+      ctx.fillRect(0, 0, sheetW, sheetH)
+      ctx.restore()
+      drawPaper(ctx, result.sheet, px)
+      ctx.setTransform(1, 0, 0, 1, 0, 0)
+      let exact = layLayer(ctx, rest.current, size, dpr, now, shift?.dx, shift?.dy)
+      if (ghost && moving.current) exact = layLayer(ctx, moving.current, size, dpr, now, ghost.dx, ghost.dy) && exact
+      ctx.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * x, dpr * y)
+      if (timeline && sim) {
+        ctx.save()
+        if (shift) ctx.translate(shift.dx, shift.dy)
+        ctx.lineCap = 'round'
+        ctx.lineJoin = 'round'
+        ctx.lineWidth = options.penWidth
+        drawAt(ctx, timeline, sim.t, (i) => layerColor(result, i, options), px)
+        ctx.restore()
+      }
+      // machine origin, bottom-left corner
+      ctx.fillStyle = '#e63946'
+      ctx.beginPath()
+      ctx.arc(0, sheetH, 3 * px, 0, Math.PI * 2)
+      ctx.fill()
+      return exact
+    }
+    if (draw(current, false)) return
+    // moved or zoomed: the picture laid again stands in until the view is still
+    const timer = window.setTimeout(() => draw(current, true), SETTLE_MS)
+    return () => window.clearTimeout(timer)
   }, [current, size, paths, options, result, sheetW, sheetH, shift, ghost, images, timeline, sim, theme, zoneScene])
 
   // PRJ-5: the thumbnail of a saved project is the whole sheet, whatever the zoom
