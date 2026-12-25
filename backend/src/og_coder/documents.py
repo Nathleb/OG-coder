@@ -31,6 +31,7 @@ from .cleanup import (
     run_cleanup,
 )
 from .compose import (
+    CHANCE_ONLY,
     DRAWING,
     FIELD,
     IMAGE_KEY,
@@ -620,7 +621,7 @@ class Document:
         key = _key(
             "composed",
             [plans[i][0] for i in sorted(plans)],
-            [c.model_dump() for c in couches],
+            [c.model_dump(exclude=CHANCE_ONLY) for c in couches],
             list(ctx.sheet),
         )
         hit = self._composed.peek(key)

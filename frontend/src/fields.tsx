@@ -2,6 +2,7 @@
 // folded behind an info button (shown for every field when the help is turned on).
 import { useId, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { fr, parseNumber } from './text'
+import { Icon } from './ui'
 
 const SLIDER_MAX_STEPS = 2000 // beyond this many steps a slider is too coarse to be useful
 
@@ -85,6 +86,7 @@ export function NumberField(props: {
   slider?: boolean // false: number only, even with a known range
   note?: string // a short equivalent shown beside the slider, e.g. a size in mm
   integer?: boolean // a whole number (an int setting of the API)
+  tools?: ReactNode // buttons after the label, such as its lock and dice
 }) {
   const id = useId()
   const [open, setOpen] = useState(false)
@@ -103,6 +105,7 @@ export function NumberField(props: {
       <div className="field">
         <label htmlFor={id}>{props.label}</label>
         {props.help && <InfoButton open={open} onToggle={() => setOpen((o) => !o)} label={props.label} />}
+        {props.tools}
         <span className="input-unit">
           <NumberInput
             id={id}
@@ -275,10 +278,16 @@ export function SeedField(props: { label: string; value: number; max: number; on
   )
 }
 
-export function DiceButton(props: { onClick: () => void; label?: string }) {
+export function DiceButton(props: { onClick: () => void; label?: string; className?: string }) {
   const label = props.label ?? 'Nouvelle graine'
   return (
-    <button type="button" className="icon dice" onClick={props.onClick} title={label} aria-label={label}>
+    <button
+      type="button"
+      className={props.className ?? 'icon dice'}
+      onClick={props.onClick}
+      title={label}
+      aria-label={label}
+    >
       <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
         <rect x="2" y="2" width="12" height="12" rx="2.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
         <circle cx="5.3" cy="5.3" r="1.1" fill="currentColor" />
@@ -299,6 +308,7 @@ export function ChoiceField(props: {
   choices: string[]
   onChange: (v: number) => void
   help?: string
+  tools?: ReactNode
 }) {
   const id = useId()
   const [open, setOpen] = useState(false)
@@ -307,6 +317,7 @@ export function ChoiceField(props: {
       <div className="field">
         <label htmlFor={id}>{props.label}</label>
         {props.help && <InfoButton open={open} onToggle={() => setOpen((o) => !o)} label={props.label} />}
+        {props.tools}
         <select
           id={id}
           className="choice"
@@ -326,15 +337,16 @@ export function ChoiceField(props: {
 }
 
 /** A setting with its description, folded behind an info button. */
-export function Help({ text, children }: { text: string; children: ReactNode }) {
+export function Help({ text, children, tools }: { text?: string; children: ReactNode; tools?: ReactNode }) {
   const [open, setOpen] = useState(false)
   return (
     <div className={`setting${open ? ' help-open' : ''}`}>
       <div className="field">
         {children}
-        <InfoButton open={open} onToggle={() => setOpen((o) => !o)} label={text.slice(0, 30)} />
+        {text && <InfoButton open={open} onToggle={() => setOpen((o) => !o)} label={text.slice(0, 30)} />}
+        {tools}
       </div>
-      <p className="help">{text}</p>
+      {text && <p className="help">{text}</p>}
     </div>
   )
 }
@@ -346,6 +358,7 @@ export function Check(props: {
   onChange: (v: boolean) => void
   hint?: string
   help?: string
+  tools?: ReactNode
 }) {
   const check = (
     <label className="check" title={props.hint}>
@@ -358,7 +371,35 @@ export function Check(props: {
       <span>{props.label}</span>
     </label>
   )
-  return props.help ? <Help text={props.help}>{check}</Help> : check
+  return props.help || props.tools ? (
+    <Help text={props.help} tools={props.tools}>
+      {check}
+    </Help>
+  ) : (
+    check
+  )
+}
+
+/** The lock and dice of a setting, shown when the pointer is over it; a locked setting
+ * keeps its lock in sight. Chance leaves a locked setting alone. */
+export function ChanceTools(props: { label: string; locked: boolean; onLock: () => void; onDraw?: () => void }) {
+  return (
+    <span className={`chance${props.locked ? ' locked' : ''}`}>
+      <button
+        type="button"
+        className={`tool lock${props.locked ? ' on' : ''}`}
+        onClick={props.onLock}
+        aria-pressed={props.locked}
+        title={props.locked ? 'Verrouillé : le hasard le garde. Cliquer pour le déverrouiller' : 'Verrouiller : le hasard le gardera'}
+        aria-label={`${props.locked ? 'Déverrouiller' : 'Verrouiller'} : ${props.label}`}
+      >
+        <Icon name={props.locked ? 'lock' : 'unlock'} size={13} />
+      </button>
+      {props.onDraw && (
+        <DiceButton className="tool dice" onClick={props.onDraw} label={`Tirer au hasard : ${props.label}`} />
+      )}
+    </span>
+  )
 }
 
 /** A toggle shaped like a pill, for the view options above the preview. */

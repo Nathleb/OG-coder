@@ -3,8 +3,9 @@
 // techniques, each with all its settings.
 import { useState, type ComponentProps } from 'react'
 import type { GeneratorChoice, GeneratorSpec, ParamSpec, ParamValue, Trace } from './api'
+import { drawAll, drawValue, toggled } from './chance'
 import { defaults } from './couches'
-import { Check, ChoiceField, NumberField, TextField } from './fields'
+import { ChanceTools, Check, ChoiceField, DiceButton, NumberField, TextField } from './fields'
 import { Thumb } from './picker'
 import { techniqueThumb } from './techniqueCards'
 import { TechniquePicker } from './techniquePicker'
@@ -12,13 +13,29 @@ import { fr } from './text'
 import { Icon } from './ui'
 import { ZoneEditor } from './zone'
 
-/** Settings built from the parameters a generator or a sketch declares. */
+/** Settings built from the parameters a generator or a sketch declares. With `onLocks`, each
+ * setting but a text has its lock and its dice, which draws it anywhere in its range. */
 export function GeneratorFields(props: {
   spec: GeneratorSpec
   values: Record<string, ParamValue>
   onChange: (name: string, v: ParamValue) => void
   mmPerPx: number | null
+  locks?: string[]
+  onLocks?: (locks: string[]) => void
 }) {
+  const { onLocks } = props
+  const tools = (p: ParamSpec) =>
+    onLocks && (
+      <ChanceTools
+        label={p.label}
+        locked={Boolean(props.locks?.includes(p.name))}
+        onLock={() => onLocks(toggled(props.locks, p.name))}
+        onDraw={() => {
+          const v = drawValue(p)
+          if (v !== undefined) props.onChange(p.name, v)
+        }}
+      />
+    )
   const field = (p: ParamSpec) => {
     const value = props.values[p.name] ?? p.default
     if (p.type === 'bool') {
@@ -29,6 +46,7 @@ export function GeneratorFields(props: {
           checked={Boolean(value)}
           onChange={(v) => props.onChange(p.name, v)}
           help={p.help || undefined}
+          tools={tools(p)}
         />
       )
     }
@@ -53,6 +71,7 @@ export function GeneratorFields(props: {
           choices={p.choices}
           onChange={(v) => props.onChange(p.name, v)}
           help={p.help || undefined}
+          tools={tools(p)}
         />
       )
     }
@@ -71,10 +90,26 @@ export function GeneratorFields(props: {
         max={p.max ?? undefined}
         onChange={(v) => props.onChange(p.name, v)}
         help={p.help || undefined}
+        tools={tools(p)}
       />
     )
   }
   return <>{props.spec.params.map(field)}</>
+}
+
+/** The dice of a block of settings: each one not locked drawn anywhere in its range. */
+export function DrawAllButton(props: {
+  params: ParamSpec[]
+  locks?: string[]
+  onDraw: (drawn: Record<string, ParamValue>) => void
+}) {
+  return (
+    <DiceButton
+      className="icon dice"
+      label="Tirer au hasard les réglages non verrouillés"
+      onClick={() => props.onDraw(drawAll(props.params, props.locks))}
+    />
+  )
 }
 
 /** CMP-6: the zone of a Gris tracé couche and its techniques. */
@@ -130,6 +165,13 @@ export function TraceEditor(props: {
                 <span className="technique-name">{spec?.name ?? choice.id}</span>
                 <span className="chevron" aria-hidden="true" />
               </button>
+              {spec && (
+                <DrawAllButton
+                  params={spec.params}
+                  locks={choice.locks}
+                  onDraw={(drawn) => setChoice(g, { ...choice, params: { ...choice.params, ...drawn } })}
+                />
+              )}
               <button
                 type="button"
                 className="icon danger"
@@ -149,6 +191,8 @@ export function TraceEditor(props: {
                   values={choice.params}
                   mmPerPx={props.mmPerPx}
                   onChange={(name, v) => setChoice(g, { ...choice, params: { ...choice.params, [name]: v } })}
+                  locks={choice.locks}
+                  onLocks={(locks) => setChoice(g, { ...choice, locks })}
                 />
               </div>
             )}

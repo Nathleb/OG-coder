@@ -38,6 +38,7 @@ import {
   type ProcessResult,
 } from './api'
 import { Check, Chip, NumberField } from './fields'
+import { withoutLocks } from './chance'
 import { CouchesPanel } from './couchesPanel'
 import {
   boundCouches,
@@ -356,7 +357,8 @@ export default function App() {
     [profileId, cleanup, images, sketch, composition, pens],
   )
   // what the computation reads: the pens and the preview's hidden layers change no line
-  const computeKey = useMemo(() => JSON.stringify({ ...settings, pens: undefined }), [settings])
+  // pens and locks change nothing that is computed
+  const computeKey = useMemo(() => JSON.stringify({ ...settings, pens: undefined }, withoutLocks), [settings])
   // stable while only a pen or a visibility changes, so that recomputes nothing
   const computeSettings = useMemo(() => JSON.parse(computeKey) as Settings, [computeKey])
   // STY-2, APE-3: each output layer has its pen and its visibility by id, saved with the

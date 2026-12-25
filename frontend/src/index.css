@@ -3004,7 +3004,7 @@ select.choice {
 /* --- outlines and inspectors (Tracés, Sketch) ------------------------------------------------ */
 
 /* hit targets of the panels: 32 px at least */
-.sidebar button:not(.link):not(.info),
+.sidebar button:not(.link):not(.info):not(.tool),
 .sidebar label.button,
 .sidebar select,
 .sidebar input:not([type='checkbox']):not([type='range']):not([type='radio']):not([type='color']),
@@ -4256,4 +4256,56 @@ button.icon.dice:hover:not(:disabled) {
   justify-content: space-between;
   gap: 8px;
   margin-top: 4px;
+}
+
+/* chance setting by setting: a lock and a dice after the label, in sight when the pointer is
+   over the setting or when it is locked; the dice of a block beside its title */
+.chance {
+  display: inline-flex;
+  flex: none;
+  gap: 1px;
+}
+
+.chance .tool {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  min-height: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--muted);
+}
+
+/* out of the row until wanted, so that the label keeps its room */
+.chance .tool:not(.on) {
+  display: none;
+}
+
+.setting:hover .chance .tool,
+.setting:focus-within .chance .tool {
+  display: inline-grid;
+}
+
+.chance .tool:hover {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.chance .tool.lock.on {
+  color: var(--ink);
+  border-color: var(--border-strong);
+}
+
+.chance-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.chance-head .inspector-sub {
+  margin-bottom: 0;
 }

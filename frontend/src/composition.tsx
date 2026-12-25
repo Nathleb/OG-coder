@@ -34,7 +34,7 @@ import { CardPicker, Thumb, type PickItem, type ThumbSource } from './picker'
 import { firstSentence, fr } from './text'
 import { thumbId, thumbSrcSet, thumbUrl, useThumbIndex, type ThumbIndex } from './thumbs'
 import { ImageBlock } from './imageBlock'
-import { GeneratorFields, TraceEditor } from './trace'
+import { DrawAllButton, GeneratorFields, TraceEditor } from './trace'
 import { ZoneEditor, type ZoneTools } from './zone'
 import { Icon, type IconName } from './ui'
 
@@ -576,6 +576,12 @@ function CoucheInspector(props: {
     else if (name === 'field' && !c.trace?.color) next.image = null
     props.onChange(next)
   }
+  // the dice of the effect: never the grey it follows (a framing), so no image to take
+  const setParams = (drawn: Record<string, ParamValue>) => {
+    if (self) return self.onChange({ ...self.values, ...drawn })
+    props.onChange({ ...c, effect: { ...c.effect, params: { ...c.effect.params, ...drawn } } })
+  }
+  const setLocks = (locks: string[]) => props.onChange({ ...c, effect: { ...c.effect, locks } })
   const drawing = c.effect.id === DRAWING
   const isSketch = c.effect.id === SELF || c.effect.id.startsWith(SKETCH_PREFIX)
   const reads = readsImage(c.effect, spec)
@@ -684,12 +690,20 @@ function CoucheInspector(props: {
         />
       )}
       {spec && spec.params.length > 0 && (
-        <GeneratorFields
-          spec={{ id: spec.id, name: spec.name, description: '', params: spec.params.filter((p) => shown(c, p)) }}
-          values={values}
-          mmPerPx={null}
-          onChange={setParam}
-        />
+        <>
+          <div className="chance-head">
+            <h3 className="inspector-sub">Réglages</h3>
+            <DrawAllButton params={spec.params.filter((p) => shown(c, p))} locks={c.effect.locks} onDraw={setParams} />
+          </div>
+          <GeneratorFields
+            spec={{ id: spec.id, name: spec.name, description: '', params: spec.params.filter((p) => shown(c, p)) }}
+            values={values}
+            mmPerPx={null}
+            onChange={setParam}
+            locks={c.effect.locks}
+            onLocks={setLocks}
+          />
+        </>
       )}
       {c.effect.id === FIELD && (
         <TraceEditor
@@ -845,6 +859,13 @@ function CoucheInspector(props: {
             <Thumb thumb={modifierThumb(opened.id, props.thumbIndex)} className="mini" />
             <strong className="technique-name">{openedSpec?.name ?? opened.id}</strong>
             <span className="icon-group">
+              {openedSpec && (
+                <DrawAllButton
+                  params={openedSpec.params}
+                  locks={opened.locks}
+                  onDraw={(drawn) => setModifier(open, { ...opened, params: { ...opened.params, ...drawn } })}
+                />
+              )}
               <button
                 type="button"
                 className="icon"
@@ -893,6 +914,8 @@ function CoucheInspector(props: {
                 values={opened.params}
                 mmPerPx={null}
                 onChange={(name, v) => setModifier(open, { ...opened, params: { ...opened.params, [name]: v } })}
+                locks={opened.locks}
+                onLocks={(locks) => setModifier(open, { ...opened, locks })}
               />
             </>
           )}

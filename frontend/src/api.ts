@@ -99,6 +99,7 @@ export interface GeneratorSpec {
 export interface GeneratorChoice {
   id: string
   params: Record<string, ParamValue>
+  locks?: string[] // the settings chance keeps
 }
 
 /** STY-2: the pen of an output layer as the preview draws it; unset, a colour of the palette
@@ -175,6 +176,7 @@ export interface Step {
   // built-in effect; a modifier id
   id: string
   params: Record<string, ParamValue>
+  locks?: string[] // the settings chance keeps
 }
 
 /** CMP-10: a gesture that retouched a couche, in the couche's own space. */

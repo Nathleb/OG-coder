@@ -159,3 +159,10 @@ the user's decision; once written in the spec (or refused), its entry here is de
 
 - **CMP-5** (changed) Une composition au hasard : une à trois couches d'effets intégrés, toutes
   tracées (le hasard ne choisit jamais Cache, Masque ni Évide), … (le reste sans changement).
+- **CMP-5** (addition) Chaque réglage d'un effet, d'une technique ou d'un modificateur a, au survol,
+  un cadenas et un dé. Le dé tire une valeur n'importe où entre son minimum et son maximum. Le dé
+  du bloc (à côté de « Réglages », dans la tête d'une technique ou d'un modificateur) tire tous
+  ses réglages non verrouillés, sauf le cadrage (marge, centre et zoom d'une fractale, gris
+  suivi). Un réglage verrouillé garde son cadenas visible ; « Relancer les réglages » le garde,
+  et « Relancer » garde l'effet d'une couche dont un réglage est verrouillé et en tire les autres
+  réglages. Verrouiller ne recalcule rien ; les cadenas s'enregistrent avec le projet.

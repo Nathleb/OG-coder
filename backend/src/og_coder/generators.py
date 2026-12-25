@@ -47,6 +47,7 @@ class GeneratorChoice(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)  # NaN or Infinity from the API: 422
     id: str = "centerline"
     params: dict[str, ParamValue] = Field(default_factory=dict)
+    locks: list[str] = Field(default_factory=list, max_length=500)  # settings chance keeps
 
 
 class GeneratorSpec(BaseModel):

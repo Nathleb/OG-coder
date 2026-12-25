@@ -57,6 +57,16 @@ class Step(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)  # NaN or Infinity from the API: 422
     id: str
     params: dict[str, ParamValue] = Field(default_factory=dict)
+    locks: list[str] = Field(default_factory=list, max_length=500)  # settings chance keeps
+
+
+# what chance keeps, which changes nothing that is drawn: left out of the keys of the caches
+CHANCE_ONLY: dict[str, Any] = {
+    "locked": True,
+    "effect": {"locks"},
+    "modifiers": {"__all__": {"locks"}},
+    "trace": {"generators": {"__all__": {"locks"}}},
+}
 
 
 class SheetImage(BaseModel):
@@ -317,7 +327,7 @@ def compose(
     if keys is not None and cache is not None:
         size = repr(list(sheet))
         for index, couche in order:
-            own.append(_digest(keys[index], couche.model_dump_json(), size))
+            own.append(_digest(keys[index], couche.model_dump_json(exclude=CHANCE_ONLY), size))
             chain.append(_digest(chain[-1] if chain else "", own[-1]))
     below = _Below()
     start = 0
@@ -591,12 +601,13 @@ def _couche_name(c: Couche) -> str:
 
 def _new_settings(c: Couche, rng: np.random.Generator) -> Couche:
     """The same effect and modifiers with their settings drawn again and a new seed; a
-    setting that is not drawn (a text) keeps its value."""
+    setting that is not drawn (a text) or that is locked keeps its value."""
     from .effects import EFFECTS
 
     def again(step: Step, params: list[ParamSpec] | None) -> Step:
         drawn = _random_step(step.id, params, rng).params if params else {}
-        return Step(id=step.id, params={**step.params, **drawn})
+        kept = {k: v for k, v in drawn.items() if k not in step.locks}
+        return step.model_copy(update={"params": {**step.params, **kept}})
 
     spec = EFFECTS.get(c.effect.id)
     return c.model_copy(
@@ -616,19 +627,25 @@ def kept_by_chance(couche: Couche) -> bool:
     return couche.locked or couche.image is not None or couche.effect.id == DRAWING
 
 
+def has_locks(couche: Couche) -> bool:
+    """Some settings of its effect or modifiers are locked: chance keeps its effect."""
+    return bool(couche.effect.locks) or any(m.locks for m in couche.modifiers)
+
+
 def reroll(couches: list[Couche], seed: int, settings_only: bool) -> list[Couche]:
     """CMP-5: the composition drawn again at random, the couches `kept_by_chance` as they are.
     With `settings_only`, each other couche keeps its effect, mode and modifiers and draws
-    their settings again; otherwise it is drawn anew in its place (and with no couche
+    their settings again, its locked settings kept; otherwise it is drawn anew in its place,
+    unless some of its settings are locked, which keeps its effect (and with no couche
     kept, the whole composition is, its number of couches too)."""
-    if not settings_only and not any(kept_by_chance(c) for c in couches):
+    if not settings_only and not any(kept_by_chance(c) or has_locks(c) for c in couches):
         return random_example(seed).couches
     rng = np.random.default_rng([seed, 4022])
     out = []
     for k, c in enumerate(couches):
         if kept_by_chance(c):
             out.append(c)
-        elif settings_only:
+        elif settings_only or has_locks(c):
             out.append(_new_settings(c, rng))
         else:
             out.append(_random_couche(k, len(couches), rng).model_copy(update={"uid": c.uid}))
