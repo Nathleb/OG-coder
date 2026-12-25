@@ -495,10 +495,6 @@ EXAMPLES = [
 
 # --- compositions drawn at random (CMP-5) ------------------------------------------------------
 
-# effects whose surface makes a good mask for the couches below; text only covers or cuts,
-# its thin strokes would keep almost nothing
-_MASKS = ("shape", "zones", "text", "packing", "subdivision", "grid")
-_CLIPS = ("shape", "zones", "packing", "subdivision", "grid")
 # effects that draw one figure, not the whole sheet: a modifier that keeps one wedge or
 # tile of the sheet would often keep nothing of them
 _FIGURES = ("shape", "text", "spirograph")
@@ -525,7 +521,6 @@ _KEPT = ("margin", "field", "zoom", "x", "y", "c_re", "c_im")
 _FINE = ("cell", "step", "spacing", "fill_spacing", "r_min", "min_size", "dot", "every")
 _SMALLEST = 0.6
 _LARGEST = 2.2
-_MODES = ("draw", "cover", "clip", "cut")
 
 
 def _random_value(spec: ParamSpec, rng: np.random.Generator) -> ParamValue | None:
@@ -568,16 +563,12 @@ def _random_step(item_id: str, params: list[ParamSpec], rng: np.random.Generator
 
 
 def _random_couche(k: int, count: int, rng: np.random.Generator) -> Couche:
-    """The couche at position k (0 on top) of a composition of `count` drawn at random."""
+    """The couche at position k (0 on top) of a composition of `count` drawn at random: an
+    effect drawn, never covering nor masking the couches below (the user's choice)."""
     from .effects import EFFECTS
 
     pool = [e for e in EFFECTS.values() if e.id not in _NOT_RANDOM]
-    masks = [e for e in pool if e.id in _MASKS]
-    clips = [e for e in pool if e.id in _CLIPS]
-    bottom = k == count - 1  # the list goes from the top couche down
-    mode = "draw" if bottom else str(rng.choice(_MODES, p=[0.3, 0.3, 0.25, 0.15]))
-    choices = pool if mode == "draw" else clips if mode == "clip" else masks
-    effect = choices[int(rng.integers(len(choices)))]
+    effect = pool[int(rng.integers(len(pool)))]
     mods = [
         m for m in MODIFIERS.values() if not (effect.id in _FIGURES and m.id in _WHOLE_SHEET_MODS)
     ]
@@ -586,8 +577,6 @@ def _random_couche(k: int, count: int, rng: np.random.Generator) -> Couche:
     return Couche(
         uid=f"h{k + 1}",
         effect=_random_step(effect.id, effect.params, rng),
-        mode=mode,
-        gap=float(rng.choice([0.0, 1.0, 2.0])),
         pen=int(rng.integers(1, 4)) if count > 1 and rng.random() < 0.6 else 0,
         modifiers=modifiers,
     )
@@ -648,9 +637,8 @@ def reroll(couches: list[Couche], seed: int, settings_only: bool) -> list[Couche
 
 def random_example(seed: int) -> Example:
     """A composition drawn at random from the effects and modifiers (CMP-5): one to three
-    couches, the lower ones drawn, the upper ones drawn, covering, keeping or cutting the
-    ones below, each with up to two modifiers, its settings drawn near their defaults. The
-    same seed gives the same composition."""
+    couches, each drawn (never covering nor masking), with up to two modifiers, its settings
+    drawn near their defaults. The same seed gives the same composition."""
     rng = np.random.default_rng([seed, 4021])
     count = int(rng.choice([1, 2, 2, 3]))
     couches = [_random_couche(k, count, rng) for k in range(count)]

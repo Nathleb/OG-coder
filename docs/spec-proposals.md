@@ -154,3 +154,8 @@ the user's decision; once written in the spec (or refused), its entry here is de
 - **APE-10** Le choix d'un effet range ses cartes par familles ; à partir de cinq familles, un
   index à gauche les liste avec leur nombre d'effets, mène à l'une d'un clic et marque celle qui
   est sous les yeux.
+
+## Chance setting by setting
+
+- **CMP-5** (changed) Une composition au hasard : une à trois couches d'effets intégrés, toutes
+  tracées (le hasard ne choisit jamais Cache, Masque ni Évide), … (le reste sans changement).
