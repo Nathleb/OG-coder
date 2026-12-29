@@ -54,6 +54,13 @@
   --warn: #f6c56a;
   --ok: #a7e3bd;
 }
+:root[data-paper='noir'] {
+  --paper: #161618;
+  --ink: #e6e3dc;
+  --alert: #ff8f80;
+  --warn: #f2be62;
+  --ok: #86d6a5;
+}
 
 :root {
   --bg: var(--paper);
@@ -113,6 +120,12 @@
   --code-number: #f6c56a;
   --code-property: #8ad8e6;
   color-scheme: dark;
+}
+
+/* black leaves nothing darker to sink into: its raised and sunken parts are lighter */
+:root[data-paper='noir'] {
+  --raised: color-mix(in srgb, var(--paper) 93%, #fff);
+  --sunken: color-mix(in srgb, var(--paper) 91%, #fff);
 }
 
 @media (prefers-reduced-motion: reduce) {

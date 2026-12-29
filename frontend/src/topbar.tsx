@@ -140,7 +140,7 @@ export function TopBar(props: {
           ?
         </button>
         <Popover
-          title={`Papier de l'interface : ${paper.label}`}
+          title={`Thème de l'interface : ${paper.label}`}
           buttonClassName="icon paper-button"
           align="right"
           className="paper-pop"
@@ -148,8 +148,8 @@ export function TopBar(props: {
         >
           {(close) => (
             <>
-              <h3>Papier</h3>
-              <div className="paper-choices" role="radiogroup" aria-label="Papier de l'interface">
+              <h3>Thème</h3>
+              <div className="paper-choices" role="radiogroup" aria-label="Thème de l'interface">
                 {PAPERS.map((p) => (
                   <button
                     key={p.id}

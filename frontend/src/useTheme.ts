@@ -4,9 +4,10 @@
 // paint (index.html), so a dark paper never flashes light.
 import { useCallback, useEffect, useState } from 'react'
 
-export type Paper = 'bristol' | 'kraft' | 'canson' | 'saumon' | 'prusse' | 'sapin'
+export type Paper = 'bristol' | 'kraft' | 'canson' | 'saumon' | 'prusse' | 'sapin' | 'noir'
 
 export const PAPERS: { id: Paper; label: string; swatch: string; dark: boolean }[] = [
+  { id: 'noir', label: 'Noir (sombre)', swatch: '#161618', dark: true },
   { id: 'bristol', label: 'Bristol', swatch: '#f4f1e8', dark: false },
   { id: 'kraft', label: 'Kraft', swatch: '#c9a57a', dark: false },
   { id: 'canson', label: 'Gris Canson', swatch: '#d8d6cf', dark: false },

@@ -8,11 +8,11 @@
     <script>
       // the paper before the first paint, so a dark paper never flashes light (useTheme.ts)
       try {
-        const papers = ['bristol', 'kraft', 'canson', 'saumon', 'prusse', 'sapin']
+        const papers = ['bristol', 'kraft', 'canson', 'saumon', 'prusse', 'sapin', 'noir']
         const v = localStorage.getItem('og-paper')
         const paper = papers.includes(v) ? v : 'prusse'
         document.documentElement.dataset.paper = paper
-        document.documentElement.dataset.theme = paper === 'prusse' || paper === 'sapin' ? 'dark' : 'light'
+        document.documentElement.dataset.theme = ['prusse', 'sapin', 'noir'].includes(paper) ? 'dark' : 'light'
       } catch {}
     </script>
   </head>
