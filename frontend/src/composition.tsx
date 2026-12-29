@@ -34,6 +34,8 @@ import { CardPicker, Thumb, type PickItem, type ThumbSource } from './picker'
 import { firstSentence, fr } from './text'
 import { thumbSrcSet, thumbUrl, useThumbIndex, type ThumbIndex } from './thumbs'
 import { ImageBlock } from './imageBlock'
+import { unlocked } from './chance'
+import { drawMotif } from './motif'
 import { MotifEditor } from './motifEditor'
 import { SurfaceField } from './surfaceField'
 import { DrawAllButton, GeneratorFields, TraceEditor } from './trace'
@@ -550,6 +552,8 @@ function CoucheInspector(props: {
     if (self) return self.onChange({ ...self.values, ...drawn })
     props.onChange({ ...c, effect: { ...c.effect, params: { ...c.effect.params, ...drawn } } })
   }
+  // a composed pattern is drawn as a whole: its elements, and a tile of a size that suits them
+  const composed = spec?.params.some((p) => p.editor === 'motif')
   const setLocks = (locks: string[]) => props.onChange({ ...c, effect: { ...c.effect, locks } })
   const drawing = c.effect.id === DRAWING
   const isSketch = c.effect.id === SELF || c.effect.id.startsWith(SKETCH_PREFIX)
@@ -663,7 +667,13 @@ function CoucheInspector(props: {
         <>
           <div className="chance-head">
             <h3 className="inspector-sub">Réglages</h3>
-            <DrawAllButton params={spec.params.filter((p) => shown(c, p))} locks={c.effect.locks} values={values} onDraw={setParams} />
+            <DrawAllButton
+              text="Tout au hasard"
+              params={spec.params.filter((p) => shown(c, p))}
+              locks={c.effect.locks}
+              values={values}
+              onDraw={(drawn) => setParams(composed ? { ...drawn, ...unlocked(drawMotif(), c.effect.locks) } : drawn)}
+            />
           </div>
           <GeneratorFields
             spec={{ id: spec.id, name: spec.name, description: '', params: spec.params.filter((p) => shown(c, p)) }}

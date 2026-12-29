@@ -2,70 +2,13 @@
 // place, fill and the tiles it is on); the preview beside it draws the real lines.
 import { useRef, useState, type PointerEvent } from 'react'
 import type { Pen } from './api'
-import { Check, ChoiceField, NumberField } from './fields'
+import { Check, ChoiceField, DiceButton, NumberField } from './fields'
 import { MoreMenu } from './floating'
 import { LAYER_COLORS } from './geometry'
+import { BASE, drawElement, el, FILLS, INKS, inksOf, MAX_ELEMENTS, ON, SHAPES, stripes, type Element } from './motif'
 import { Icon } from './ui'
 
-interface Element {
-  shape: string
-  ink: number
-  x: number // centre and size, % of the tile
-  y: number
-  w: number
-  h: number
-  angle: number
-  fill: string
-  pitch: number
-  fill_angle: number
-  outline: boolean
-  on: string
-  covers: boolean
-}
-
-const INKS = 8
-const MAX_ELEMENTS = 60
-const SHAPES: [string, string][] = [
-  ['band_v', 'Bande verticale'],
-  ['band_h', 'Bande horizontale'],
-  ['rect', 'Rectangle'],
-  ['round', 'Carré arrondi'],
-  ['ellipse', 'Ellipse'],
-  ['diamond', 'Losange'],
-  ['triangle', 'Triangle'],
-  ['hexagon', 'Hexagone'],
-  ['star', 'Étoile'],
-  ['flower', 'Fleur'],
-  ['cross', 'Croix'],
-  ['heart', 'Cœur'],
-]
-const FILLS: [string, string][] = [
-  ['none', 'Vide'],
-  ['hatch', 'Hachures'],
-  ['cross', 'Hachures croisées'],
-  ['weave', 'Toile'],
-  ['nested', 'Contours emboîtés'],
-  ['thread', 'Fil de tartan'],
-]
-const ON: [string, string][] = [
-  ['all', 'Toutes'],
-  ['even', 'Une sur deux'],
-  ['odd', 'Les autres'],
-  ['random', 'Au hasard'],
-]
 const nameOf = (list: [string, string][], id: string) => list.find(([k]) => k === id)?.[1] ?? id
-
-const BASE: Element = {
-  shape: 'round', ink: 1, x: 50, y: 50, w: 50, h: 50, angle: 0,
-  fill: 'none', pitch: 1, fill_angle: 0, outline: true, on: 'all', covers: false,
-}
-const el = (part: Partial<Element>): Element => ({ ...BASE, ...part })
-
-/** Stripes as a tartan has them: the same in both directions. */
-const stripes = (list: [ink: number, at: number, width: number][], pitch: number): Element[] =>
-  ['band_v', 'band_h'].flatMap((shape) =>
-    list.map(([ink, at, width]) => el({ shape, ink, x: at, y: at, w: width, h: width, fill: 'thread', pitch, outline: false })),
-  )
 
 interface Start {
   name: string
@@ -329,7 +272,15 @@ export function MotifEditor(props: {
       </div>
       {e && (
         <>
-          <h4 className="group-head">Élément choisi</h4>
+          <div className="chance-head group-head">
+            <h4>Élément choisi</h4>
+            <DiceButton
+              className="ghost dice"
+              text="Élément au hasard"
+              label="Tirer au hasard tous les réglages de cet élément (Ctrl+Z revient en arrière)"
+              onClick={() => save(elements.map((x, i) => (i === at ? drawElement(inksOf(elements)) : x)))}
+            />
+          </div>
           {choice(SHAPES, 'Forme', 'shape')}
           <div className="field">
             <span>Encre</span>

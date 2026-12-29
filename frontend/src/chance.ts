@@ -55,6 +55,11 @@ export function drawAll(
   return drawn
 }
 
+/** Drawn values without those of the locked settings. */
+export function unlocked(drawn: Record<string, ParamValue>, locks: string[] = []): Record<string, ParamValue> {
+  return Object.fromEntries(Object.entries(drawn).filter(([name]) => !locks.includes(name)))
+}
+
 /** The locks with this setting's turned over. */
 export function toggled(locks: string[] = [], name: string): string[] {
   return locks.includes(name) ? locks.filter((n) => n !== name) : [...locks, name]

@@ -4310,8 +4310,22 @@ button.icon.dice:hover:not(:disabled) {
   margin-bottom: 0;
 }
 
+.chance-head h4 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* a dice that says what it draws */
+button.ghost.dice {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 /* a heading among the settings of an effect */
-h4.group-head {
+h4.group-head,
+.chance-head.group-head {
   margin: 14px 0 4px;
   padding-top: 8px;
   border-top: 1px solid var(--border);

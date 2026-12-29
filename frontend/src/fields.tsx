@@ -278,7 +278,7 @@ export function SeedField(props: { label: string; value: number; max: number; on
   )
 }
 
-export function DiceButton(props: { onClick: () => void; label?: string; className?: string }) {
+export function DiceButton(props: { onClick: () => void; label?: string; text?: string; className?: string }) {
   const label = props.label ?? 'Nouvelle graine'
   return (
     <button
@@ -286,7 +286,7 @@ export function DiceButton(props: { onClick: () => void; label?: string; classNa
       className={props.className ?? 'icon dice'}
       onClick={props.onClick}
       title={label}
-      aria-label={label}
+      aria-label={props.text ?? label}
     >
       <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
         <rect x="2" y="2" width="12" height="12" rx="2.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
@@ -296,6 +296,7 @@ export function DiceButton(props: { onClick: () => void; label?: string; classNa
         <circle cx="10.7" cy="5.3" r="1.1" fill="currentColor" />
         <circle cx="5.3" cy="10.7" r="1.1" fill="currentColor" />
       </svg>
+      {props.text}
     </button>
   )
 }

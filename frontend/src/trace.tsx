@@ -114,12 +114,14 @@ export function DrawAllButton(props: {
   params: ParamSpec[]
   locks?: string[]
   values?: Record<string, ParamValue>
+  text?: string // beside the dice, where there is room for it
   onDraw: (drawn: Record<string, ParamValue>) => void
 }) {
   return (
     <DiceButton
-      className="icon dice"
-      label="Tirer au hasard les réglages non verrouillés"
+      className={props.text ? 'ghost dice' : 'icon dice'}
+      text={props.text}
+      label="Tirer au hasard tous les réglages non verrouillés (Ctrl+Z revient en arrière)"
       onClick={() => props.onDraw(drawAll(props.params, props.locks, props.values))}
     />
   )
