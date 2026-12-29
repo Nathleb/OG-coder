@@ -70,7 +70,11 @@
   "tree",
   "phyllotaxis",
   "ridges",
-  "topography"
+  "topography",
+  "patchwork",
+  "tartan",
+  "web",
+  "solid"
  ],
  "modifiers": [
   "warp",

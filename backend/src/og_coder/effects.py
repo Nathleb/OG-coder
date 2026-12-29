@@ -31,7 +31,10 @@ from .simulations import gray_scott, grow, orbit, orbit_density, pack_circles
 from .sketch import STYLES, Sheet, param, shader_style
 from .slices import CUTS, draw_slices
 from .techniques import GENERATORS
+from .textiles import TEXTILES
 from .traces import Trace, style_technique
+from .wires import QUICK as WIRES_QUICK
+from .wires import WIRES
 
 
 def _margin(default: float = 10.0) -> ParamSpec:
@@ -1505,6 +1508,8 @@ EFFECTS: dict[str, Effect] = {
         *CHAOS,
         *CURVES,
         *NATURE,
+        *TEXTILES,
+        *WIRES,
     ]
 }
 
@@ -1529,6 +1534,7 @@ QUICK: dict[str, dict[str, ParamValue]] = {
     **CHAOS_QUICK,
     **CURVES_QUICK,
     **NATURE_QUICK,
+    **WIRES_QUICK,
 }
 
 
