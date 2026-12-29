@@ -1,11 +1,13 @@
 // CMP-12: the pattern composer. A tile made of elements, each set one by one (its shape, ink,
 // place, fill and the tiles it is on); the preview beside it draws the real lines.
 import { useRef, useState, type PointerEvent } from 'react'
-import type { Pen } from './api'
+import type { BoxPen, Pen } from './api'
 import { Check, ChoiceField, DiceButton, NumberField } from './fields'
 import { MoreMenu } from './floating'
 import { LAYER_COLORS } from './geometry'
-import { BASE, drawElement, el, FILLS, INKS, inksOf, MAX_ELEMENTS, ON, SHAPES, stripes, type Element } from './motif'
+import { BASE, drawElement, el, FILLS, MAX_ELEMENTS, ON, SHAPES, stripes, type Element } from './motif'
+import { somePens, withPens } from './penBox'
+import { PenPicker, PenSwatch } from './penPicker'
 import { Icon } from './ui'
 
 const nameOf = (list: [string, string][], id: string) => list.find(([k]) => k === id)?.[1] ?? id
@@ -114,6 +116,9 @@ export function MotifEditor(props: {
   value: string
   tile: [number, number]
   pens: Record<string, Pen>
+  box: BoxPen[]
+  onBox: (box: BoxPen[]) => void
+  onInks: (pens: string[]) => number[] // the output layers of pens of the box
   onChange: (elements: string) => void
   onStart: (start: { elements: string; tile_w: number; tile_h: number; lattice: number }) => void
 }) {
@@ -124,7 +129,10 @@ export function MotifEditor(props: {
   const at = Math.min(chosen, elements.length - 1)
   const e = elements[at]
   const [tw, th] = props.tile
-  const color = (ink: number) => props.pens[ink]?.color || LAYER_COLORS[(ink - 1) % LAYER_COLORS.length]
+  // an ink not drawn yet shows the pen it is about to get
+  const pens = withPens(props.pens, elements.map((x) => x.ink), props.box)
+  const [picking, setPicking] = useState<HTMLElement | null>(null)
+  const color = (ink: number) => pens[ink]?.color || LAYER_COLORS[(ink - 1) % LAYER_COLORS.length]
   const save = (next: Element[]) => props.onChange(JSON.stringify(next))
   const set = (patch: Partial<Element>) => save(elements.map((x, i) => (i === at ? { ...x, ...patch } : x)))
   const swap = (i: number, j: number) => {
@@ -278,28 +286,40 @@ export function MotifEditor(props: {
               className="ghost dice"
               text="Élément au hasard"
               label="Tirer au hasard tous les réglages de cet élément (Ctrl+Z revient en arrière)"
-              onClick={() => save(elements.map((x, i) => (i === at ? drawElement(inksOf(elements)) : x)))}
+              onClick={() => {
+                const [ink = e.ink] = props.onInks(somePens(props.box, 1))
+                save(elements.map((x, i) => (i === at ? drawElement(ink) : x)))
+              }}
             />
           </div>
           {choice(SHAPES, 'Forme', 'shape')}
-          <div className="field">
-            <span>Encre</span>
-            <span className="motif-inks" role="radiogroup" aria-label="Encre">
-              {Array.from({ length: INKS }, (_, k) => k + 1).map((ink) => (
-                <button
-                  key={ink}
-                  type="button"
-                  role="radio"
-                  aria-checked={e.ink === ink}
-                  className={`motif-ink${e.ink === ink ? ' on' : ''}`}
-                  style={{ background: color(ink) }}
-                  onClick={() => set({ ink })}
-                  title={`Encre ${ink}${props.pens[ink]?.name ? ` : ${props.pens[ink].name}` : ''}. Son stylo se choisit dans la liste « Stylos » de la feuille`}
-                  aria-label={`Encre ${ink}`}
-                />
-              ))}
-            </span>
+          <div className="field pen-field">
+            <span>Stylo</span>
+            <button
+              type="button"
+              className="pen-button"
+              onClick={(ev) => setPicking(ev.currentTarget)}
+              title="Le stylo de cet élément, pris dans votre boîte"
+            >
+              <PenSwatch color={color(e.ink)} width={pens[e.ink]?.width} />
+              <span className="pen-name">{pens[e.ink]?.name || `Encre ${e.ink}`}</span>
+              <span className="chevron" aria-hidden="true" />
+            </button>
           </div>
+          {picking && (
+            <PenPicker
+              anchor={picking}
+              box={props.box}
+              current={pens[e.ink]?.box ?? null}
+              onPick={(pen) => {
+                const [ink] = props.onInks([pen])
+                if (ink) set({ ink })
+                setPicking(null)
+              }}
+              onBox={props.onBox}
+              onClose={() => setPicking(null)}
+            />
+          )}
           {e.shape !== 'band_h' && number('Position x', 'x', -50, 150)}
           {e.shape !== 'band_v' && number('Position y', 'y', -50, 150)}
           {e.shape !== 'band_h' && number('Largeur', 'w', 0.5, 200)}

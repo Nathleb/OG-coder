@@ -69,7 +69,7 @@ import { RetouchBar } from './retouchBar'
 import { sketchTitle } from './text'
 import { SHORT_OVERLAY } from './geometry'
 import { LayerPens } from './pens'
-import { freeLayers, layerOfPen, nearestPen, penCopy, synced, withPens } from './penBox'
+import { freeLayers, layerOfPen, MAX_LAYER, nearestPen, penCopy, shuffled, synced, withPens } from './penBox'
 import { Preview, type PreviewHandle, type PreviewOptions, type View } from './Preview'
 import { CleanupSettings, LiftTarget, MachineSettings } from './panels'
 import { CompareHeader } from './compare'
@@ -100,6 +100,7 @@ const LAST_PROJECT = 'og-last-project' // the project reopened on reload
 const SAVE_PAUSE_MS = 1000 // settings save after this pause
 const SLOW_MS = 2500 // a full computation this long gets a quick preview first (ARC-7)
 
+const CHANCE_LAYERS = [1, 2, 3, 4, 5, 6, 7, 8] // CMP-5: more than a composition drawn at random has
 const NEW_SHEET: Partial<CleanupParams> = { fit: false, scale: 100, rotation: 0, offset_x: 0, offset_y: 0 }
 
 const stemOf = (name: string) => name.replace(/\.[^.]+$/, '')
@@ -157,7 +158,7 @@ export default function App() {
   const [sketch, setSketch] = useState<Record<string, ParamValue>>({ seed: 1 }) // GNR-3
   const [composition, setComposition] = useState<Couche[] | null>(null) // CMP-1
   // STY-2, APE-3: the pen and the visibility of each output layer, by id
-  const [pens, setPens] = useState<Record<string, Pen>>({})
+  const [ownPens, setPens] = useState<Record<string, Pen>>({}) // as chosen: see `pens`
   // the selected couche of the outline, kept across recomputes and steps
   const [selectedCouche, setSelectedCouche] = useState<string | null>(null)
   const [box, setBox] = useState<BoxPen[]>([]) // STY-1: the user's pens
@@ -230,8 +231,8 @@ export default function App() {
   }, [])
 
   const snapshot = useMemo(
-    () => ({ cleanup, images, sketch, composition, pens }),
-    [cleanup, images, sketch, composition, pens],
+    () => ({ cleanup, images, sketch, composition, pens: ownPens }),
+    [cleanup, images, sketch, composition, ownPens],
   )
   const restore = useCallback((snap: Omit<typeof snapshot, 'pens'> & { pens?: Record<string, Pen> }) => {
     setCleanup(snap.cleanup)
@@ -351,6 +352,13 @@ export default function App() {
   const shotKey = `${profileId}|${stepParam ?? 'result'}`
   const shotResult = shot?.results[shotKey] ?? null
   const comparing = Boolean(shot && compare)
+  // STY-2: a layer an effect gives has a pen of the box too, never an ink the user does not
+  // have. Not one with a colour of its own (a file) nor one a sketch sets the pressure of. It
+  // is worked out from the drawing, not a change of the user's: undo knows nothing of it.
+  const pens = useMemo(() => {
+    const plain = (result?.layers ?? []).filter((la) => !la.color && la.servo == null && la.feed == null)
+    return withPens(ownPens, plain.map((la) => la.id), box)
+  }, [ownPens, result, box])
   const settings: Settings = useMemo(
     () => ({ profile_id: profileId, cleanup, images: usedImages(images, composition), sketch, composition, pens }),
     [profileId, cleanup, images, sketch, composition, pens],
@@ -553,7 +561,7 @@ export default function App() {
   }
 
   const importFrom = useCallback(
-    async (load: () => Promise<ImportResult>, name: string | null = null) => {
+    async (load: () => Promise<ImportResult>, name: string | null = null, chance = false) => {
       await persist()
       setError(null)
       setLift(null)
@@ -569,7 +577,7 @@ export default function App() {
         setSketch({ seed: 1 })
         setImages(res.start.images)
         setComposition(couches)
-        setPens(withPens({}, (couches ?? []).map((c) => c.pen), box))
+        setPens(chance ? withPens({}, CHANCE_LAYERS, shuffled(box)) : withPens({}, (couches ?? []).map((c) => c.pen), box))
         setSelectedCouche(couches?.[0]?.uid ?? null)
         setChosenPreset('')
         setSketchInfo(null)
@@ -690,7 +698,7 @@ export default function App() {
   const openRandom = async () => {
     try {
       const drawn = await api.randomComposition(randomSeed())
-      void importFrom(() => api.newSheet(drawn.name, drawn.couches), drawn.name)
+      void importFrom(() => api.newSheet(drawn.name, drawn.couches), drawn.name, true)
     } catch (e) {
       setError((e as Error).message)
     }
@@ -720,7 +728,7 @@ export default function App() {
     if (!pen) return
     const layer = layerOfPen(pen.id, pens, usedLayers)
     if (!layer) return setError('Une feuille trace avec 24 stylos au plus.')
-    setPens((ps) => ({ ...ps, [layer]: { ...ps[layer], ...penCopy(pen) } }))
+    setPens({ ...pens, [layer]: { ...pens[layer], ...penCopy(pen) } })
     setLayers(sheetCouches.map((c) => (c.uid === couche ? { ...c, pen: layer } : c)))
   }
   /** STY-2: another pen of the box for an output layer, so for every couche on it. When that
@@ -731,7 +739,27 @@ export default function App() {
     const other = Object.entries(pens).find(([id, p]) => p.box === pen.id && Number(id) !== layer)
     const moved = sheetCouches.some((c) => c.pen === layer) && other
     if (moved) setLayers(sheetCouches.map((c) => (c.pen === layer ? { ...c, pen: Number(other[0]) } : c)))
-    else setPens((ps) => ({ ...ps, [layer]: { ...ps[layer], ...penCopy(pen) } }))
+    else setPens({ ...pens, [layer]: { ...pens[layer], ...penCopy(pen) } })
+  }
+  /** CMP-12: the output layers of these pens of the box, for the elements of a pattern. */
+  const inksFor = (picks: string[]): number[] => {
+    const next = { ...pens }
+    const inks: number[] = []
+    for (const id of picks) {
+      const pen = box.find((p) => p.id === id)
+      if (!pen) continue
+      const kept = [...usedLayers, ...inks]
+      // every layer has had a pen: take one that nothing draws with any more
+      const layer = layerOfPen(id, next, kept) || freeLayers(1, kept)[0]
+      if (!layer) {
+        setError(`Une feuille trace avec ${MAX_LAYER} stylos au plus.`)
+        continue
+      }
+      next[layer] = { ...next[layer], ...penCopy(pen) }
+      inks.push(layer)
+    }
+    setPens(next)
+    return inks
   }
   /** CMP-7: a file becomes a couche on top of the others, its image under a key of its own. */
   const addFile = async (file: File) => {
@@ -890,6 +918,12 @@ export default function App() {
 
   // CMP-5, GNR-3: chance drawn again. A composition draws its couches again, the locked ones
   // kept (or only their settings); a sketch alone takes a new seed. Ctrl+Z goes back.
+  /** The pens of couches drawn again: others of the box, but for the layers of those kept. */
+  const chancePens = (before: Couche[]) => {
+    const kept = before.filter(keptByChance)
+    if (kept.some((c) => !c.pen)) return pens // it draws on layers of its own, which are not known
+    return withPens(Object.fromEntries(kept.filter((c) => pens[c.pen]).map((c) => [c.pen, pens[c.pen]])), CHANCE_LAYERS, shuffled(box))
+  }
   const reroll = async (settingsOnly: boolean) => {
     if (!canReroll) return
     if (composition === null) {
@@ -898,6 +932,7 @@ export default function App() {
     }
     try {
       changeCouches(await api.rerollComposition(randomSeed(), composition, settingsOnly))
+      if (!settingsOnly) setPens(chancePens(composition))
     } catch (e) {
       setError((e as Error).message)
     }
@@ -913,7 +948,7 @@ export default function App() {
           : (await Promise.all(seeds.map((seed) => api.rerollComposition(seed, composition, settingsOnly)))).map(
               (couches, i) => ({
                 label: `Tirage ${i + 1}`,
-                look: { ...snapshot, composition: couches },
+                look: { ...snapshot, composition: couches, pens: settingsOnly ? pens : chancePens(composition) },
                 note: settingsOnly ? 'réglages tirés au hasard' : 'couches tirées au hasard',
               }),
             )
@@ -1786,6 +1821,7 @@ export default function App() {
                     pens,
                     box,
                     onChoosePen: choosePen,
+                    onInks: inksFor,
                     onBox: changeBox,
                     onSeparate: separateColors,
                     onCompare: compareTechniques,
@@ -1895,6 +1931,7 @@ export default function App() {
                     profileId={profileId}
                     current={snapshot}
                     variants={variants}
+                    box={box}
                     onAdopt={adoptVariant}
                     onClose={() => setVariants(null)}
                   />

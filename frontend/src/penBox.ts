@@ -23,12 +23,37 @@ export function layerOfPen(box: string, pens: Record<string, Pen>, used: Iterabl
   return freeLayers(1, taken)[0] ?? 0
 }
 
-/** The pens of a project with a pen of the box, the first, for each layer a couche draws on
- * that has no ink of its own yet; the same object when every one has. */
+/** The pens of a project with a pen of the box for each of these layers that has no ink of
+ * its own yet: in the order of the box, one of another colour than those already taken as far
+ * as there are. The same object when every layer has one. */
 export function withPens(pens: Record<string, Pen>, layers: number[], box: BoxPen[]): Record<string, Pen> {
-  const bare = [...new Set(layers)].filter((id) => id > 0 && !pens[id]?.box && !pens[id]?.color)
+  const bare = [...new Set(layers)].filter((id) => id > 0 && !pens[id]?.box && !pens[id]?.color).sort((a, b) => a - b)
   if (!bare.length || !box.length) return pens
-  return { ...pens, ...Object.fromEntries(bare.map((id) => [id, { ...pens[id], ...penCopy(box[0]) }])) }
+  const out = { ...pens }
+  for (const [k, id] of bare.entries()) {
+    const taken = Object.values(out)
+    const free = box.filter((b) => !taken.some((p) => p.box === b.id))
+    const pen = free.find((b) => !taken.some((p) => p.color === b.color)) ?? free[0] ?? box[k % box.length]
+    out[id] = { ...out[id], ...penCopy(pen) }
+  }
+  return out
+}
+
+/** CMP-5: the box in a random order, for chance to take its pens from. */
+export function shuffled(box: BoxPen[]): BoxPen[] {
+  const out = [...box]
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    ;[out[i], out[j]] = [out[j], out[i]]
+  }
+  return out
+}
+
+/** Pens of the box drawn at random, of different colours as far as there are. */
+export function somePens(box: BoxPen[], count: number): string[] {
+  const all = shuffled(box)
+  const first = all.filter((p, i) => all.findIndex((q) => q.color === p.color) === i)
+  return [...first, ...all.filter((p) => !first.includes(p))].slice(0, count).map((p) => p.id)
 }
 
 /** What a layer keeps of a pen of the box. */

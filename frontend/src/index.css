@@ -4371,21 +4371,3 @@ h4.group-head,
   margin-bottom: 8px;
 }
 
-.motif-inks {
-  display: flex;
-  gap: 3px;
-  margin-left: auto;
-}
-
-.motif-ink {
-  width: 20px;
-  height: 20px;
-  min-width: 0;
-  padding: 0;
-  border: 1px solid var(--border);
-}
-
-.motif-ink.on {
-  outline: 2px solid var(--ink);
-  outline-offset: 1px;
-}

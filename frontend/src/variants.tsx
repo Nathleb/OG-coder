@@ -2,12 +2,13 @@
 // of a chosen parameter; a click adopts the variant, which stays adjustable.
 import { ProgressBar } from './progressBar'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { CleanupParams, GeneratorSpec, ImageParams, Preset, Trace, VariantResult } from './api'
+import type { BoxPen, CleanupParams, GeneratorSpec, ImageParams, Preset, Trace, VariantResult } from './api'
 import { api } from './api'
 import { usedImages } from './couches'
 import { NumberField } from './fields'
 import { duration, LAYER_COLORS } from './geometry'
 import { presetVariant, sameLook, type Look, type Variant } from './looks'
+import { withPens } from './penBox'
 import { fr } from './text'
 
 /** A numeric setting the grid can sweep. */
@@ -251,7 +252,7 @@ export function VariantsPanel(props: {
   )
 }
 
-function Thumb({ result }: { result: VariantResult }) {
+function Thumb({ result, look, box }: { result: VariantResult; look: Look; box: BoxPen[] }) {
   const [w, h] = result.sheet
   const ref = useRef<HTMLCanvasElement>(null)
   useEffect(() => {
@@ -266,8 +267,10 @@ function Thumb({ result }: { result: VariantResult }) {
     ctx.fillRect(0, 0, canvas.width, canvas.height)
     ctx.lineWidth = Math.max(0.6, 0.3 * k)
     ctx.lineJoin = 'round'
+    const plain = result.layers.filter((la) => !la.color)
+    const pens = withPens(look.pens ?? {}, plain.map((la) => la.id), box) // as the preview will draw it
     result.layers.forEach((layer, i) => {
-      ctx.strokeStyle = layer.color ?? LAYER_COLORS[i % LAYER_COLORS.length]
+      ctx.strokeStyle = pens[layer.id]?.color ?? layer.color ?? LAYER_COLORS[i % LAYER_COLORS.length]
       ctx.beginPath()
       for (const ln of layer.lines) {
         ctx.moveTo(ln[0] * k, ln[1] * k)
@@ -275,7 +278,7 @@ function Thumb({ result }: { result: VariantResult }) {
       }
       ctx.stroke()
     })
-  }, [result, w, h])
+  }, [result, look, box, w, h])
   return <canvas ref={ref} style={{ aspectRatio: `${w} / ${h}` }} />
 }
 
@@ -287,6 +290,7 @@ export function VariantsGrid(props: {
   profileId: string
   current: Look // the settings in use: their cell is marked
   variants: Variant[]
+  box: BoxPen[] // STY-1: the inks of the cells
   onAdopt: (v: Variant) => void
   onClose: () => void
 }) {
@@ -359,7 +363,7 @@ export function VariantsGrid(props: {
               title={active ? 'Le réglage en cours' : 'Adopter cette variante (Ctrl+Z pour revenir)'}
             >
               {cell.state === 'ok' ? (
-                <Thumb result={cell.result} />
+                <Thumb result={cell.result} look={v.look} box={props.box} />
               ) : (
                 <div className="variant-wait">
                   {cell.state === 'wait' ? <ProgressBar fraction={null} label="Calcul de la variante" /> : cell.message}

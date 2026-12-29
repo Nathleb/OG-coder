@@ -21,7 +21,7 @@ from .textiles import _threads
 
 MAX_ELEMENTS = 60
 MAX_COPIES = 40_000  # of all the elements together: a tile of 2 mm on a whole sheet
-INKS = 8
+INKS = 24  # an ink is an output layer: as many as a sheet has pens (compose.MAX_PEN)
 
 Shape = Literal[
     "band_v",

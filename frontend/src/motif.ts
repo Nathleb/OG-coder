@@ -1,4 +1,5 @@
-// CMP-12: the elements of a composed pattern, and the chance that draws one or a whole tile.
+// CMP-12: the elements of a composed pattern, and the chance that draws one or a whole tile. An ink is
+// an output layer, whose pen comes from the user's box.
 import type { ParamValue } from './api'
 
 export interface Element {
@@ -17,7 +18,6 @@ export interface Element {
   covers: boolean
 }
 
-export const INKS = 8
 export const MAX_ELEMENTS = 60
 export const SHAPES: [string, string][] = [
   ['band_v', 'Bande verticale'],
@@ -65,19 +65,16 @@ const between = (min: number, max: number, step = 1) =>
 const pick = <T>(list: T[]): T => list[Math.floor(Math.random() * list.length)]
 const often = (chance: number) => Math.random() < chance
 
-/** How many inks chance picks among: those the tile uses, three at least. */
-export const inksOf = (elements: Element[]) => Math.min(INKS, Math.max(3, ...elements.map((e) => e.ink)))
-
-/** An element whose every setting is drawn, within what shows on the tile: never one that
- * draws nothing (no fill and no outline), nor a fill too tight for a pen. */
-export function drawElement(inks: number): Element {
+/** An element of this ink whose every other setting is drawn, within what shows on the tile:
+ * never one that draws nothing (no fill and no outline), nor a fill too tight for a pen. */
+export function drawElement(ink: number): Element {
   const shape = pick(SHAPES)[0]
   const band = shape === 'band_v' || shape === 'band_h'
   const fill = pick(FILLS)[0]
   const w = band ? between(4, 50) : between(20, 110)
   return el({
     shape,
-    ink: between(1, inks),
+    ink,
     x: between(0, 100, 5),
     y: between(0, 100, 5),
     w,
@@ -94,14 +91,15 @@ export function drawElement(inks: number): Element {
 
 /** A whole pattern: its elements, its tile and how it repeats. One in four is woven like a
  * tartan. The tile keeps to sizes a sheet shows several of, without too many to draw. */
-export function drawMotif(): Record<string, ParamValue> {
+export function drawMotif(inks: number[]): Record<string, ParamValue> {
+  const inkOf = (k: number) => inks[k % inks.length] ?? 1 // every ink shows
   const tile = between(15, 60)
   const elements = often(0.25)
     ? stripes(
-        Array.from({ length: between(2, 4) }, () => [between(1, 3), between(0, 100, 5), between(4, 40)]),
+        Array.from({ length: between(2, 4) }, (_, k) => [inkOf(k), between(0, 100, 5), between(4, 40)]),
         between(0.8, 1.6, 0.1),
       )
-    : Array.from({ length: between(2, 5) }, () => drawElement(3))
+    : Array.from({ length: between(2, 5) }, (_, k) => drawElement(inkOf(k)))
   return {
     elements: JSON.stringify(elements),
     tile_w: tile,

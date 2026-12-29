@@ -36,6 +36,7 @@ import { thumbSrcSet, thumbUrl, useThumbIndex, type ThumbIndex } from './thumbs'
 import { ImageBlock } from './imageBlock'
 import { unlocked } from './chance'
 import { drawMotif } from './motif'
+import { somePens } from './penBox'
 import { MotifEditor } from './motifEditor'
 import { SurfaceField } from './surfaceField'
 import { DrawAllButton, GeneratorFields, TraceEditor } from './trace'
@@ -177,6 +178,7 @@ export function CompositionEditor(props: {
   pens: Record<string, Pen> // STY-2: the pens of the output layers
   box: BoxPen[] // STY-1: the user's pens
   onChoosePen: (couche: string, pen: string) => void // a pen of the box, or 'effect'
+  onInks: (pens: string[]) => number[] // CMP-12: the output layers of pens of the box
   onBox: (box: BoxPen[]) => void
   onSeparate: (couche: Couche, count: number) => Promise<void> // GEN-12
   onCompare: (couche: string, technique: number | null) => void // every technique on the image
@@ -437,6 +439,9 @@ export function CompositionEditor(props: {
           generators={props.generators}
           mmPerPx={drawsImage(couche) ? props.mmPerPx(couche) : null}
           pens={props.pens}
+          box={props.box}
+          onBox={props.onBox}
+          onInks={props.onInks}
           onOpenPen={(anchor) => setPenPicking({ anchor, uid: couche.uid })}
           onCompare={drawsImage(couche) ? (t) => props.onCompare(couche.uid, t) : undefined}
           zoneTools={props.zoneTools}
@@ -528,6 +533,9 @@ function CoucheInspector(props: {
   generators: GeneratorSpec[]
   mmPerPx: number | null
   pens: Record<string, Pen>
+  box: BoxPen[]
+  onBox: (box: BoxPen[]) => void
+  onInks: (pens: string[]) => number[]
   onOpenPen: (anchor: HTMLElement) => void
   onCompare?: (technique: number | null) => void
   onChange: (c: Couche) => void
@@ -672,7 +680,7 @@ function CoucheInspector(props: {
               params={spec.params.filter((p) => shown(c, p))}
               locks={c.effect.locks}
               values={values}
-              onDraw={(drawn) => setParams(composed ? { ...drawn, ...unlocked(drawMotif(), c.effect.locks) } : drawn)}
+              onDraw={(drawn) => setParams(composed ? { ...drawn, ...unlocked(drawMotif(props.onInks(somePens(props.box, 3))), c.effect.locks) } : drawn)}
             />
           </div>
           <GeneratorFields
@@ -702,6 +710,9 @@ function CoucheInspector(props: {
                       Number(values[n] ?? spec.params.find((q) => q.name === n)?.default),
                     ) as [number, number]}
                     pens={props.pens}
+                    box={props.box}
+                    onBox={props.onBox}
+                    onInks={props.onInks}
                     onChange={(v) => setParam(p.name, v)}
                     onStart={setParams}
                   />,
