@@ -163,3 +163,37 @@ def test_marker_fill_keeps_the_ink_inside_with_few_lifts() -> None:
             assert pts.real.min() >= 2 - 0.05 and pts.real.max() <= 48 + 0.05
             assert pts.imag.min() >= 2 - 0.05 and pts.imag.max() <= 48 + 0.05
             assert len(lines) <= 2
+
+
+def test_interlaced_loop_goes_over_then_under() -> None:
+    """Two rings that cross twice: each is on top once, so each is cut once."""
+    t = np.linspace(0, 2 * np.pi, 400)
+    rings = [complex(x, 100) + 40 * np.exp(1j * t) for x in (130, 170)]
+    mod = MODIFIERS["interlace"]
+    out = mod.apply(rings, values(mod, {}), ModContext(*SHEET, np.random.default_rng(1)))
+    assert len(out) == 2
+    # one opening of the gap on each side of the other ring, seen at the angle they cross
+    for ln in out:
+        length = np.abs(np.diff(ln)).sum()
+        assert 2 * np.pi * 40 - 4 < length < 2 * np.pi * 40 - 1.5
+
+
+def test_shared_couche_draws_with_the_pens_of_the_modifier() -> None:
+    couche = Couche.model_validate(
+        {
+            "uid": "l",
+            "pen": 9,
+            "effect": {"id": "pattern", "params": {"spacing": 5, "margin": 0}},
+            "modifiers": [{"id": "pens", "params": {"pens": "4,2"}}, {"id": "hand"}],
+        }
+    )
+
+    def draw(c: Couche, index: int) -> Drawn:
+        effect = EFFECTS[c.effect.id]
+        sheet = Sheet(*SHEET)
+        effect.draw(sheet, values(effect, c.effect.params), np.random.default_rng(0))
+        d = sheet.drawing()
+        return Drawn({la.id: la.lines for la in d.layers}, {}, None)
+
+    drawing = compose([couche], SHEET, draw, no_tick)
+    assert sorted(la.id for la in drawing.layers) == [2, 4]

@@ -1,6 +1,7 @@
 """Modifiers of a couche (CMP-3): operations on its lines, applied in the order of its list.
 They deform (noise, swirl, waves, lens, polar wrap), repeat (copies, kaleidoscope,
-mirror), restyle (hand-drawn, dashes, bold) or fill the closed shapes of the couche."""
+mirror, echoes), restyle (hand-drawn, dashes, bold, over and under, coils, fading), share the
+lines out between pens or fill the closed shapes of the couche."""
 
 from __future__ import annotations
 
@@ -31,6 +32,18 @@ from .mirror_tiles import TILES, mirror_tiles
 from .model import Line
 from .settings_help import explained
 from .sketch import fbm, noise, param
+from .strokes import (
+    COILS,
+    ECHOES,
+    FADES,
+    SHARES,
+    coils,
+    echoes,
+    faded,
+    interlace,
+    pen_list,
+    shared,
+)
 
 P = dict[str, Any]
 STEP = 0.5  # mm between points of a resampled line, before a deformation
@@ -56,6 +69,7 @@ class ModContext:
 
 
 Apply = Callable[[list[Line], P, ModContext], list[Line]]
+Split = Callable[[list[Line], P, ModContext], dict[int, list[Line]]]
 
 
 @dataclass(frozen=True)
@@ -67,6 +81,7 @@ class Modifier:
     params: list[ParamSpec]
     apply: Apply
     moves: bool = True  # changes where the lines are: the effect's own region no longer holds
+    split: Split | None = None  # gives the lines of the whole couche to output layers of its own
 
     @property
     def spec(self) -> EffectSpec:
@@ -300,6 +315,33 @@ def _bold(lines: list[Line], p: P, ctx: ModContext) -> list[Line]:
         d = s * ((k + 1) // 2) * (1 if k % 2 else -1)
         out += [offset(ln, d) for ln in lines]
     return out
+
+
+def _echo(lines: list[Line], p: P, ctx: ModContext) -> list[Line]:
+    way, count, spacing = int(p["way"]), int(p["count"]), float(p["spacing"])
+    out = echoes(lines, way, count, spacing, float(p["grow"]), bool(p["rounded"]))
+    return (list(lines) if p["keep"] else []) + out
+
+
+def _interlace(lines: list[Line], p: P, ctx: ModContext) -> list[Line]:
+    return interlace(lines, float(p["gap"]), float(p["ribbon"]), bool(p["flip"]))
+
+
+def _coil(lines: list[Line], p: P, ctx: ModContext) -> list[Line]:
+    out = coils(lines, int(p["style"]), float(p["size"]), float(p["period"]), bool(p["thin"]))
+    return (list(lines) if p["keep"] else []) + out
+
+
+def _fade(lines: list[Line], p: P, ctx: ModContext) -> list[Line]:
+    begin, end = float(p["begin"]) / 100, float(p["end"]) / 100
+    way, angle, piece = int(p["way"]), float(p["angle"]), float(p["piece"])
+    return faded(lines, way, angle, ctx.at(p), begin, end, piece, ctx.rng)
+
+
+def _share(lines: list[Line], p: P, ctx: ModContext) -> dict[int, list[Line]]:
+    way, angle, blend = int(p["way"]), float(p["angle"]), float(p["blend"]) / 100
+    pens = pen_list(str(p["pens"]))
+    return shared(lines, pens, way, angle, ctx.at(p), blend, bool(p["cut"]), ctx.rng)
 
 
 # --- fill and frame --------------------------------------------------------------------------
@@ -669,6 +711,85 @@ MODIFIERS: dict[str, Modifier] = {
             ],
             _coordinates,
             moves=False,
+        ),
+        Modifier(
+            "echo",
+            "Contours en écho",
+            "Répéter",
+            "Le bord du dessin répété vers l'extérieur ou l'intérieur, comme des ondes autour "
+            "d'un caillou.",
+            [
+                param("way", "Sens", 1, choices=ECHOES),
+                param("count", "Échos", 6, 1, 60),
+                param("spacing", "Écart", 2.0, 0.2, 40, 0.1, "mm"),
+                param("grow", "Progression", 1.0, 0.7, 1.5, 0.01),
+                param("rounded", "Coins arrondis", True),
+                param("keep", "Garder le dessin", True),
+            ],
+            _echo,
+        ),
+        Modifier(
+            "interlace",
+            "Entrelacs",
+            "Trait",
+            "À chaque croisement, un trait passe dessus et l'autre s'interrompt : le dessin a "
+            "l'air tressé.",
+            [
+                param("gap", "Jeu", 0.8, 0.1, 10, 0.1, "mm"),
+                param("ribbon", "Largeur du ruban", 0.0, 0, 20, 0.1, "mm"),
+                param("flip", "Inverser dessus et dessous", False),
+            ],
+            _interlace,
+        ),
+        Modifier(
+            "coil",
+            "Ressort",
+            "Trait",
+            "Chaque trait devient une suite de boucles, de vagues ou de zigzags qui le suit.",
+            [
+                param("style", "Forme", 1, choices=COILS),
+                param("size", "Largeur", 3.0, 0.2, 40, 0.1, "mm"),
+                param("period", "Pas", 2.0, 0.3, 40, 0.1, "mm"),
+                param("thin", "Affiner les bouts", False),
+                param("keep", "Garder le trait", False),
+            ],
+            _coil,
+        ),
+        Modifier(
+            "fade",
+            "Estompe",
+            "Trait",
+            "Des morceaux de trait effacés au hasard, de plus en plus nombreux : le dessin se "
+            "dissout.",
+            [
+                param("way", "Où", 1, choices=FADES),
+                param("angle", "Direction", 0.0, -180, 180, 5, "°", when={"way": [1]}),
+                param("cx", "Centre x", 50.0, -50, 150, 1, "%", when={"way": [2, 3]}),
+                param("cy", "Centre y", 50.0, -50, 150, 1, "%", when={"way": [2, 3]}),
+                param("begin", "Début", 20.0, 0, 100, 1, "%"),
+                param("end", "Fin", 100.0, 0, 150, 1, "%"),
+                param("piece", "Taille des morceaux", 4.0, 0.5, 100, 0.5, "mm"),
+            ],
+            _fade,
+            moves=False,
+        ),
+        Modifier(
+            "pens",
+            "Dégradé de stylos",
+            "Stylos",
+            "Répartit les traits de la couche entre plusieurs stylos de votre boîte.",
+            [
+                param("pens", "Stylos", "1,2,3", editor="pens"),
+                param("way", "Répartir", 1, choices=SHARES),
+                param("angle", "Direction", 0.0, -180, 180, 5, "°", when={"way": [1, 3]}),
+                param("cx", "Centre x", 50.0, -50, 150, 1, "%", when={"way": [2, 3]}),
+                param("cy", "Centre y", 50.0, -50, 150, 1, "%", when={"way": [2, 3]}),
+                param("blend", "Mélange", 20.0, 0, 100, 5, "%", when={"way": [1, 2, 3, 5]}),
+                param("cut", "Couper les traits", True, when={"way": [1, 2, 3]}),
+            ],
+            lambda lines, p, ctx: [ln for v in _share(lines, p, ctx).values() for ln in v],
+            moves=False,
+            split=_share,
         ),
         Modifier(
             "fill",

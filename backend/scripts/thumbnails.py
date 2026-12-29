@@ -97,6 +97,8 @@ OVERRIDES: dict[str, dict[str, dict[str, ParamValue]]] = {
         "transform": {"angle": 15, "scale": 80},
         "bold": {"spacing": 0.7},
         "hand": {"amplitude": 1.2},
+        "interlace": {"ribbon": 3.5, "gap": 1},
+        "coil": {"size": 6, "period": 4.5},
         "frame": {"shape": 2, "margin": 5, "draw": True},
     },
 }
@@ -188,6 +190,14 @@ def modifier_job(mid: str) -> Job:
             ctx.gray = small_sheet().gray
             ys = np.arange(2.0, SMALL_SHEET[1], 2.2)
             lines = [np.array([1j * y, SMALL_SHEET[0] + 1j * y]) for y in ys]
+        if mod.split is not None:  # one ink here: a pen shows as a wider stroke than the last
+            pens = mod.split(lines, values, ctx).values()
+            thick = MODIFIERS["bold"]
+            out: list[Line] = []
+            for k, mine in enumerate(pens):
+                bold = clamp_values(thick.params, {"spacing": 0.6, "passes": 1 + 3 * k})
+                out += thick.apply(mine, bold, ctx)
+            return out, (0.0, 0.0, *SMALL_SHEET)
         return mod.apply(lines, values, ctx), (0.0, 0.0, *SMALL_SHEET)
 
     return run

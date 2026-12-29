@@ -58,6 +58,24 @@ export function followsImage(c: Couche): boolean {
   return c.modifiers.some((m) => m.id === FOLLOW)
 }
 
+export const PENS = 'pens' // the modifier that shares a couche's lines out between pens
+
+/** Whether a couche's lines go to the pens of a modifier, not to its own. */
+export function sharesPens(c: Couche): boolean {
+  return c.modifiers.some((m) => m.id === PENS)
+}
+
+/** A couche with one output layer replaced by another: its pen, and those of its modifiers. */
+export function withLayer(c: Couche, from: number, to: number): Couche {
+  const swap = (id: number) => (id === from ? to : id)
+  const modifiers = c.modifiers.map((m) =>
+    m.id === PENS && m.params.pens !== undefined
+      ? { ...m, params: { ...m.params, pens: [...new Set(String(m.params.pens).split(',').map((v) => swap(Number(v))))].join(',') } }
+      : m,
+  )
+  return { ...c, pen: swap(c.pen), modifiers }
+}
+
 /** How a couche sees the grey of its image: a Gris tracé with its own contrast and inversion. */
 export function shadeOf(c: Couche, images: Record<string, SheetImage>): Shade | null {
   const image = c.image ? images[c.image] : undefined

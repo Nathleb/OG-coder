@@ -4372,6 +4372,20 @@ h4.group-head,
 }
 
 
+/* the pens a couche is shared out between (pensField.tsx) */
+.pens-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 10px;
+}
+
+.pens-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
 /* terms explained on hover (tips.tsx) */
 [data-tip] {
   cursor: help;

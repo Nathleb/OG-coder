@@ -24,8 +24,7 @@ import {
   traceSummary,
   uid,
   usedImages,
-  followsImage,
-} from './couches'
+  followsImage, PENS, sharesPens } from './couches'
 import { DiceButton, NumberField, SeedField, Segmented } from './fields'
 import { MoreMenu } from './floating'
 import { PenPicker, PenSwatch } from './penPicker'
@@ -37,6 +36,7 @@ import { ImageBlock } from './imageBlock'
 import { unlocked } from './chance'
 import { drawMotif } from './motif'
 import { somePens } from './penBox'
+import { PensField } from './pensField'
 import { MotifEditor } from './motifEditor'
 import { SurfaceField } from './surfaceField'
 import { DrawAllButton, GeneratorFields, TraceEditor } from './trace'
@@ -302,12 +302,14 @@ export function CompositionEditor(props: {
           className="icon row-pen"
           onClick={(e) => {
             e.stopPropagation()
-            setPenPicking({ anchor: e.currentTarget, uid: c.uid })
+            if (!sharesPens(c)) return setPenPicking({ anchor: e.currentTarget, uid: c.uid })
+            props.onSelect(c.uid)
+            setOpenModifier(c.modifiers.findIndex((m) => m.id === PENS))
           }}
-          title={`Stylo : ${c.pen > 0 ? props.pens[c.pen]?.name || `calque ${c.pen}` : 'ceux de l’effet'}. Cliquer pour en changer`}
+          title={`Stylo : ${sharesPens(c) ? 'ceux de son dégradé' : c.pen > 0 ? props.pens[c.pen]?.name || `calque ${c.pen}` : 'ceux de l’effet'}. Cliquer pour en changer`}
           aria-label={`Stylo de la couche ${titleOf(c)}`}
         >
-          {c.pen > 0 ? <PenSwatch color={penColor(c.pen, props.pens, c)} width={props.pens[c.pen]?.width} /> : <PenSwatch own />}
+          {c.pen > 0 && !sharesPens(c) ? <PenSwatch color={penColor(c.pen, props.pens, c)} width={props.pens[c.pen]?.width} /> : <PenSwatch own />}
         </button>
         {c.effect.id === DRAWING ? <span className="mini thumb own-lines" aria-hidden="true"><Icon name="pencil" /></span> : <Thumb thumb={coucheThumb(c, pics)} className="mini" />}
         <span className="row-text">
@@ -500,7 +502,14 @@ export function CompositionEditor(props: {
           small
           onClose={() => setPicking(null)}
           onPick={(id) => {
-            const next = { ...couche, modifiers: [...couche.modifiers, { id, params: {} }] }
+            const params: Couche['effect']['params'] = {}
+            if (id === PENS) {
+              // the couche's own pen first, then others of the box
+              const own = props.pens[couche.pen]?.box
+              const others = somePens(props.box, props.box.length).filter((b) => b !== own)
+              params.pens = props.onInks([...(own ? [own] : []), ...others].slice(0, 3)).join(',')
+            }
+            const next = { ...couche, modifiers: [...couche.modifiers, { id, params }] }
             // one that follows an image takes the one on the sheet
             if (followsImage(next)) next.image = couche.image ?? Object.keys(images)[0] ?? null
             update(next)
@@ -650,15 +659,15 @@ function CoucheInspector(props: {
         <button
           type="button"
           className="pen-button"
-          onClick={(e) => props.onOpenPen(e.currentTarget)}
+          onClick={(e) => (sharesPens(c) ? props.onOpenModifier(c.modifiers.findIndex((m) => m.id === PENS)) : props.onOpenPen(e.currentTarget))}
           title="Le stylo de ses traits, pris dans votre boîte. Les couches du même stylo sont tracées ensemble, un changement de stylo entre deux stylos."
         >
-          {c.pen > 0 ? (
+          {c.pen > 0 && !sharesPens(c) ? (
             <PenSwatch color={penColor(c.pen, props.pens, c)} width={pen?.width} />
           ) : (
             <PenSwatch own />
           )}
-          <span className="pen-name">{c.pen > 0 ? pen?.name || `Calque ${c.pen}` : 'Stylos de l’effet'}</span>
+          <span className="pen-name">{sharesPens(c) ? 'Dégradé de stylos' : c.pen > 0 ? pen?.name || `Calque ${c.pen}` : 'Stylos de l’effet'}</span>
           <span className="chevron" aria-hidden="true" />
         </button>
       </div>
@@ -879,7 +888,11 @@ function CoucheInspector(props: {
                 <DrawAllButton
                   params={openedSpec.params}
                   locks={opened.locks}
-                  onDraw={(drawn) => setModifier(open, { ...opened, params: { ...opened.params, ...drawn } })}
+                  onDraw={(drawn) => {
+                    const params = { ...opened.params, ...drawn }
+                    if (opened.id === PENS && !opened.locks?.includes('pens')) params.pens = props.onInks(somePens(props.box, 3)).join(',')
+                    setModifier(open, { ...opened, params })
+                  }}
                 />
               )}
               <button
@@ -932,6 +945,26 @@ function CoucheInspector(props: {
                 onChange={(name, v) => setModifier(open, { ...opened, params: { ...opened.params, [name]: v } })}
                 locks={opened.locks}
                 onLocks={(locks) => setModifier(open, { ...opened, locks })}
+                editors={Object.fromEntries(
+                  openedSpec.params
+                    .filter((p) => p.editor === 'pens')
+                    .map((p) => [
+                      p.name,
+                      (tools: ReactNode) => (
+                        <PensField
+                          label={p.label}
+                          help={p.help}
+                          value={String(opened.params[p.name] ?? p.default)}
+                          pens={props.pens}
+                          box={props.box}
+                          onBox={props.onBox}
+                          onInks={props.onInks}
+                          onChange={(v) => setModifier(open, { ...opened, params: { ...opened.params, [p.name]: v } })}
+                          tools={tools}
+                        />
+                      ),
+                    ]),
+                )}
               />
             </>
           )}

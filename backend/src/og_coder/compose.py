@@ -236,13 +236,18 @@ def _shape(
     ctx = ModContext(width, height, rng, drawn.gray)
     mods = [MODIFIERS[m.id] for m in couche.modifiers if m.id in MODIFIERS]
     layers = drawn.layers
+    shared = False  # between the pens of a modifier, not the couche's nor the effect's
     for step in couche.modifiers:
         mod = MODIFIERS.get(step.id)
         if mod is None:
             continue
         values = clamp_values(mod.params, step.params)
         tick()  # a modifier may take a while on a dense couche
-        layers = {k: mod.apply(v, values, ctx) for k, v in layers.items()}
+        if mod.split is not None:  # the pens of the couche are now those of the modifier
+            layers = mod.split([ln for v in layers.values() for ln in v], values, ctx)
+            shared = True
+        else:
+            layers = {k: mod.apply(v, values, ctx) for k, v in layers.items()}
     pivot = complex(width / 2, height / 2) if drawn.pivot is None else drawn.pivot
     place = couche.transform(pivot)
     whole = layers  # the retouches take ink off, never surface
@@ -252,7 +257,9 @@ def _shape(
     layers = _moved(layers, place)
     names: dict[int, str] = {}
     pens: dict[int, LayerPen] = {}
-    if couche.pen:
+    if shared:
+        names = {k: f"Calque {k}" for k in layers}
+    elif couche.pen:
         layers = {couche.pen: [ln for lines in layers.values() for ln in lines]}
         names[couche.pen] = couche.name or f"Calque {couche.pen}"
     else:
@@ -265,8 +272,9 @@ def _shape(
             if k in drawn.pens:
                 pens[k] = drawn.pens[k]
     colors: dict[int, str] = {}
-    for k, color in drawn.colors.items():
-        colors.setdefault(couche.pen or k, color)
+    if not shared:
+        for k, color in drawn.colors.items():
+            colors.setdefault(couche.pen or k, color)
     mask = None
     if couche.mode != "draw":
         tick()

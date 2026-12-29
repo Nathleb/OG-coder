@@ -95,6 +95,11 @@
   "bold",
   "negative",
   "coordinates",
+  "echo",
+  "interlace",
+  "coil",
+  "fade",
+  "pens",
   "fill",
   "frame"
  ],

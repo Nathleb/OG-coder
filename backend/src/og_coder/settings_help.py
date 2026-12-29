@@ -347,6 +347,39 @@ HELP: dict[str, str] = {
     "frame.margin": "Distance entre le cadre et le bord de la feuille. Négatif : il en sort.",
     "Garder le dehors": "Garde ce qui est hors du cadre au lieu de ce qui est dedans.",
     "Tracer le cadre": "Dessine aussi le bord du cadre.",
+    # --- modifiers of whole strokes ---
+    "echo.way": "De quel côté du bord les échos s'ajoutent. L'intérieur ne vaut que pour les "
+    "formes fermées.",
+    "echo.count": "Combien de fois le bord est répété.",
+    "echo.spacing": "Distance entre le bord et le premier écho, puis entre deux échos.",
+    "echo.grow": "L'écart multiplié à chaque écho. 1 : réguliers ; au-dessus : de plus en plus "
+    "espacés ; en dessous : de plus en plus serrés.",
+    "echo.rounded": "Sans lui, les angles vifs restent vifs d'un écho à l'autre.",
+    "echo.keep": "Trace aussi le dessin de départ, avec ses échos.",
+    "interlace.gap": "Vide laissé de chaque côté du trait qui passe dessus.",
+    "interlace.ribbon": "À 0, un simple trait. Au-dessus, chaque trait devient un ruban de cette "
+    "largeur, tracé par ses deux bords.",
+    "interlace.flip": "Ce qui passait dessus passe dessous, et l'inverse.",
+    "coil.style": "Ce qui remplace le trait.",
+    "coil.size": "Largeur des boucles ou des vagues, en travers du trait.",
+    "coil.period": "Longueur de trait pour une boucle ou une vague. Plus petit : plus serré, plus "
+    "long à tracer.",
+    "coil.thin": "Les boucles commencent et finissent petites.",
+    "coil.keep": "Trace aussi le trait de départ, au milieu.",
+    "fade.way": "Vers où le dessin disparaît.",
+    "fade.angle": "Le côté qui disparaît. 0 : la droite ; 90 : le haut ; 180 : la gauche.",
+    "fade.begin": "Où l'effacement commence, en part du dessin. Avant, tout est gardé.",
+    "fade.end": "Où il ne reste plus rien. Au-delà de 100 : le bord garde quelques traits.",
+    "fade.piece": "Longueur des morceaux effacés. Petit : une poussière ; grand : des traits "
+    "entiers.",
+    "pens.pens": "Les stylos du dégradé, dans l'ordre. Ils viennent de votre boîte.",
+    "pens.way": "Ce qui décide du stylo d'un trait : sa place, son ordre, sa longueur ou le "
+    "hasard.",
+    "pens.angle": "D'où part le dégradé. 0 : de gauche à droite ; 90 : de bas en haut.",
+    "pens.blend": "Des traits passent au stylo voisin, pour adoucir la limite. 0 : une limite "
+    "nette.",
+    "pens.cut": "Un trait à cheval sur deux stylos est coupé à la limite. Sans lui, il garde un "
+    "seul stylo.",
 }
 
 

@@ -61,8 +61,7 @@ import {
   usedImages,
   uid,
   withMerged,
-  withSeparated,
-} from './couches'
+  withSeparated, sharesPens, withLayer } from './couches'
 import { NotebookPanel } from './notebook'
 import type { ZoneTools } from './zone'
 import { DEFAULT_BRUSH, retouched, type Brush } from './retouch'
@@ -743,8 +742,8 @@ export default function App() {
     const pen = box.find((p) => p.id === pick)
     if (!pen) return
     const other = Object.entries(pens).find(([id, p]) => p.box === pen.id && Number(id) !== layer)
-    const moved = sheetCouches.some((c) => c.pen === layer) && other
-    if (moved) setLayers(sheetCouches.map((c) => (c.pen === layer ? { ...c, pen: Number(other[0]) } : c)))
+    const swapped = other ? sheetCouches.map((c) => withLayer(c, layer, Number(other[0]))) : []
+    if (swapped.some((c, i) => JSON.stringify(c) !== JSON.stringify(sheetCouches[i]))) setLayers(swapped)
     else setPens({ ...pens, [layer]: { ...pens[layer], ...penCopy(pen) } })
   }
   /** CMP-12: the output layers of these pens of the box, for the elements of a pattern. */
@@ -928,7 +927,7 @@ export default function App() {
   /** The pens of couches drawn again: others of the box, but for the layers of those kept. */
   const chancePens = (before: Couche[]) => {
     const kept = before.filter(keptByChance)
-    if (kept.some((c) => !c.pen)) return pens // it draws on layers of its own, which are not known
+    if (kept.some((c) => !c.pen || sharesPens(c))) return pens // it draws on layers of its own, which are not known
     return withPens(Object.fromEntries(kept.filter((c) => pens[c.pen]).map((c) => [c.pen, pens[c.pen]])), CHANCE_LAYERS, shuffled(box))
   }
   const reroll = async (settingsOnly: boolean) => {
