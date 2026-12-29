@@ -91,8 +91,8 @@ Un calque correspond à un stylo et à un passage de la machine. Le stylo choisi
 
 ### Papier
 
-- **PAP-1** Formats proposés : A4 paysage (297 × 210), A5, carré 200 × 200, et format libre. L'orientation et les marges sont réglables.
-- **PAP-2** Le format choisi ne peut pas dépasser la zone utile du profil machine.
+- **PAP-1** Formats proposés dans Mise en page : toute la zone utile de la machine (par défaut), A2 à A7, B3 à B6, carré 200 × 200, et format libre, en paysage ou en portrait. Le papier se pose dans le coin en bas à gauche de la zone utile, au point zéro ; le dessin, les marges et la validation du G-code s'y tiennent. Le format s'enregistre avec le projet ; un préréglage ne le change pas.
+- **PAP-2** Un format plus grand que la zone utile du profil machine ne peut pas être choisi, ni dans le sens où il dépasse ; s'il dépasse après un changement de machine, le calcul et l'export sont refusés avec un message.
 
 ## Générateurs de tracés
 
