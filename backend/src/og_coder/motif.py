@@ -134,6 +134,9 @@ def _rows(poly: BaseGeometry, pitch: float, angle: float, woven: bool) -> list[L
         y = y0 + (k + 0.5) * step
         if woven:
             x = np.linspace(x0, x1, max(3, int((x1 - x0) / (step * 0.25))))
+            # only where the shape is at this height: a slanted band is far wider than its rows
+            near = shapely.clip_by_rect(flat, x0, y - step, x1, y + step).bounds
+            x = x[(x >= near[0] - step) & (x <= near[2] + step)]
             row = x + 1j * (y + 0.42 * step * np.cos(math.pi * x / step) * (-1) ** k)
         else:
             row = np.array([x0 + 1j * y, x1 + 1j * y])
@@ -236,14 +239,25 @@ class _Place:
         return np.asarray(z + self.centre)
 
 
-def _hide(lines: list[Line], cover: BaseGeometry) -> list[Line]:
-    if not lines or cover.is_empty:
+def _hide(lines: list[Line], covers: list[BaseGeometry]) -> list[Line]:
+    """The lines outside the covers. Each is cut by the covers it meets only: by all of them
+    together, a sheet of small copies took ten seconds."""
+    if not lines:
         return lines
-    shapely.prepare(cover)
     geoms = np.array([shapely.LineString(_xy(ln)) for ln in lines])
-    touched = shapely.intersects(cover, geoms)
-    out = [ln for ln, t in zip(lines, touched, strict=True) if not t]
-    cut = shapely.difference(geoms[touched], cover)
+    met: dict[int, list[int]] = {}
+    pairs = shapely.STRtree(covers).query(geoms, predicate="intersects")
+    for line, cover in pairs.T.tolist():
+        met.setdefault(line, []).append(cover)
+    out = [ln for k, ln in enumerate(lines) if k not in met]
+    unions: dict[tuple[int, ...], BaseGeometry] = {}  # the lines of one copy meet the same ones
+    over = []
+    for found in met.values():
+        key = tuple(sorted(found))
+        if key not in unions:
+            unions[key] = shapely.union_all([covers[c] for c in key])
+        over.append(unions[key])
+    cut = shapely.difference(geoms[list(met)], np.array(over))
     for part in shapely.get_parts(shapely.get_parts(cut)):
         if isinstance(part, shapely.LineString) and part.length > 1e-6:
             out.append(shapely.get_coordinates(part) @ np.array([1, 1j]))
@@ -306,8 +320,7 @@ def _motif(sheet: Sheet, p: P, rng: np.random.Generator) -> None:
                     if e.covers:
                         cover.append(_polygon(put(ring)))
         if cover:
-            over = shapely.union_all(cover)
-            drawn = [(ink, _hide(below, over)) for ink, below in drawn]
+            drawn = [(ink, _hide(below, cover)) for ink, below in drawn]
         drawn.append((e.ink, lines))
     for ink, lines in drawn:
         sheet.layer(ink, name=f"Encre {ink}")
