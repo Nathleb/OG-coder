@@ -1,9 +1,9 @@
 // The settings of a technique, built from what it declares, and the zone and techniques of
 // a Gris tracé couche (CMP-6): a band of grey or a colour of the image, and one or more
 // techniques, each with all its settings.
-import { useState, type ComponentProps } from 'react'
+import { Fragment, useState, type ComponentProps, type ReactNode } from 'react'
 import type { GeneratorChoice, GeneratorSpec, ParamSpec, ParamValue, Trace } from './api'
-import { drawAll, drawValue, toggled } from './chance'
+import { acts, drawAll, drawValue, toggled } from './chance'
 import { defaults } from './couches'
 import { ChanceTools, Check, ChoiceField, DiceButton, NumberField, TextField } from './fields'
 import { Thumb } from './picker'
@@ -22,6 +22,7 @@ export function GeneratorFields(props: {
   mmPerPx: number | null
   locks?: string[]
   onLocks?: (locks: string[]) => void
+  editors?: Record<string, (tools: ReactNode) => ReactNode> // in place of the fields of some settings; given the lock and dice
 }) {
   const { onLocks } = props
   const tools = (p: ParamSpec) =>
@@ -94,20 +95,32 @@ export function GeneratorFields(props: {
       />
     )
   }
-  return <>{props.spec.params.map(field)}</>
+  const { params } = props.spec
+  const seen = params.filter((p) => acts(p, props.values, params))
+  return (
+    <>
+      {seen.map((p, i) => (
+        <Fragment key={p.name}>
+          {p.group && p.group !== seen[i - 1]?.group && <h4 className="group-head">{p.group}</h4>}
+          {props.editors?.[p.name]?.(tools(p)) ?? field(p)}
+        </Fragment>
+      ))}
+    </>
+  )
 }
 
 /** The dice of a block of settings: each one not locked drawn anywhere in its range. */
 export function DrawAllButton(props: {
   params: ParamSpec[]
   locks?: string[]
+  values?: Record<string, ParamValue>
   onDraw: (drawn: Record<string, ParamValue>) => void
 }) {
   return (
     <DiceButton
       className="icon dice"
       label="Tirer au hasard les réglages non verrouillés"
-      onClick={() => props.onDraw(drawAll(props.params, props.locks))}
+      onClick={() => props.onDraw(drawAll(props.params, props.locks, props.values))}
     />
   )
 }

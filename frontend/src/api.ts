@@ -87,6 +87,9 @@ export interface ParamSpec {
   unit: string
   help: string
   choices?: string[] | null // named values of an int parameter, from min
+  when?: Record<string, number[]> | null // shown only when these other settings have one of these values
+  group?: string // the heading it is under
+  editor?: string // a text edited by a tool of the interface ('motif')
 }
 
 export interface GeneratorSpec {
@@ -219,6 +222,7 @@ export interface EffectSpec {
   category: string
   description: string
   params: ParamSpec[]
+  inks?: boolean // draws with several inks, a layer each
 }
 
 export interface CompositionExample {
@@ -230,7 +234,6 @@ export interface CompositionExample {
 export interface EffectCatalogue {
   effects: EffectSpec[]
   modifiers: EffectSpec[]
-  examples: CompositionExample[]
 }
 
 export interface MachineProfile {

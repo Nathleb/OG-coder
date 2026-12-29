@@ -10,8 +10,7 @@
 - effects/<id>.png: each built-in effect of the workshop at its defaults on a smaller sheet;
   the effects that follow a grey use their computed pattern;
 - modifiers/<id>.png: each modifier at its defaults on a reference drawing;
-- examples/<index>.png: each ready-made composition, through the composition of a sketch
-  document; index.json lists their names in order.
+index.json lists the ids of each category.
 
 `OVERRIDES` holds the few settings changed so that a picture stays readable at its size.
 """
@@ -25,7 +24,6 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable
-from importlib import resources
 from pathlib import Path
 
 import numpy as np
@@ -33,21 +31,22 @@ from PIL import Image
 from skimage import data
 
 from og_coder.assets import AssetStore
-from og_coder.compose import EXAMPLES, Couche, SheetImage, image_couche
+from og_coder.compose import SheetImage, image_couche
 from og_coder.documents import Document, GeneratorChoice
 from og_coder.effects import EFFECTS
 from og_coder.generators import ParamValue, clamp_values
 from og_coder.image import ImageParams
 from og_coder.model import Line
-from og_coder.modifiers import MODIFIERS, ModContext
+from og_coder.modifiers import FOLLOW, MODIFIERS, ModContext
 from og_coder.progress import time_limit
 from og_coder.sketch import Sheet
+from og_coder.surfaces import SOLID, SURFACES
 from og_coder.techniques import GENERATORS
 from og_coder.thumbs import SIZE, STROKE, Frame, drawing_lines, render_lines, to_png
 from og_coder.traces import Trace
 
 OUT = Path(__file__).resolve().parents[2] / "frontend" / "public" / "thumbs"
-SHEET = (300.0, 210.0)  # the default machine profile: the examples are made for it
+SHEET = (300.0, 210.0)  # the default machine profile
 SMALL_SHEET = (150.0, 105.0)  # effects and modifiers: their settings in mm read larger
 LIMIT_S = 90.0  # per picture
 SLOW_S = 20.0
@@ -59,6 +58,20 @@ PORTRAIT_CROP = (70, 0, 390, 226)  # left, top, right, bottom, px of the 512 px 
 PORTRAIT = ImageParams(resolution=400, contrast=15, brightness=8)
 
 # settings changed so that the picture reads at 240 x 170 px
+MOTIF_TILE = [
+    {"shape": "band_h", "y": 0, "h": 14, "fill": "hatch", "fill_angle": 60, "pitch": 2.5},
+    {"shape": "star", "w": 62, "h": 70, "fill": "nested", "pitch": 2.2},
+    {
+        "shape": "round",
+        "x": 0,
+        "y": 0,
+        "w": 32,
+        "h": 36,
+        "fill": "cross",
+        "pitch": 2.5,
+        "covers": True,
+    },
+]
 OVERRIDES: dict[str, dict[str, dict[str, ParamValue]]] = {
     "techniques": {
         "hatching": {"spacing": 4},
@@ -75,6 +88,9 @@ OVERRIDES: dict[str, dict[str, dict[str, ParamValue]]] = {
         "ascii": {"cell": 6, "field": 5},
         "pattern": {"kind": 8},
         "zones": {"rings": 4, "field_scale": 50, "field_contrast": 2.5},
+        "solid": {"across": 48, "along": 12},
+        "motif": {"margin": 0, "tile_w": 40, "tile_h": 35, "elements": json.dumps(MOTIF_TILE)},
+        "thread_picture": {"margin": 0, "threads": 1200},
         "buddhabrot": {"style": 5},
     },
     "modifiers": {
@@ -87,6 +103,9 @@ OVERRIDES: dict[str, dict[str, dict[str, ParamValue]]] = {
 
 # image settings changed for one technique, over PORTRAIT: a whiter background, say
 IMAGE_OVERRIDES: dict[str, dict[str, float]] = {"hatching": {"brightness": 20, "contrast": 30}}
+
+# effects whose picture is the image they follow
+ON_PORTRAIT = ("thread_picture",)
 
 Job = Callable[[], tuple[list[Line], Frame]]
 
@@ -114,12 +133,28 @@ def technique_job(tid: str) -> Job:
     return run
 
 
+def small_sheet() -> Sheet:
+    """The small sheet with the portrait over all of it."""
+    gray = np.asarray(Image.open(io.BytesIO(portrait())).convert("L"), dtype=np.float32) / 255
+    return Sheet(*SMALL_SHEET, gray, (0.0, 0.0, *SMALL_SHEET))
+
+
 def effect_job(eid: str) -> Job:
     def run() -> tuple[list[Line], Frame]:
         effect = EFFECTS[eid]
-        sheet = Sheet(*SMALL_SHEET)
+        sheet = small_sheet() if eid in ON_PORTRAIT else Sheet(*SMALL_SHEET)
         values = clamp_values(effect.params, OVERRIDES["effects"].get(eid, {}))
         effect.draw(sheet, values, np.random.default_rng(1))
+        return drawing_lines(sheet.drawing()), (0.0, 0.0, *SMALL_SHEET)
+
+    return run
+
+
+def surface_job(kind: int) -> Job:
+    def run() -> tuple[list[Line], Frame]:
+        sheet = Sheet(*SMALL_SHEET)
+        given = {"kind": kind, "across": 48, "along": 12, "margin": 5}
+        SOLID.draw(sheet, clamp_values(SOLID.params, given), np.random.default_rng(1))
         return drawing_lines(sheet.drawing()), (0.0, 0.0, *SMALL_SHEET)
 
     return run
@@ -148,33 +183,12 @@ def modifier_job(mid: str) -> Job:
         mod = MODIFIERS[mid]
         values = clamp_values(mod.params, OVERRIDES["modifiers"].get(mid, {}))
         ctx = ModContext(*SMALL_SHEET, np.random.default_rng(1))
-        return mod.apply(reference_drawing(), values, ctx), (0.0, 0.0, *SMALL_SHEET)
-
-    return run
-
-
-def gallery_code(name: str) -> bytes:
-    item = resources.files("og_coder") / "sketches" / name
-    if not item.is_file():
-        raise KeyError(name)
-    return item.read_bytes()
-
-
-def example_job(index: int) -> Job:
-    def run() -> tuple[list[Line], Frame]:
-        example = EXAMPLES[index]
-        couches = [Couche.model_validate(c.model_dump()) for c in example.couches]
-        for couche in couches:
-            if couche.effect.id == "text_wall":
-                couche.image = "image"  # it follows an image: the portrait
-        doc = Document("composition", "sheet", STORE)
-        src = doc.source(
-            SHEET,
-            images={"image": SheetImage(asset=PORTRAIT_FILE.id)},
-            composition=couches,
-            sketch_code=gallery_code,
-        )
-        return drawing_lines(src.drawing), (0.0, 0.0, *SHEET)
+        lines = reference_drawing()
+        if mid == FOLLOW:  # plain lines that show the portrait
+            ctx.gray = small_sheet().gray
+            ys = np.arange(2.0, SMALL_SHEET[1], 2.2)
+            lines = [np.array([1j * y, SMALL_SHEET[0] + 1j * y]) for y in ys]
+        return mod.apply(lines, values, ctx), (0.0, 0.0, *SMALL_SHEET)
 
     return run
 
@@ -187,8 +201,8 @@ def jobs() -> dict[str, Job]:
         out[f"effects/{eid}"] = effect_job(eid)
     for mid in MODIFIERS:
         out[f"modifiers/{mid}"] = modifier_job(mid)
-    for index in range(len(EXAMPLES)):
-        out[f"examples/{index}"] = example_job(index)
+    for kind in range(1, len(SURFACES) + 1):
+        out[f"surfaces/{kind}"] = surface_job(kind)
     return out
 
 
@@ -198,7 +212,7 @@ def write_index() -> None:
         "techniques": list(GENERATORS),
         "effects": list(EFFECTS),
         "modifiers": list(MODIFIERS),
-        "examples": [e.name for e in EXAMPLES],  # examples/<position>.png
+        "surfaces": [str(k + 1) for k in range(len(SURFACES))],  # of the 3-D surface effect
     }
     (OUT / "index.json").write_text(json.dumps(index, ensure_ascii=False, indent=1) + "\n")
 

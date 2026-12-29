@@ -23,6 +23,7 @@ from .glyphs import FONT_LABELS, font_name, glyph, text_line, wrap
 from .grids import GRIDS, draw_grid
 from .lineops import Raster, clip, contours, grid_region, hatch
 from .model import Line
+from .motif import MOTIF
 from .nature import NATURE
 from .nature import QUICK as NATURE_QUICK
 from .progress import stop_flag
@@ -30,6 +31,8 @@ from .shading import field_from, field_params, sampled
 from .simulations import gray_scott, grow, orbit, orbit_density, pack_circles
 from .sketch import STYLES, Sheet, param, shader_style
 from .slices import CUTS, draw_slices
+from .surfaces import QUICK as SOLID_QUICK
+from .surfaces import SOLID
 from .techniques import GENERATORS
 from .textiles import TEXTILES
 from .traces import Trace, style_technique
@@ -1508,8 +1511,10 @@ EFFECTS: dict[str, Effect] = {
         *CHAOS,
         *CURVES,
         *NATURE,
+        MOTIF,
         *TEXTILES,
         *WIRES,
+        SOLID,
     ]
 }
 
@@ -1535,6 +1540,7 @@ QUICK: dict[str, dict[str, ParamValue]] = {
     **CURVES_QUICK,
     **NATURE_QUICK,
     **WIRES_QUICK,
+    **SOLID_QUICK,
 }
 
 

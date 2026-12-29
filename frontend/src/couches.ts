@@ -7,6 +7,7 @@ export const SKETCH_PREFIX = 'sketch:' // another sketch of the folder
 export const FIELD = 'field' // the Gris tracé effect
 export const DRAWING = 'drawing' // the lines of a file, or made by hand
 export const IMAGE_SOURCE = 1 // the grey source that is the couche's image
+export const FOLLOW = 'follow' // the modifier that makes any effect follow the couche's image
 const LEVELS = 'levels'
 
 export function defaults(spec: GeneratorSpec): GeneratorChoice {
@@ -50,6 +51,11 @@ export function readsImage(effect: { id: string; params: Couche['effect']['param
   if (effect.id === SELF || effect.id.startsWith(SKETCH_PREFIX)) return true
   const source = spec?.params.find((p) => p.name === 'field')
   return source !== undefined && Number(effect.params.field ?? source.default) === IMAGE_SOURCE
+}
+
+/** Whether a modifier of a couche follows its image. */
+export function followsImage(c: Couche): boolean {
+  return c.modifiers.some((m) => m.id === FOLLOW)
 }
 
 /** How a couche sees the grey of its image: a Gris tracé with its own contrast and inversion. */

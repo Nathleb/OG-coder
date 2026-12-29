@@ -3,16 +3,15 @@
 // The sketches of the user's folder have dynamic ones: api.sketches.thumbnailUrl.
 import { useEffect, useState } from 'react'
 
-export type ThumbCategory = 'techniques' | 'effects' | 'modifiers' | 'examples'
+export type ThumbCategory = 'techniques' | 'effects' | 'modifiers' | 'surfaces'
 
-/** thumbs/index.json: the ids per category; examples are listed by name, their file is
- * their position in the list. */
+/** thumbs/index.json: the ids per category. */
 export interface ThumbIndex {
   size: [number, number]
   techniques: string[]
   effects: string[]
   modifiers: string[]
-  examples: string[]
+  surfaces: string[] // of the 3-D surface effect, by the value of its setting
 }
 
 const BASE = `${import.meta.env.BASE_URL}thumbs`
@@ -39,11 +38,7 @@ export function loadThumbIndex(): Promise<ThumbIndex | null> {
 
 /** The id of the thumbnail of an item, or null when it has none. */
 export function thumbId(idx: ThumbIndex, category: ThumbCategory, item: string): string | null {
-  if (category === 'examples') {
-    const position = idx.examples.indexOf(item)
-    return position < 0 ? null : String(position)
-  }
-  return idx[category].includes(item) ? item : null
+  return idx[category]?.includes(item) ? item : null
 }
 
 /** The thumbnail index, once loaded; null until then or when there is none. */

@@ -27,6 +27,7 @@ class EffectSpec(BaseModel):
     category: str
     description: str
     params: list[ParamSpec]
+    inks: bool = False  # it draws with several inks, a layer each
 
 
 @dataclass(frozen=True)
@@ -37,6 +38,7 @@ class Effect:
     description: str
     params: list[ParamSpec]
     draw: Draw
+    inks: bool = False
 
     @property
     def spec(self) -> EffectSpec:
@@ -46,6 +48,7 @@ class Effect:
             category=self.category,
             description=self.description,
             params=self.params,
+            inks=self.inks,
         )
 
 

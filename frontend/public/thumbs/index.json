@@ -71,12 +71,15 @@
   "phyllotaxis",
   "ridges",
   "topography",
+  "motif",
   "patchwork",
   "tartan",
   "web",
+  "thread_picture",
   "solid"
  ],
  "modifiers": [
+  "follow",
   "warp",
   "swirl",
   "waves",
@@ -95,18 +98,19 @@
   "fill",
   "frame"
  ],
- "examples": [
-  "Lettres de corail",
-  "Étoile sur moiré",
-  "Rosace de Truchet",
-  "Cible 10 PRINT",
-  "Tissage",
-  "Ramifications dans un cercle",
-  "Bulles sur la houle",
-  "Spirale de mots dans un cœur",
-  "Attracteur tourbillonnant",
-  "Mondrian à main levée",
-  "Labyrinthe polaire",
-  "Portrait typographique"
+ "surfaces": [
+  "1",
+  "2",
+  "3",
+  "4",
+  "5",
+  "6",
+  "7",
+  "8",
+  "9",
+  "10",
+  "11",
+  "12",
+  "13"
  ]
 }

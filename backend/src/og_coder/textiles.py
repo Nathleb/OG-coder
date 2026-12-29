@@ -124,6 +124,7 @@ PATCHWORK = Effect(
         margin_param(),
     ],
     _patchwork,
+    inks=True,
 )
 
 
@@ -226,6 +227,7 @@ TARTAN = Effect(
         margin_param(),
     ],
     _tartan,
+    inks=True,
 )
 
 TEXTILES = [PATCHWORK, TARTAN]

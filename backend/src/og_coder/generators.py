@@ -39,6 +39,11 @@ class ParamSpec(BaseModel):
     help: str = ""
     # an int parameter may name its values: choices[0] is min, choices[1] is min + 1, ...
     choices: list[str] | None = None
+    # shown only when each of these other settings has one of these values: the settings of
+    # one surface among several, say
+    when: dict[str, list[int]] | None = None
+    group: str = ""  # the heading it is under, for an effect with many settings
+    editor: str = ""  # a text edited by a tool of the interface, not typed ("motif")
 
 
 class GeneratorChoice(BaseModel):

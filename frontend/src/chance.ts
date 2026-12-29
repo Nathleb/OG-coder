@@ -13,6 +13,14 @@ function decimals(step: number): number {
   return text.includes('.') ? text.length - text.indexOf('.') - 1 : 0
 }
 
+/** Whether a setting acts, given the others: one surface of an effect has settings that
+ * another does not. */
+export function acts(p: ParamSpec, values: Record<string, ParamValue>, all: ParamSpec[]): boolean {
+  return Object.entries(p.when ?? {}).every(([name, wanted]) =>
+    wanted.includes(Number(values[name] ?? all.find((q) => q.name === name)?.default)),
+  )
+}
+
 /** A value of the setting drawn anywhere between its min and max, on its step; undefined
  * for a text, which chance leaves alone. */
 export function drawValue(p: ParamSpec): ParamValue | undefined {
@@ -32,10 +40,15 @@ export function drawValue(p: ParamSpec): ParamValue | undefined {
 }
 
 /** New values for every setting of a block that is not locked, a text or a framing. */
-export function drawAll(params: ParamSpec[], locks: string[] = []): Record<string, ParamValue> {
+export function drawAll(
+  params: ParamSpec[],
+  locks: string[] = [],
+  values: Record<string, ParamValue> = {},
+): Record<string, ParamValue> {
   const drawn: Record<string, ParamValue> = {}
   for (const p of params) {
     if (locks.includes(p.name) || FRAMING.has(p.name)) continue
+    if (!acts(p, { ...values, ...drawn }, params)) continue // of what was just drawn
     const v = drawValue(p)
     if (v !== undefined) drawn[p.name] = v
   }

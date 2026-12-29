@@ -2,7 +2,7 @@
 // draws an image, an effect, a sketch, the lines of a file or lines made by hand, goes through
 // its modifiers, and draws, covers or masks the couches below it. The outline lists the
 // couches in compact rows, the inspector under it shows the settings of the selected one.
-import { useRef, useState } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { api, sketches, type Couche, type CoucheMode, type EffectCatalogue, type EffectSpec, type GeneratorSpec, type ImageParams, type ParamSpec, type ParamValue, type BoxPen, type Pen, type SheetImage, type SketchFile, type Step, WHOLE_ZONE } from './api'
 import {
   canFreeze,
@@ -24,16 +24,18 @@ import {
   traceSummary,
   uid,
   usedImages,
+  followsImage,
 } from './couches'
 import { DiceButton, NumberField, SeedField, Segmented } from './fields'
 import { MoreMenu } from './floating'
-import { freeLayers, MAX_LAYER } from './penBox'
 import { PenPicker, PenSwatch } from './penPicker'
 import { LAYER_COLORS } from './geometry'
 import { CardPicker, Thumb, type PickItem, type ThumbSource } from './picker'
 import { firstSentence, fr } from './text'
-import { thumbId, thumbSrcSet, thumbUrl, useThumbIndex, type ThumbIndex } from './thumbs'
+import { thumbSrcSet, thumbUrl, useThumbIndex, type ThumbIndex } from './thumbs'
 import { ImageBlock } from './imageBlock'
+import { MotifEditor } from './motifEditor'
+import { SurfaceField } from './surfaceField'
 import { DrawAllButton, GeneratorFields, TraceEditor } from './trace'
 import { ZoneEditor, type ZoneTools } from './zone'
 import { Icon, type IconName } from './ui'
@@ -136,7 +138,7 @@ function item(spec: EffectSpec, thumb: ThumbSource | null, group = spec.category
 }
 
 type Picking =
-  | { kind: 'add'; anchor: HTMLElement; tab: 'effects' | 'examples' }
+  | { kind: 'add'; anchor: HTMLElement }
   | { kind: 'change'; anchor: HTMLElement }
   | { kind: 'modifier'; anchor: HTMLElement }
 
@@ -220,28 +222,11 @@ export function CompositionEditor(props: {
     },
     {
       id: 'sketches',
-      label: 'Sketches du dossier',
+      label: 'Effets codés (Python)',
       items: folder.map((e) => ({ ...item(e, effectThumb(e.id, pics), ''), line: '' })),
-      empty: 'Aucun autre sketch dans le dossier.',
+      empty: 'Aucun programme dans le dossier Sketches.',
     },
   ]
-  const exampleTab = {
-    id: 'examples',
-    label: 'Exemples',
-    items: (catalogue?.examples ?? []).map((ex, k) => {
-      const id = index ? thumbId(index, 'examples', ex.name) : String(k)
-      return {
-        id: String(k),
-        name: ex.name,
-        line: ex.description,
-        title: ex.description,
-        group: '',
-        thumb: id === null ? null : { src: thumbUrl('examples', id), srcSet: thumbSrcSet('examples', id) },
-      }
-    }),
-    empty: 'Aucun exemple.',
-  }
-
   /** A couche with this effect. What it can follow is the image of the couche, or the one
    * already on the sheet; a Gris tracé couche starts by tracing it. */
   const withEffect = (c: Couche, id: string): Couche => {
@@ -253,22 +238,14 @@ export function CompositionEditor(props: {
     }
     const effect = { id, params: {} }
     const reads = id !== SELF && !id.startsWith(SKETCH_PREFIX) && readsImage(effect, specOf(id))
-    return { ...c, effect, image: reads || c.zone ? image : null, trace: undefined, asset: null }
+    return { ...c, effect, image: reads || c.zone || followsImage(c) ? image : null, trace: undefined, asset: null }
   }
   const addCouche = (id: string) => {
-    const fresh = withEffect({ ...newCouche(id), pen: newPen(couches, couche) }, id)
+    // an effect with several inks keeps them, each on its layer
+    const pen = specOf(id)?.inks ? 0 : newPen(couches, couche)
+    const fresh = withEffect({ ...newCouche(id), pen }, id)
     set([fresh, ...couches])
     props.onSelect(fresh.uid)
-  }
-  /** CMP-4: the couches of an example, above the images and the drawings already there. */
-  const startFrom = (example: Couche[]) => {
-    const kept = couches.filter(isOwn)
-    // the pens of the example, on layers of their own when the sheet keeps couches
-    const used = kept.length ? [...props.usedLayers, ...kept.map((c) => c.pen)] : []
-    const free = freeLayers(MAX_LAYER, used)
-    const layer = (pen: number) => (kept.length ? (free[(pen || 1) - 1] ?? 0) : pen)
-    set([...example.map((c) => ({ ...c, uid: uid(), pen: layer(c.pen) })), ...kept])
-    props.onSelect('')
   }
   const visible = couches.filter((c) => c.visible)
 
@@ -406,8 +383,8 @@ export function CompositionEditor(props: {
         </button>
         <button
           type="button"
-          onClick={(e) => setPicking({ kind: 'add', anchor: e.currentTarget, tab: 'effects' })}
-          title="Ajouter un effet ou un sketch du dossier"
+          onClick={(e) => setPicking({ kind: 'add', anchor: e.currentTarget })}
+          title="Ajouter un effet, ou un dessin programmé en Python"
         >
           <Icon name="plus" /> Effet
         </button>
@@ -423,14 +400,6 @@ export function CompositionEditor(props: {
         </div>
       )}
       <div className="outline-actions">
-        <button
-          type="button"
-          className="wide"
-          onClick={(e) => setPicking({ kind: 'add', anchor: e.currentTarget, tab: 'examples' })}
-          title="Mettre une composition toute faite à la place des effets ; les images et les dessins restent (Ctrl+Z revient en arrière)"
-        >
-          Partir d’un exemple…
-        </button>
         {(couches.length === 0 || couches.some((c) => !keptByChance(c))) && (
           <DiceButton
             onClick={props.onReroll}
@@ -496,15 +465,12 @@ export function CompositionEditor(props: {
         <CardPicker
           anchor={picking.anchor}
           title={picking.kind === 'add' ? 'Ajouter une couche' : 'Changer l’effet de la couche'}
-          tabs={picking.kind === 'add' ? [...effectTabs, exampleTab] : effectTabs}
-          tab={picking.kind === 'add' ? picking.tab : couche?.effect.id.startsWith(SKETCH_PREFIX) ? 'sketches' : 'effects'}
+          tabs={effectTabs}
+          tab={picking.kind === 'change' && couche?.effect.id.startsWith(SKETCH_PREFIX) ? 'sketches' : 'effects'}
           value={picking.kind === 'change' ? couche?.effect.id : undefined}
           onClose={() => setPicking(null)}
-          onPick={(id, tab) => {
-            if (tab === 'examples') {
-              const ex = catalogue?.examples[Number(id)]
-              if (ex) startFrom(ex.couches)
-            } else if (picking.kind === 'add') {
+          onPick={(id) => {
+            if (picking.kind === 'add') {
               addCouche(id)
             } else if (couche && couche.effect.id !== id) {
               update(withEffect(couche, id))
@@ -527,7 +493,10 @@ export function CompositionEditor(props: {
           small
           onClose={() => setPicking(null)}
           onPick={(id) => {
-            update({ ...couche, modifiers: [...couche.modifiers, { id, params: {} }] })
+            const next = { ...couche, modifiers: [...couche.modifiers, { id, params: {} }] }
+            // one that follows an image takes the one on the sheet
+            if (followsImage(next)) next.image = couche.image ?? Object.keys(images)[0] ?? null
+            update(next)
             setOpenModifier(couche.modifiers.length)
           }}
         />
@@ -573,7 +542,7 @@ function CoucheInspector(props: {
     const next = { ...c, effect: { ...c.effect, params: { ...c.effect.params, [name]: v } } }
     // a grey that becomes the image takes the one on the sheet, one that no longer is leaves it
     if (name === 'field' && Number(v) === IMAGE_SOURCE) next.image = c.image ?? Object.keys(props.images)[0] ?? null
-    else if (name === 'field' && !c.trace?.color) next.image = null
+    else if (name === 'field' && !c.trace?.color && !followsImage(c)) next.image = null
     props.onChange(next)
   }
   // the dice of the effect: never the grey it follows (a framing), so no image to take
@@ -585,6 +554,7 @@ function CoucheInspector(props: {
   const drawing = c.effect.id === DRAWING
   const isSketch = c.effect.id === SELF || c.effect.id.startsWith(SKETCH_PREFIX)
   const reads = readsImage(c.effect, spec)
+  const follows = followsImage(c)
   const field = c.effect.id === FIELD
   const shade = shadeOf(c, props.images)
   const zoneProps = { couche: c.uid, shade, colors: props.colors, tools: props.zoneTools }
@@ -623,12 +593,12 @@ function CoucheInspector(props: {
         </button>
       )}
       {spec && <p className="technique-desc">{spec.description}</p>}
-      {(reads || zoned) && (
+      {(reads || zoned || follows) && (
         <ImageBlock
           couche={c}
           images={props.images}
           sharedBy={props.sharedBy}
-          required={!isSketch || zoned}
+          required={!isSketch || zoned || follows}
           onChange={props.onChange}
           onCopy={props.onImageCopy}
           onParams={props.onImage}
@@ -693,7 +663,7 @@ function CoucheInspector(props: {
         <>
           <div className="chance-head">
             <h3 className="inspector-sub">Réglages</h3>
-            <DrawAllButton params={spec.params.filter((p) => shown(c, p))} locks={c.effect.locks} onDraw={setParams} />
+            <DrawAllButton params={spec.params.filter((p) => shown(c, p))} locks={c.effect.locks} values={values} onDraw={setParams} />
           </div>
           <GeneratorFields
             spec={{ id: spec.id, name: spec.name, description: '', params: spec.params.filter((p) => shown(c, p)) }}
@@ -702,6 +672,31 @@ function CoucheInspector(props: {
             onChange={setParam}
             locks={c.effect.locks}
             onLocks={setLocks}
+            editors={Object.fromEntries([
+              ...spec.params
+                .filter((p) => p.editor === 'surface')
+                .map((p) => [
+                  p.name,
+                  (tools: ReactNode) => (
+                    <SurfaceField spec={p} value={Number(values[p.name] ?? p.default)} onChange={(v) => setParam(p.name, v)} tools={tools} />
+                  ),
+                ]),
+              ...spec.params
+                .filter((p) => p.editor === 'motif')
+                .map((p) => [
+                  p.name,
+                  () => <MotifEditor
+                    key={c.uid}
+                    value={String(values[p.name] ?? p.default)}
+                    tile={['tile_w', 'tile_h'].map((n) =>
+                      Number(values[n] ?? spec.params.find((q) => q.name === n)?.default),
+                    ) as [number, number]}
+                    pens={props.pens}
+                    onChange={(v) => setParam(p.name, v)}
+                    onStart={setParams}
+                  />,
+                ]),
+            ])}
           />
         </>
       )}
@@ -730,7 +725,7 @@ function CoucheInspector(props: {
               <button
                 type="button"
                 className="ghost"
-                onClick={() => props.onChange({ ...c, zone: null, image: reads ? c.image : null })}
+                onClick={() => props.onChange({ ...c, zone: null, image: reads || follows ? c.image : null })}
                 title="La couche trace de nouveau partout"
               >
                 Retirer la zone

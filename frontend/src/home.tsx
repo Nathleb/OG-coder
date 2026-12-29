@@ -1,9 +1,8 @@
 // The home screen, shown when no document is open: start from a file, an empty sheet or a new sketch, reopen
-// a recent project, or open a sketch of the workshop gallery or a composition example.
+// a recent project, or open a sketch of the workshop gallery.
 import { useState } from 'react'
-import { api, sketches, type CompositionExample, type ProjectInfo, type SketchFile, type SketchKind } from './api'
+import { api, sketches, type ProjectInfo, type SketchFile, type SketchKind } from './api'
 import { Thumb } from './picker'
-import { thumbId, thumbSrcSet, thumbUrl, useThumbIndex } from './thumbs'
 import { Icon, Popover } from './ui'
 
 export const CALIBRATION_SKETCH = 'mire_de_calibration.py'
@@ -40,41 +39,19 @@ function Placeholder({ seed }: { seed: string }) {
   )
 }
 
-/** The thumbnail of the random composition card: a die. */
-function DiceThumb() {
-  const dots = [
-    [38, 22],
-    [58, 42],
-    [48, 32],
-    [58, 22],
-    [38, 42],
-  ]
-  return (
-    <svg viewBox="0 0 96 64" className="card-thumb placeholder" aria-hidden="true">
-      <rect x="30" y="14" width="36" height="36" rx="7" fill="none" stroke="currentColor" strokeWidth="1.6" />
-      {dots.map(([x, y]) => (
-        <circle key={`${x}-${y}`} cx={x} cy={y} r="2.6" fill="currentColor" />
-      ))}
-    </svg>
-  )
-}
-
 export function Home(props: {
   accept: string
   projects: ProjectInfo[]
   sketchFiles: SketchFile[]
-  examples: CompositionExample[]
   onFile: (file: File) => void
   onOpenProject: (slug: string) => void
   onDeleteProject: (project: ProjectInfo) => void
   onOpenSketch: (name: string) => void
   onNewSheet: () => void
   onNewSketch: (kind: SketchKind) => void
-  onExample: (example: CompositionExample) => void
   onRandom: () => void
 }) {
   const [showAll, setShowAll] = useState(false)
-  const index = useThumbIndex()
   const recent = showAll ? props.projects : props.projects.slice(0, 8)
   const gallery = props.sketchFiles.filter((f) => f.name !== CALIBRATION_SKETCH)
   return (
@@ -100,7 +77,13 @@ export function Home(props: {
             <button onClick={props.onNewSheet} title="Une feuille où empiler des images, des effets et vos propres traits, sans code">
               <Icon name="plus" /> Feuille vide
             </button>
-            <h2>Nouveau sketch</h2>
+            <button
+              onClick={props.onRandom}
+              title="Une composition tirée au hasard parmi les effets et les modificateurs : chaque clic en tire une autre"
+            >
+              <Icon name="dice" /> Au hasard
+            </button>
+            <h2 title="Un petit programme Python qui dessine, rangé dans Documents\\OG-coder\\Sketches">Programmer un dessin</h2>
             <button onClick={() => props.onNewSketch('blank')} title="Un sketch Python qui dessine des traits">
               <Icon name="plus" /> Vide
             </button>
@@ -170,7 +153,7 @@ export function Home(props: {
         {gallery.length > 0 && (
           <section>
             <div className="home-head">
-              <h2>Galerie de l'atelier</h2>
+              <h2>Dessins programmés</h2>
             </div>
             <div className="card-grid">
               {gallery.map((f) => (
@@ -185,39 +168,6 @@ export function Home(props: {
           </section>
         )}
 
-        <section>
-            <div className="home-head">
-              <h2>Exemples de composition</h2>
-            </div>
-            <div className="card-grid">
-              <div className="card">
-                <button
-                  className="card-open"
-                  onClick={props.onRandom}
-                  title="Une composition tirée au hasard parmi les effets et les modificateurs : chaque clic en tire une autre"
-                >
-                  <DiceThumb />
-                  <strong>Au hasard</strong>
-                  <small className="muted clamp">Des couches, des effets et des modificateurs tirés au hasard.</small>
-                </button>
-              </div>
-              {props.examples.map((ex) => {
-                const id = index ? thumbId(index, 'examples', ex.name) : null
-                return (
-                <div key={ex.name} className="card">
-                  <button className="card-open" onClick={() => props.onExample(ex)} title={ex.description}>
-                    <Thumb
-                      thumb={id === null ? null : { src: thumbUrl('examples', id), srcSet: thumbSrcSet('examples', id) }}
-                      className="card-thumb"
-                    />
-                    <strong>{ex.name}</strong>
-                    <small className="muted clamp">{ex.description}</small>
-                  </button>
-                </div>
-                )
-              })}
-            </div>
-          </section>
       </div>
     </div>
   )

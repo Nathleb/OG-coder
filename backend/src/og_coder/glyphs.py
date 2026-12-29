@@ -27,7 +27,7 @@ from vpype.text import _Font
 from .model import Line
 
 # (font id, label in the interface): vpype names, then SVG fonts (files in fonts/).
-# Append only: saved settings and compose.EXAMPLES refer to fonts by their 1-based index.
+# Append only: saved settings refer to fonts by their 1-based index.
 FONTS: tuple[tuple[str, str], ...] = (
     ("futural", "Bâton"),
     ("futuram", "Bâton double"),

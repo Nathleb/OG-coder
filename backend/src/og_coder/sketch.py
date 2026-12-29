@@ -142,6 +142,9 @@ def param(
     unit: str = "",
     help: str = "",
     choices: list[str] | None = None,
+    when: dict[str, list[int]] | None = None,
+    group: str = "",
+    editor: str = "",
 ) -> ParamSpec:
     """A sketch parameter (GNR-1); its type follows the default value. With `choices`, an
     int parameter shows a list of names: the first is `min` (1 by default), and so on."""
@@ -168,6 +171,9 @@ def param(
         unit=unit,
         help=help,
         choices=choices,
+        when=when,
+        group=group,
+        editor=editor,
     )
 
 

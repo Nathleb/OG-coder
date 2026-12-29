@@ -1,7 +1,7 @@
 """Thumbnails: lines drawn into a small transparent PNG, in one dark ink.
 
 Shared by `scripts/thumbnails.py`, which renders the static pictures of the techniques,
-effects, modifiers and examples into `frontend/public/thumbs/`, and by the API, which draws
+effects and modifiers into `frontend/public/thumbs/`, and by the API, which draws
 the sketches of the user's folder on demand and keeps them on disk (`SketchThumbs`).
 """
 

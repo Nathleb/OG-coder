@@ -10,7 +10,6 @@ import {
   sketches,
   type Align,
   type CleanupParams,
-  type CompositionExample,
   type Couche,
   type EffectCatalogue,
   type ParamValue,
@@ -687,12 +686,11 @@ export default function App() {
   const createSketch = (kind: SketchKind) =>
     void importFrom(() => sketches.create(NEW_SKETCH[kind], kind))
   const createSheet = () => void importFrom(() => api.newSheet('Feuille', []), 'Feuille')
-  const openExample = (ex: CompositionExample) =>
-    void importFrom(() => api.newSheet(ex.name, ex.couches), ex.name)
-  /** CMP-5: a new composition drawn at random, opened like an example. */
+  /** CMP-5: a new sheet of a composition drawn at random. */
   const openRandom = async () => {
     try {
-      openExample(await api.randomComposition(randomSeed()))
+      const drawn = await api.randomComposition(randomSeed())
+      void importFrom(() => api.newSheet(drawn.name, drawn.couches), drawn.name)
     } catch (e) {
       setError((e as Error).message)
     }
@@ -1727,14 +1725,12 @@ export default function App() {
               accept={ACCEPT}
               projects={projects}
               sketchFiles={sketchFiles}
-              examples={catalogue?.examples ?? []}
               onFile={openFile}
               onOpenProject={(slug) => void openProject(slug)}
               onDeleteProject={(p) => void deleteProject(p)}
               onOpenSketch={openSketch}
               onNewSheet={createSheet}
               onNewSketch={createSketch}
-              onExample={openExample}
               onRandom={() => void openRandom()}
             />
           )}

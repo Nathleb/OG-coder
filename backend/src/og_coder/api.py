@@ -33,7 +33,6 @@ from .calibration import PressureTest, pressure_test_gcode
 from .cleanup import CleanupResult, Step, Transform, placement_info, simplify_many
 from .colors import lab_hex
 from .compose import (
-    EXAMPLES,
     MAX_PEN,
     SKETCH_PREFIX,
     Couche,
@@ -274,7 +273,6 @@ class NewSketchRequest(BaseModel):
 class EffectCatalogue(BaseModel):
     effects: list[EffectSpec]
     modifiers: list[EffectSpec]
-    examples: list[Example]
 
 
 class SketchCode(BaseModel):
@@ -899,9 +897,7 @@ def create_app(
                     params=loaded.params,
                 )
             )
-        return EffectCatalogue(
-            effects=effect_specs() + own, modifiers=modifier_specs(), examples=EXAMPLES
-        )
+        return EffectCatalogue(effects=effect_specs() + own, modifiers=modifier_specs())
 
     @app.post("/api/sketches")
     def new_sketch(req: NewSketchRequest) -> ImportResult:
