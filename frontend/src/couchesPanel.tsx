@@ -54,16 +54,6 @@ export function CouchesPanel(props: {
           )
         }
       />
-      {sketch && (
-        <p className="help">
-          Modifiez le code avec le bouton Code (touche E) ou dans votre éditeur : le dessin se recalcule à chaque
-          enregistrement du fichier.
-        </p>
-      )}
-      {sketch?.info?.error && !sketch.editorOpen && <div className="error">{sketch.info.error}</div>}
-      <section>
-        <CompositionEditor {...editor} self={self} />
-      </section>
       {seeded && (
         <section>
           <SeedField
@@ -75,6 +65,16 @@ export function CouchesPanel(props: {
           />
         </section>
       )}
+      {sketch && (
+        <p className="help">
+          Modifiez le code avec le bouton Code (touche E) ou dans votre éditeur : le dessin se recalcule à chaque
+          enregistrement du fichier.
+        </p>
+      )}
+      {sketch?.info?.error && !sketch.editorOpen && <div className="error">{sketch.info.error}</div>}
+      <section>
+        <CompositionEditor {...editor} self={self} />
+      </section>
       {props.penList && (
         <section>
           <h2>Calques et stylos</h2>
