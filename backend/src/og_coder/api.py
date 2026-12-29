@@ -66,7 +66,7 @@ from .modifiers import modifier_specs
 from .notebook import Notebook, NotebookEntry
 from .pens import BoxPen, PenBox
 from .picture import Picture
-from .profiles import MachineProfile, ProfileStore
+from .profiles import MachineProfile, Paper, ProfileStore, on_paper
 from .progress import STOPPED, Jobs, Progress, Tick, TooMuchMemory, no_tick
 from .projects import VERSION, Files, Preset, PresetStore, ProjectInfo, ProjectStore, Settings
 from .sketch import (
@@ -565,8 +565,18 @@ def create_app(
             sessions.move_to_end(doc_id)
             return doc
 
+    def machine(profile_id: str | None, paper: Paper | None) -> MachineProfile:
+        try:
+            return on_paper(profiles.get(profile_id), paper)
+        except ValueError as exc:  # PAP-2
+            raise HTTPException(422, str(exc)) from exc
+
+    def paper_of(width: float | None, height: float | None) -> Paper | None:
+        """The paper of an upload, whose body is the file."""
+        return Paper(width=width, height=height) if width and height else None
+
     def sheet_of(req: ProcessRequest) -> tuple[float, float]:
-        profile = profiles.get(req.profile_id)
+        profile = machine(req.profile_id, req.paper)
         return (profile.width, profile.height)
 
     def sketch_code(name: str) -> bytes:
@@ -797,9 +807,14 @@ def create_app(
             raise HTTPException(422, f"Lecture impossible : {exc}") from exc
 
     @app.post("/api/import")
-    async def import_file(file: UploadFile, profile_id: str | None = None) -> ImportResult:
+    async def import_file(
+        file: UploadFile,
+        profile_id: str | None = None,
+        width: float | None = None,
+        height: float | None = None,
+    ) -> ImportResult:
         """CMP-7: a new sheet with the couche of this file."""
-        profile = profiles.get(profile_id)
+        profile = machine(profile_id, paper_of(width, height))
         name = file.filename or "dessin"
         if Path(name).suffix.lower() == ".py":  # GNR-2: it joins the folder, where it is edited
             code = (await file.read()).decode("utf-8", "replace")
@@ -809,9 +824,14 @@ def create_app(
         return register(doc, f"file:{asset.id}:{name}")
 
     @app.post("/api/assets")
-    async def add_asset(file: UploadFile, profile_id: str | None = None) -> Start:
+    async def add_asset(
+        file: UploadFile,
+        profile_id: str | None = None,
+        width: float | None = None,
+        height: float | None = None,
+    ) -> Start:
         """CMP-7: the couche of a file, to add to the open sheet."""
-        return (await add_file(file, profiles.get(profile_id)))[1]
+        return (await add_file(file, machine(profile_id, paper_of(width, height))))[1]
 
     @app.post("/api/sheets")
     def new_sheet(req: NewSheetRequest) -> ImportResult:
@@ -1087,7 +1107,7 @@ def create_app(
     def merge(req: MergeRequest) -> Couche:
         """CMP-9: the couches `uids` as one couche of plain lines, where they are drawn, at
         full size. It takes the place of the others in the composition."""
-        profile = profiles.get(req.profile_id)
+        profile = machine(req.profile_id, req.paper)
         doc = session(req.doc_id)
         job = jobs.start(req.doc_id)
         try:
@@ -1120,7 +1140,7 @@ def create_app(
     def _answer(req: ProcessRequest, tick: Tick) -> bytes:
         """The answer to a process request as JSON. The same result, on the same view, is
         sent again as it was made: a reload, a step looked at again, an undo."""
-        profile = profiles.get(req.profile_id)
+        profile = machine(req.profile_id, req.paper)
         src, result, draft = clean(req, profile, tick, req.draft)
         parts = [part.key for part in src.couches.values()]
         if not all(parts):  # a couche not kept: what it gives cannot be named
@@ -1223,7 +1243,7 @@ def create_app(
         key = "variants:" + req.doc_id
         job = jobs.start(key, grid)
         try:
-            profile = profiles.get(req.profile_id)
+            profile = machine(req.profile_id, req.paper)
             # a thumbnail: a quick preview is enough
             result = clean(req, profile, job.tick, draft=True)[1]
             cache = session(req.doc_id).views
@@ -1254,7 +1274,7 @@ def create_app(
 
     @app.post("/api/lift-target")
     def lift_target(req: LiftTargetRequest) -> LiftTargetResult:
-        profile = profiles.get(req.profile_id)
+        profile = machine(req.profile_id, req.paper)
         src, _ = source(req, profile)
         sheet = (profile.width, profile.height)
         return suggest(src.drawing, req.cleanup, sheet, req.target, src.frame, src.content)
@@ -1284,13 +1304,13 @@ def create_app(
         """The export checklist asks the validator before the user exports; the export
         itself validates again and stays the gate (EXP-5)."""
         session(req.doc_id)
-        drawing, _, issues = gcode_files(req, profiles.get(req.profile_id))
+        drawing, _, issues = gcode_files(req, machine(req.profile_id, req.paper))
         return ExportCheck(issues=issues[:MAX_ISSUES], total=len(issues), empty=_empty(drawing))
 
     @app.post("/api/export/gcode", responses={422: {"model": ExportRefused}})
     def export_gcode(req: ExportRequest) -> Response:
         s = session(req.doc_id)
-        profile = profiles.get(req.profile_id)
+        profile = machine(req.profile_id, req.paper)
         drawing, files, issues = gcode_files(req, profile)
         if _empty(drawing):  # a header alone, and a notebook entry for nothing
             raise HTTPException(422, EMPTY)
@@ -1342,7 +1362,7 @@ def create_app(
     @app.post("/api/export/svg")
     def export_svg(req: ExportRequest) -> Response:
         s = session(req.doc_id)
-        profile = profiles.get(req.profile_id)
+        profile = machine(req.profile_id, req.paper)
         drawing = _pens_named(clean(req, profile)[1].drawing, req.pens)
         if _empty(drawing):
             raise HTTPException(422, EMPTY)

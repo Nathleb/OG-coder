@@ -1,6 +1,6 @@
 // A look: the settings that make a render, the machine aside (APE-5, APE-8). Presets and
 // variants are looks; the variants grid marks the one in use.
-import type { CleanupParams, Couche, ParamValue, Pen, Preset, SheetImage } from './api'
+import type { CleanupParams, Couche, Paper, ParamValue, Pen, Preset, SheetImage } from './api'
 import { DEFAULT_CLEANUP } from './api'
 import { boundCouches, boundImages } from './couches'
 
@@ -9,6 +9,7 @@ export interface Look {
   cleanup: CleanupParams
   images: Record<string, SheetImage>
   sketch: Record<string, ParamValue>
+  paper?: Paper | null // PAP-1: the sheet it is on; a preset leaves it
   composition?: Couche[] | null // CMP-1, CMP-7
   pens?: Record<string, Pen> // STY-2: a preset brings the pens of its couches
 }

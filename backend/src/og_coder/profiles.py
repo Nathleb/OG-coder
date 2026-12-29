@@ -23,6 +23,27 @@ class MachineProfile(BaseModel):
     travel_speed: float = Field(3000.0, gt=0, description="G0 speed ($110), mm/min, for estimates")
 
 
+class Paper(BaseModel):
+    """PAP-1: the paper on the machine, its bottom left corner at the origin."""
+
+    model_config = ConfigDict(allow_inf_nan=False)  # NaN or Infinity from the API: 422
+    width: float = Field(gt=0, description="X, mm")
+    height: float = Field(gt=0, description="Y, mm")
+
+
+def on_paper(profile: MachineProfile, paper: Paper | None) -> MachineProfile:
+    """The machine kept to the paper: its work area is the sheet, for the drawing as for the
+    validator (MAC-1). PAP-2: a paper past the work area is refused."""
+    if paper is None:
+        return profile
+    if paper.width > profile.width or paper.height > profile.height:
+        raise ValueError(
+            f"Le papier ({paper.width:g} x {paper.height:g} mm) dépasse la zone utile de la "
+            f"machine ({profile.width:g} x {profile.height:g} mm) : changez-le dans Mise en page."
+        )
+    return profile.model_copy(update={"width": paper.width, "height": paper.height})
+
+
 DEFAULT_PROFILE = MachineProfile()
 
 

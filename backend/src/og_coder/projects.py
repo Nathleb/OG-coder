@@ -38,7 +38,7 @@ from .effects import EFFECTS
 from .folders import projects_dir, slugify
 from .generators import GeneratorChoice, ParamValue
 from .image import IMAGE_SUFFIXES
-from .profiles import config_dir
+from .profiles import Paper, config_dir
 from .traces import Trace
 
 PROJECT_FILE = "project.json"
@@ -137,6 +137,7 @@ class Settings(BaseModel):
 
     model_config = ConfigDict(allow_inf_nan=False)  # NaN or Infinity from the API: 422
     profile_id: str | None = None
+    paper: Paper | None = Field(None, description="PAP-1; None: the whole work area")
     cleanup: CleanupParams = Field(default_factory=CleanupParams)
     images: dict[str, SheetImage] = Field(
         default_factory=dict, description="the images of the couches and their treatment, by key"

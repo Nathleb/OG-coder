@@ -12,6 +12,7 @@ import {
   type CleanupParams,
   type Couche,
   type EffectCatalogue,
+  type Paper,
   type ParamValue,
   type SketchKind,
   type SketchFile,
@@ -68,6 +69,7 @@ import { DEFAULT_BRUSH, retouched, type Brush } from './retouch'
 import { RetouchBar } from './retouchBar'
 import { sketchTitle } from './text'
 import { SHORT_OVERLAY } from './geometry'
+import { PaperField } from './paper'
 import { LayerPens } from './pens'
 import { freeLayers, layerOfPen, MAX_LAYER, nearestPen, penCopy, shuffled, synced, withPens } from './penBox'
 import { Preview, type PreviewHandle, type PreviewOptions, type View } from './Preview'
@@ -158,6 +160,7 @@ export default function App() {
   const [sketch, setSketch] = useState<Record<string, ParamValue>>({ seed: 1 }) // GNR-3
   const [composition, setComposition] = useState<Couche[] | null>(null) // CMP-1
   // STY-2, APE-3: the pen and the visibility of each output layer, by id
+  const [sheetPaper, setSheetPaper] = useState<Paper | null>(null) // PAP-1; null: the whole machine
   const [ownPens, setPens] = useState<Record<string, Pen>>({}) // as chosen: see `pens`
   // the selected couche of the outline, kept across recomputes and steps
   const [selectedCouche, setSelectedCouche] = useState<string | null>(null)
@@ -231,14 +234,15 @@ export default function App() {
   }, [])
 
   const snapshot = useMemo(
-    () => ({ cleanup, images, sketch, composition, pens: ownPens }),
-    [cleanup, images, sketch, composition, ownPens],
+    () => ({ cleanup, images, sketch, composition, paper: sheetPaper, pens: ownPens }),
+    [cleanup, images, sketch, composition, sheetPaper, ownPens],
   )
-  const restore = useCallback((snap: Omit<typeof snapshot, 'pens'> & { pens?: Record<string, Pen> }) => {
+  const restore = useCallback((snap: Omit<typeof snapshot, 'pens' | 'paper'> & Pick<Look, 'pens' | 'paper'>) => {
     setCleanup(snap.cleanup)
     setImages(snap.images)
     setSketch(snap.sketch)
     setComposition(snap.composition)
+    if (snap.paper !== undefined) setSheetPaper(snap.paper)
     if (snap.pens) setPens(snap.pens)
   }, [])
   const history = useHistory(snapshot, restore)
@@ -360,8 +364,8 @@ export default function App() {
     return withPens(ownPens, plain.map((la) => la.id), box)
   }, [ownPens, result, box])
   const settings: Settings = useMemo(
-    () => ({ profile_id: profileId, cleanup, images: usedImages(images, composition), sketch, composition, pens }),
-    [profileId, cleanup, images, sketch, composition, pens],
+    () => ({ profile_id: profileId, paper: sheetPaper, cleanup, images: usedImages(images, composition), sketch, composition, pens }),
+    [profileId, sheetPaper, cleanup, images, sketch, composition, pens],
   )
   // what the computation reads: the pens and the preview's hidden layers change no line
   // pens and locks change nothing that is computed
@@ -605,6 +609,7 @@ export default function App() {
         const opened = await api.openProject(slug)
         const st = opened.settings
         if (st.profile_id && profiles.some((p) => p.id === st.profile_id)) setProfileId(st.profile_id)
+        setSheetPaper(st.paper ?? null)
         setCleanup(st.cleanup)
         setImages(st.images)
         setSketch(st.sketch ?? { seed: 1 })
@@ -684,7 +689,7 @@ export default function App() {
     }
   }
 
-  const openFile = (file: File) => void importFrom(() => api.importFile(file, profileId))
+  const openFile = (file: File) => void importFrom(() => api.importFile(file, profileId, sheetPaper))
   /** A sketch of the folder reopens its project when it has one, with its seed and couches. */
   const openSketch = (name: string) => {
     const known = projects.find((p) => p.sketch === name)
@@ -765,7 +770,7 @@ export default function App() {
   const addFile = async (file: File) => {
     if (!doc) return
     try {
-      const start: Start = await api.addFile(file, profileId)
+      const start: Start = await api.addFile(file, profileId, sheetPaper)
       const couche = start.composition[0]
       const key = `image-${uid()}`
       const image = couche.image ? start.images[couche.image] : null
@@ -781,7 +786,7 @@ export default function App() {
   /** Another image for the couches that read this one, their treatment kept but the crop. */
   const replaceImage = async (couche: Couche, file: File) => {
     try {
-      const fresh = Object.values((await api.addFile(file, profileId)).images)[0]
+      const fresh = Object.values((await api.addFile(file, profileId, sheetPaper)).images)[0]
       if (!fresh) return setError(`« ${file.name} » n'est pas une image.`)
       const key = couche.image && images[couche.image] ? couche.image : `image-${uid()}`
       const params = images[key]?.params ?? fresh.params
@@ -889,6 +894,7 @@ export default function App() {
     const machine = profiles.find((p) => p.id === s.profile_id) ?? profiles.find((p) => p.name === e.profile)
     if (machine) setProfileId(machine.id)
     else notify(`Le profil machine « ${e.profile} » n'existe plus : la mise en page reste sur le profil en cours.`)
+    setSheetPaper(s.paper ?? null)
     setCleanup(s.cleanup)
     const couches = s.composition ?? null
     const ofSketch = couches === null || couches.some((c) => c.effect.id === SELF)
@@ -1862,17 +1868,20 @@ export default function App() {
               )}
 
               {current === 'placement' && (
-                <LayoutSettings
-                  cleanup={cleanup}
-                  result={result}
-                  profile={profile}
-                  onFit={setFit}
-                  onMargin={set('margin')}
-                  onAlign={(a: Align) => setCleanup((c) => ({ ...c, align: a }))}
-                  onRotation={set('rotation')}
-                  onFree={setFree}
-                  onShift={shiftBy}
-                />
+                <>
+                  {profile && <PaperField paper={sheetPaper} machine={profile} onChange={setSheetPaper} />}
+                  <LayoutSettings
+                    cleanup={cleanup}
+                    result={result}
+                    profile={profile}
+                    onFit={setFit}
+                    onMargin={set('margin')}
+                    onAlign={(a: Align) => setCleanup((c) => ({ ...c, align: a }))}
+                    onRotation={set('rotation')}
+                    onFree={setFree}
+                    onShift={shiftBy}
+                  />
+                </>
               )}
 
               {current === 'export' && (

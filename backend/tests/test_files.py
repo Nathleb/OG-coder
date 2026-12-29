@@ -5,6 +5,7 @@ never loses its input."""
 import base64
 import io
 import json
+import re
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -44,6 +45,21 @@ def open_file(client: TestClient, name: str, data: bytes) -> str:
     res = client.post("/api/import", files={"file": (name, data)})
     assert res.status_code == 200, res.text
     return str(res.json()["doc_id"])
+
+
+def test_a_paper_keeps_the_gcode_on_it_and_never_leaves_the_machine(client):
+    """PAP-1, PAP-2: an A6 sheet lies at the origin; one past the work area is refused."""
+    doc = open_file(client, "carre.svg", SVG)
+    ask = {"doc_id": doc, "cleanup": {"fit": True, "margin": 5}}
+    res = client.post("/api/export/gcode", json={**ask, "paper": {"width": 105, "height": 148}})
+    assert res.status_code == 200, res.text
+    xs = [float(v) for v in re.findall(r"G1 X([-\d.]+)", res.text)]
+    ys = [float(v) for v in re.findall(r"G1 X\S+ Y([-\d.]+)", res.text)]
+    assert min(xs) >= 5 and max(xs) == pytest.approx(100, abs=0.01)
+    assert min(ys) >= 5 and max(ys) <= 143
+    for paper in ({"width": 420, "height": 297}, {"width": 210, "height": 297}):
+        res = client.post("/api/export/gcode", json={**ask, "paper": paper})
+        assert res.status_code == 422 and "zone utile" in res.text
 
 
 @pytest.mark.parametrize("name", ["cœur.svg", "絵.svg", "é" * 125 + ".svg", "con.svg"])

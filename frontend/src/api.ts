@@ -163,8 +163,15 @@ export interface SheetImage {
 }
 
 /** Everything the backend needs to recompute a document. */
+/** PAP-1: the paper on the machine, mm. */
+export interface Paper {
+  width: number
+  height: number
+}
+
 export interface Settings {
   profile_id: string
+  paper?: Paper | null // null: the whole work area of the machine
   cleanup: CleanupParams
   images: Record<string, SheetImage> // by the key the couches name them with
   sketch: Record<string, ParamValue> // GNR-3: sketch parameters and the seed
@@ -459,10 +466,11 @@ function post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> 
   })
 }
 
-function upload<T>(path: string, file: File, profileId: string): Promise<T> {
+function upload<T>(path: string, file: File, profileId: string, paper: Paper | null): Promise<T> {
   const form = new FormData()
   form.append('file', file)
-  return call<T>(`${path}?profile_id=${encodeURIComponent(profileId)}`, { method: 'POST', body: form })
+  const size = paper ? `&width=${paper.width}&height=${paper.height}` : ''
+  return call<T>(`${path}?profile_id=${encodeURIComponent(profileId)}${size}`, { method: 'POST', body: form })
 }
 
 /** A seed for a random draw. */
@@ -519,9 +527,9 @@ export const api = {
   deleteProfile: (id: string) =>
     call<MachineProfile[]>(`/api/profiles/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   /** A new sheet with the couche of this file. */
-  importFile: (file: File, profileId: string) => upload<ImportResult>('/api/import', file, profileId),
+  importFile: (file: File, profileId: string, paper: Paper | null) => upload<ImportResult>('/api/import', file, profileId, paper),
   /** The couche of a file, to add to the open sheet. */
-  addFile: (file: File, profileId: string) => upload<Start>('/api/assets', file, profileId),
+  addFile: (file: File, profileId: string, paper: Paper | null) => upload<Start>('/api/assets', file, profileId, paper),
   newSheet: (name: string, composition: Couche[]) => post<ImportResult>('/api/sheets', { name, composition }),
   /** CMP-9: these couches as one couche of plain lines, where they are drawn. */
   merge: (docId: string, settings: Settings, uids: string[], name: string) =>
