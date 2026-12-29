@@ -29,6 +29,7 @@ from .lineops import (
 from .marks import INK_STYLES, MARKERS, coordinates, negative_ink
 from .mirror_tiles import TILES, mirror_tiles
 from .model import Line
+from .settings_help import explained
 from .sketch import fbm, noise, param
 
 P = dict[str, Any]
@@ -74,7 +75,7 @@ class Modifier:
             name=self.name,
             category=self.category,
             description=self.description,
-            params=self.params,
+            params=explained(self.id, self.params),
         )
 
 

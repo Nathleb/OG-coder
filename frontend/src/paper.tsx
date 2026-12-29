@@ -55,9 +55,9 @@ export function PaperField(props: {
   const turns = known && !free && known[1] !== known[2] ? ways(known[1], known[2]) : []
   return (
     <section>
-      <h2>Papier</h2>
+      <h2 data-tip="Le format de la feuille posée sur la machine. Le dessin et le G-code s’y tiennent.">Papier</h2>
       <label className="field">
-        <span>Format</span>
+        <span data-tip="Un format plus grand que la zone utile de la machine ne peut pas être choisi.">Format</span>
         <select className="choice" value={value} onChange={(e) => pick(e.target.value)}>
           <option value={MACHINE}>
             Toute la machine ({fr(machine.width, 0)} × {fr(machine.height, 0)})
@@ -76,6 +76,7 @@ export function PaperField(props: {
       {paper && turns.length > 1 && (
         <Segmented
           label="Sens"
+          help="Paysage : le grand côté en largeur. Portrait : le grand côté en hauteur."
           value={wayOf(paper)}
           options={[
             { id: 'landscape', label: 'Paysage' },

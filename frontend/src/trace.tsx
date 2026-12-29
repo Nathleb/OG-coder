@@ -145,7 +145,7 @@ export function TraceEditor(props: {
 
   return (
     <>
-      <h3 className="inspector-sub">Zone</h3>
+      <h3 className="inspector-sub" data-tip="La partie de l’image que cette couche dessine : une bande de gris, ou une couleur.">Zone</h3>
       <ZoneEditor
         {...props.zone}
         zone={trace}
@@ -153,7 +153,7 @@ export function TraceEditor(props: {
         help="Les gris que cette couche dessine, du noir (0 %) au blanc (100 %), sur l’histogramme de l’image : 0 à 100 % gardent tout, 30 à 70 % les tons moyens. La pipette les prend sur l’image. La zone est aussi la surface de la couche pour les modes Cache, Masque et Évide."
       />
 
-      <h3 className="inspector-sub">Techniques</h3>
+      <h3 className="inspector-sub" data-tip="Comment le gris devient des traits : hachures, points, contours… Plusieurs peuvent se cumuler.">Techniques</h3>
       {trace.generators.map((choice, g) => {
         const spec = generators.find((s) => s.id === choice.id)
         const fold = folded[g] ?? g > 0

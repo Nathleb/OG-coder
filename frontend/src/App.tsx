@@ -69,6 +69,7 @@ import { DEFAULT_BRUSH, retouched, type Brush } from './retouch'
 import { RetouchBar } from './retouchBar'
 import { sketchTitle } from './text'
 import { SHORT_OVERLAY } from './geometry'
+import { Tooltips } from './tips'
 import { PaperField } from './paper'
 import { LayerPens } from './pens'
 import { freeLayers, layerOfPen, MAX_LAYER, nearestPen, penCopy, shuffled, synced, withPens } from './penBox'
@@ -1340,7 +1341,7 @@ export default function App() {
               />
               {result.images.length > 0 && (
                 <Check
-                  label="Image importée, sans les réglages"
+                  label="Image importée, sans les réglages" help="Montre l’image telle qu’elle a été ouverte, sous le dessin."
                   checked={preview.originalImage}
                   onChange={(v) => setPreview((p) => ({ ...p, originalImage: v }))}
                 />
@@ -1672,6 +1673,7 @@ export default function App() {
       }}
       data-drop={addsCouche ? 'Déposez pour ajouter une couche à la feuille' : 'Déposez le fichier pour l’ouvrir'}
     >
+      <Tooltips />
       <TopBar
         busy={busy}
         onHome={() => void goHome()}
@@ -1852,7 +1854,7 @@ export default function App() {
               {current === 'cleanup' && (
                 <>
                   <section className="lift-target">
-                    <h2>Objectif de levées</h2>
+                    <h2 data-tip="Une levée : le stylo se lève, se déplace et se repose. Moins il y en a, plus le tracé est rapide.">Objectif de levées</h2>
                     <LiftTarget
                       target={target}
                       setTarget={setTarget}
@@ -1910,7 +1912,7 @@ export default function App() {
                     refused={refused}
                   />
                   <section ref={carnetRef}>
-                    <h2>Carnet</h2>
+                    <h2 data-tip="Chaque export y est noté avec ses réglages. Vous pouvez y joindre une note et une photo du tracé.">Carnet</h2>
                     <NotebookPanel
                       entries={entries}
                       onEntries={setEntries}

@@ -130,7 +130,7 @@ export function LayoutSettings(props: {
         )}
       </section>
       <section>
-        <h2>Position</h2>
+        <h2 data-tip="Où est le dessin entier sur la feuille.">Position</h2>
         <div className="align-row">
           <div className="align-grid" role="group" aria-label="Alignement">
             {ANCHORS.map((a) => (
@@ -178,7 +178,7 @@ export function LayoutSettings(props: {
         </p>
       </section>
       <section>
-        <h2>Rotation</h2>
+        <h2 data-tip="Tourne le dessin entier, toutes couches comprises.">Rotation</h2>
         <div className="rotation-row">
           <button onClick={() => turn(90)} title="Un quart de tour vers la gauche" aria-label="Tourner de 90° vers la gauche">
             ↺ 90°

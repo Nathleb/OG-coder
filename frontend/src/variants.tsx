@@ -221,7 +221,7 @@ export function VariantsPanel(props: {
             {target.unit ? ` ${target.unit}` : ''}
           </p>
           <NumberField
-            label="De"
+            label="De" help="Première valeur essayée."
             unit={target.unit}
             step={target.step}
             min={target.min ?? -1e6}
@@ -232,7 +232,7 @@ export function VariantsPanel(props: {
             onChange={(v) => setRange({ key: target.key, from: v, to })}
           />
           <NumberField
-            label="À"
+            label="À" help="Dernière valeur essayée."
             unit={target.unit}
             step={target.step}
             min={target.min ?? -1e6}
@@ -242,7 +242,7 @@ export function VariantsPanel(props: {
             value={to}
             onChange={(v) => setRange({ key: target.key, from, to: v })}
           />
-          <NumberField label="Variantes" step={1} min={2} max={16} integer value={count} onChange={setCount} />
+          <NumberField label="Variantes" help="Nombre d’essais côte à côte entre ces deux valeurs." step={1} min={2} max={16} integer value={count} onChange={setCount} />
         </>
       )}
       <button className="primary" onClick={show}>

@@ -14,6 +14,7 @@ from pydantic import BaseModel
 
 from .generators import ParamSpec
 from .model import Line
+from .settings_help import explained
 from .sketch import STYLES, Sheet, param, shader_style
 
 P = dict[str, Any]
@@ -47,7 +48,7 @@ class Effect:
             name=self.name,
             category=self.category,
             description=self.description,
-            params=self.params,
+            params=explained(self.id, self.params),
             inks=self.inks,
         )
 

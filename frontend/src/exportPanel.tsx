@@ -117,7 +117,7 @@ export function ExportPanel(props: {
   return (
     <>
       <section>
-        <h2>Avant d'exporter</h2>
+        <h2 data-tip="Les vérifications faites sur le G-code avant de l’enregistrer.">Avant d'exporter</h2>
         <ul className="ready-list">
           {empty && (
             <Item state="bad" title="Dessin vide">
@@ -207,7 +207,7 @@ export function ExportPanel(props: {
         </ul>
       </section>
       <section>
-        <h2>Fichiers</h2>
+        <h2 data-tip="G-code : les mouvements de la machine. SVG : le dessin, pour un autre logiciel.">Fichiers</h2>
         <Check
           label="Un fichier par calque"
           checked={props.split}

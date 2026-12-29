@@ -30,7 +30,7 @@ export function ImageBlock(props: {
   const others = Object.entries(images).filter(([k]) => k !== key)
   return (
     <>
-      <h3 className="inspector-sub">Image</h3>
+      <h3 className="inspector-sub" data-tip="L’image que suit cette couche, et ses réglages.">Image</h3>
       <div className="attached">
         {image?.asset ? (
           <img className="attached-thumb" src={api.sourceUrl(image.asset, image.params, 200)} alt="" />

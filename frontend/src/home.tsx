@@ -153,7 +153,7 @@ export function Home(props: {
         {gallery.length > 0 && (
           <section>
             <div className="home-head">
-              <h2>Dessins programmés</h2>
+              <h2 data-tip="Des dessins faits par un petit programme Python. Ils se règlent sans toucher au code.">Dessins programmés</h2>
             </div>
             <div className="card-grid">
               {gallery.map((f) => (

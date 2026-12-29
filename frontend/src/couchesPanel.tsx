@@ -77,7 +77,7 @@ export function CouchesPanel(props: {
       </section>
       {props.penList && (
         <section>
-          <h2>Calques et stylos</h2>
+          <h2 data-tip="Un calque réunit les traits d’un même stylo. La machine les trace ensemble, puis vous changez de stylo.">Calques et stylos</h2>
           {props.penList}
           <p className="help">
             L'encre et la largeur de la pointe de chaque calque, pour juger le rendu dans l'aperçu ; vide : la largeur

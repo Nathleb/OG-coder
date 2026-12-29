@@ -19,7 +19,7 @@ function InfoButton({ open, onToggle, label }: { open: boolean; onToggle: () => 
       onClick={onToggle}
       aria-expanded={open}
       aria-label={`Aide : ${label}`}
-      title="Afficher l'aide"
+      title="Garder l'aide affichée sous le réglage"
     >
       ?
     </button>
@@ -103,7 +103,7 @@ export function NumberField(props: {
   return (
     <div className={`setting${open ? ' help-open' : ''}`} title={props.hint}>
       <div className="field">
-        <label htmlFor={id}>{props.label}</label>
+        <label htmlFor={id} data-tip={props.help}>{props.label}</label>
         {props.help && <InfoButton open={open} onToggle={() => setOpen((o) => !o)} label={props.label} />}
         {props.tools}
         <span className="input-unit">
@@ -167,7 +167,7 @@ export function RangeField(props: {
   return (
     <div className={`setting range-setting${open ? ' help-open' : ''}`}>
       <div className="field">
-        <span className="range-label">
+        <span className="range-label" data-tip={props.help}>
           {props.label} : <strong>{fr(props.low, 1)}{unit}</strong> à <strong>{fr(props.high, 1)}{unit}</strong>
         </span>
         {props.help && <InfoButton open={open} onToggle={() => setOpen((o) => !o)} label={props.label} />}
@@ -235,7 +235,7 @@ export function Segmented<T extends string>(props: {
   return (
     <div className={`setting${open ? ' help-open' : ''}`}>
       <div className="field">
-        <span>{props.label}</span>
+        <span data-tip={props.help}>{props.label}</span>
         {props.help && <InfoButton open={open} onToggle={() => setOpen((o) => !o)} label={props.label} />}
       </div>
       <div className="segmented" role="radiogroup" aria-label={props.label}>
@@ -266,7 +266,7 @@ export function SeedField(props: { label: string; value: number; max: number; on
   return (
     <div className={`setting${open ? ' help-open' : ''}`}>
       <div className="field">
-        <label htmlFor={id}>{props.label}</label>
+        <label htmlFor={id} data-tip={props.help}>{props.label}</label>
         {props.help && <InfoButton open={open} onToggle={() => setOpen((o) => !o)} label={props.label} />}
         <span className="input-unit seed">
           <NumberInput id={id} value={props.value} step={1} min={0} max={props.max} integer onChange={props.onChange} />
@@ -316,7 +316,7 @@ export function ChoiceField(props: {
   return (
     <div className={`setting${open ? ' help-open' : ''}`}>
       <div className="field">
-        <label htmlFor={id}>{props.label}</label>
+        <label htmlFor={id} data-tip={props.help}>{props.label}</label>
         {props.help && <InfoButton open={open} onToggle={() => setOpen((o) => !o)} label={props.label} />}
         {props.tools}
         <select
@@ -369,7 +369,7 @@ export function Check(props: {
         checked={props.checked}
         onChange={(e) => props.onChange(e.target.checked)}
       />
-      <span>{props.label}</span>
+      <span data-tip={props.help}>{props.label}</span>
     </label>
   )
   return props.help || props.tools ? (
@@ -458,7 +458,7 @@ export function TextField(props: { label: string; value: string; onChange: (v: s
   return (
     <div className={`setting text-setting${open ? ' help-open' : ''}`}>
       <div className="field">
-        <label htmlFor={id}>{props.label}</label>
+        <label htmlFor={id} data-tip={props.help}>{props.label}</label>
         {props.help && <InfoButton open={open} onToggle={() => setOpen((o) => !o)} label={props.label} />}
         <button
           type="button"

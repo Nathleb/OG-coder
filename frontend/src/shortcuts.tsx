@@ -49,7 +49,7 @@ export function Shortcuts(props: {
           <span>Afficher l'aide sous chaque réglage (touche H)</span>
         </label>
         <p className="muted small">
-          Sinon, le bouton ? à côté d'un réglage déplie son aide. Chaque document est un projet enregistré tout seul ;
+          Sinon, l'aide s'affiche au survol d'un nom souligné en pointillé, et le bouton ? la garde dépliée. Chaque document est un projet enregistré tout seul ;
           le logo revient à l'accueil, où se trouvent les projets récents.
         </p>
         <dl className="shortcuts">

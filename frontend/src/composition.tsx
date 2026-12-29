@@ -359,7 +359,7 @@ export function CompositionEditor(props: {
   return (
     <div className="composition">
       <div className="outline-head">
-        <h2>Couches</h2>
+        <h2 data-tip="Une couche est un dessin posé sur la feuille : une image, un effet, un fichier. Elles s’empilent, la première de la liste par-dessus.">Couches</h2>
         <MoreMenu
           title="Actions des couches"
           actions={[
@@ -620,7 +620,7 @@ function CoucheInspector(props: {
           onSeparate={props.onSeparate}
         />
       )}
-      <h3 className="inspector-sub">Tracé</h3>
+      <h3 className="inspector-sub" data-tip="Comment la couche s’ajoute à celles du dessous, et avec quel stylo.">Tracé</h3>
       <Segmented
         label="Mode"
         value={c.mode}
@@ -646,7 +646,7 @@ function CoucheInspector(props: {
         />
       )}
       <div className="field pen-field">
-        <span>Stylo</span>
+        <span data-tip="Le stylo qui trace cette couche. Les couches du même stylo sont tracées ensemble.">Stylo</span>
         <button
           type="button"
           className="pen-button"
@@ -674,7 +674,7 @@ function CoucheInspector(props: {
       {spec && spec.params.length > 0 && (
         <>
           <div className="chance-head">
-            <h3 className="inspector-sub">Réglages</h3>
+            <h3 className="inspector-sub" data-tip="Ce qui change le dessin de cet effet. Le dé tire une valeur au hasard, le cadenas la protège du hasard.">Réglages</h3>
             <DrawAllButton
               text="Tout au hasard"
               params={spec.params.filter((p) => shown(c, p))}
@@ -733,7 +733,7 @@ function CoucheInspector(props: {
       )}
       {!field && !drawing && (
         <>
-          <h3 className="inspector-sub">Zone de l’image</h3>
+          <h3 className="inspector-sub" data-tip="Ne garder les traits de la couche que dans certains gris ou une couleur d’une image.">Zone de l’image</h3>
           {c.zone ? (
             <>
               <ZoneEditor
@@ -767,7 +767,7 @@ function CoucheInspector(props: {
         </>
       )}
 
-      <h3 className="inspector-sub">Place et taille</h3>
+      <h3 className="inspector-sub" data-tip="Où est la couche sur la feuille. Les autres couches ne bougent pas.">Place et taille</h3>
       <div className="couche-position">
         <NumberField
           label="Position X (→)"
@@ -830,7 +830,7 @@ function CoucheInspector(props: {
       </div>
       {c.edits && c.edits.length > 0 && (
         <>
-          <h3 className="inspector-sub">Retouches à la main</h3>
+          <h3 className="inspector-sub" data-tip="Les coups de gomme et de crayon donnés sur cette couche. Ils la suivent quand elle bouge.">Retouches à la main</h3>
           <div className="retouches">
             <span className="muted small">
               {c.edits.length} coup{c.edits.length > 1 ? 's' : ''} de gomme ou de crayon
@@ -845,7 +845,7 @@ function CoucheInspector(props: {
         </>
       )}
 
-      <h3 className="inspector-sub">Modificateurs</h3>
+      <h3 className="inspector-sub" data-tip="Des opérations appliquées aux traits de la couche, l’une après l’autre : déformer, répéter, remplir…">Modificateurs</h3>
       <div className="mod-chips">
         {c.modifiers.map((m, k) => (
           <button

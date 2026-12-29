@@ -106,7 +106,7 @@ export function ZoneEditor(props: {
         <>
           <div className="zone-color">
             <Check
-              label="Couleur"
+              label="Couleur" help="Ne dessine que les parties de l’image proches de cette couleur."
               checked={Boolean(zone.color)}
               onChange={(v) => set({ color: v ? '#000000' : null })}
               hint="Ne garder que les points de l’image de cette couleur"

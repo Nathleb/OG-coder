@@ -25,6 +25,15 @@ export function StatsTable({
     const parts = [p?.servo != null && `S${p.servo}`, p?.feed != null && `F${p.feed}`].filter(Boolean)
     return parts.length ? `Stylo baissé et vitesse propres au calque : ${parts.join(' · ')}` : undefined
   }
+  const tips: Record<string, string> = {
+    'Tracés et levées': 'Un tracé : un trait dessiné sans lever le stylo. Chaque tracé coûte une levée.',
+    'Longueur tracée': 'Distance parcourue stylo baissé.',
+    'Longueur à vide': 'Distance parcourue stylo levé, entre deux tracés.',
+    'Durée estimée': 'Tracé, déplacements et attentes du servo compris.',
+    'Tracés hors feuille': 'Tracés qui dépassent du papier. Avant : ils seront coupés au bord.',
+    'Lignes G-code': 'Nombre d’instructions envoyées à la machine.',
+    'Segments G1 par seconde': 'Instructions que la machine doit lire par seconde. Trop : elle peut saccader.',
+  }
   const rows: [string, (s: Stats['total']) => string, boolean?][] = [
     ['Tracés et levées', (s) => s.lifts.toString()],
     [`Tracés < ${SMALL_LINE_MM} mm`, (s) => s.small.toString(), true],
@@ -54,7 +63,7 @@ export function StatsTable({
       <tbody>
         {rows.map(([label, f, isSmall]) => (
           <tr key={label}>
-            <th>{label}</th>
+            <th data-tip={tips[label] ?? (isSmall ? 'Tracés très courts : ils multiplient les levées sans se voir.' : undefined)}>{label}</th>
             <td>{f(before.total)}</td>
             <td
               className={
@@ -85,7 +94,7 @@ export function StepsTable(props: { steps: StepSummary[]; shown: string; hasImag
           <th>Tracés</th>
           <th>&lt; {SMALL_LINE_MM} mm</th>
           <th>Longueur</th>
-          <th>Changement</th>
+          <th data-tip="Tracés en plus ou en moins par rapport à l’étape d’avant.">Changement</th>
         </tr>
       </thead>
       <tbody>

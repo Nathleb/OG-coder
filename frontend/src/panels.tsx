@@ -47,8 +47,8 @@ export function ImageSettings({
         >
           ↻
         </button>
-        <Check label="Miroir ↔" checked={image.mirror_x} onChange={setImg('mirror_x')} />
-        <Check label="Miroir ↕" checked={image.mirror_y} onChange={setImg('mirror_y')} />
+        <Check label="Miroir ↔" help="Retourne l’image de gauche à droite." checked={image.mirror_x} onChange={setImg('mirror_x')} />
+        <Check label="Miroir ↕" help="Retourne l’image de haut en bas." checked={image.mirror_y} onChange={setImg('mirror_y')} />
       </div>
       {onCrop && (
         <div className="crop-summary">
@@ -135,7 +135,7 @@ export function CleanupSettings({ cleanup, set }: { cleanup: CleanupParams; set:
   return (
     <>
       <section>
-        <h2>Supprimer</h2>
+        <h2 data-tip="Enlève les traits inutiles : trop courts, ou repassés deux fois.">Supprimer</h2>
         <NumberField
           label="Longueur minimale"
           unit="mm"
@@ -156,7 +156,7 @@ export function CleanupSettings({ cleanup, set }: { cleanup: CleanupParams; set:
         />
       </section>
       <section>
-        <h2>Relier</h2>
+        <h2 data-tip="Joint des traits proches pour que le stylo se lève moins.">Relier</h2>
         <NumberField
           label="Regroupement"
           unit="mm"
@@ -177,7 +177,7 @@ export function CleanupSettings({ cleanup, set }: { cleanup: CleanupParams; set:
         />
       </section>
       <section>
-        <h2>Simplifier</h2>
+        <h2 data-tip="Adoucit les traits et allège le fichier.">Simplifier</h2>
         <NumberField
           label="Lissage"
           unit="passes"
@@ -199,7 +199,7 @@ export function CleanupSettings({ cleanup, set }: { cleanup: CleanupParams; set:
         />
       </section>
       <section>
-        <h2>Ordre</h2>
+        <h2 data-tip="Dans quel ordre la machine trace les traits, pour moins de trajets à vide.">Ordre</h2>
         <Check
           label="Ordonner les tracés"
           checked={cleanup.sort}
@@ -271,9 +271,9 @@ export function LiftTarget({
               <tr>
                 <th title="Longueur minimale, mm">Min</th>
                 <th title="Regroupement, mm">Regr.</th>
-                <th>Levées</th>
-                <th>Perdu</th>
-                <th>Ponts</th>
+                <th title="Nombre de levées de stylo obtenu">Levées</th>
+                <th title="Longueur de trait supprimée, mm">Perdu</th>
+                <th title="Longueur de trait ajoutée entre les extrémités reliées, mm">Ponts</th>
                 <th />
               </tr>
             </thead>
@@ -368,8 +368,8 @@ export function MachineSettings({
               onChange={(e) => setEditProfile({ ...editProfile, name: e.target.value })}
             />
           </label>
-          <NumberField label="Zone utile X" unit="mm" step={1} min={1} value={editProfile.width} onChange={(v) => setEditProfile({ ...editProfile, width: v })} />
-          <NumberField label="Zone utile Y" unit="mm" step={1} min={1} value={editProfile.height} onChange={(v) => setEditProfile({ ...editProfile, height: v })} />
+          <NumberField label="Zone utile X" help="Largeur que le stylo peut atteindre ($130 de Grbl)." unit="mm" step={1} min={1} value={editProfile.width} onChange={(v) => setEditProfile({ ...editProfile, width: v })} />
+          <NumberField label="Zone utile Y" help="Hauteur que le stylo peut atteindre ($131 de Grbl)." unit="mm" step={1} min={1} value={editProfile.height} onChange={(v) => setEditProfile({ ...editProfile, height: v })} />
           <label className="field">
             <span>Stylo baissé</span>
             <input value={editProfile.pen_down} onChange={(e) => setEditProfile({ ...editProfile, pen_down: e.target.value })} />
@@ -379,9 +379,9 @@ export function MachineSettings({
             <input value={editProfile.pen_up} onChange={(e) => setEditProfile({ ...editProfile, pen_up: e.target.value })} />
           </label>
           <NumberField label="S maximal du servo ($30)" step={10} min={1} integer slider={false} help="Valeur S la plus haute du M3 ; un G-code qui la dépasse est refusé à l'export." value={editProfile.servo_max} onChange={(v) => setEditProfile({ ...editProfile, servo_max: v })} />
-          <NumberField label="Temporisation servo" unit="s" step={0.05} value={editProfile.servo_dwell} onChange={(v) => setEditProfile({ ...editProfile, servo_dwell: v })} />
-          <NumberField label="Vitesse de tracé" unit="mm/min" step={100} min={1} value={editProfile.feed} onChange={(v) => setEditProfile({ ...editProfile, feed: v })} />
-          <NumberField label="Vitesse à vide ($110)" unit="mm/min" step={100} min={1} value={editProfile.travel_speed} onChange={(v) => setEditProfile({ ...editProfile, travel_speed: v })} />
+          <NumberField label="Temporisation servo" help="Attente après chaque montée ou descente du stylo, le temps que le servo arrive." unit="s" step={0.05} value={editProfile.servo_dwell} onChange={(v) => setEditProfile({ ...editProfile, servo_dwell: v })} />
+          <NumberField label="Vitesse de tracé" help="Vitesse stylo baissé. Trop vite, l’encre manque ; trop lent, elle bave." unit="mm/min" step={100} min={1} value={editProfile.feed} onChange={(v) => setEditProfile({ ...editProfile, feed: v })} />
+          <NumberField label="Vitesse à vide ($110)" help="Vitesse des déplacements stylo levé. Sert à estimer la durée." unit="mm/min" step={100} min={1} value={editProfile.travel_speed} onChange={(v) => setEditProfile({ ...editProfile, travel_speed: v })} />
           <p className="muted small">Un nouvel identifiant crée un nouveau profil.</p>
           <div className="row">
             <button className="primary" onClick={saveProfile}>
@@ -417,9 +417,9 @@ function PressureTest({ profile }: { profile: MachineProfile }) {
         Trois traits : A gonfle en continu (mode laser $32=1), B monte par paliers, C sert de référence. Regardez si A
         s'élargit en douceur et si B fait une tache à chaque palier.
       </p>
-      <NumberField label="S min" step={10} min={0} integer max={profile.servo_max} slider={false} value={sMin} onChange={setSMin} />
-      <NumberField label="S max" step={10} min={0} integer max={profile.servo_max} slider={false} value={sMax} onChange={setSMax} />
-      <NumberField label="Vitesse" unit="mm/min" step={100} min={1} slider={false} value={feed} onChange={setFeed} />
+      <NumberField label="S min" help="La pression la plus faible de l’essai : la valeur S envoyée au servo." step={10} min={0} integer max={profile.servo_max} slider={false} value={sMin} onChange={setSMin} />
+      <NumberField label="S max" help="La pression la plus forte de l’essai : la valeur S envoyée au servo." step={10} min={0} integer max={profile.servo_max} slider={false} value={sMax} onChange={setSMax} />
+      <NumberField label="Vitesse" help="Vitesse de tracé pendant l’essai." unit="mm/min" step={100} min={1} slider={false} value={feed} onChange={setFeed} />
       <button onClick={run}>Télécharger le G-code d'essai</button>
       {message && <p className="error small">{message}</p>}
     </details>

@@ -110,6 +110,16 @@ function outline(shape: string): string {
   }
 }
 
+const HELP = {
+  x: 'Place du centre dans la tuile, de gauche (0 %) à droite (100 %).',
+  y: 'Place du centre dans la tuile, de haut (0 %) en bas (100 %).',
+  w: 'Largeur, en % de celle de la tuile. Au-delà de 100, l’élément déborde sur les voisines.',
+  h: 'Hauteur, en % de celle de la tuile. Au-delà de 100, l’élément déborde sur les voisines.',
+  angle: 'Tourne l’élément sur lui-même.',
+  pitch: 'Distance entre deux traits du remplissage. Au moins la largeur du stylo.',
+  fill_angle: 'Direction des traits du remplissage.',
+}
+
 const isBand = (e: Element) => e.shape === 'band_v' || e.shape === 'band_h'
 
 export function MotifEditor(props: {
@@ -155,8 +165,8 @@ export function MotifEditor(props: {
       help={help}
     />
   )
-  const number = (label: string, key: 'x' | 'y' | 'w' | 'h' | 'angle' | 'pitch' | 'fill_angle', min: number, max: number, unit = '%', step = 1) => (
-    <NumberField label={label} value={e[key]} min={min} max={max} step={step} unit={unit} onChange={(v) => set({ [key]: v })} />
+  const number = (label: string, key: keyof typeof HELP, min: number, max: number, unit = '%', step = 1) => (
+    <NumberField label={label} help={HELP[key]} value={e[key]} min={min} max={max} step={step} unit={unit} onChange={(v) => set({ [key]: v })} />
   )
 
   const down = (ev: PointerEvent<SVGElement>, i: number) => {
@@ -216,7 +226,7 @@ export function MotifEditor(props: {
   return (
     <div className="motif">
       <div className="motif-starts" role="group" aria-label="Partir d’un motif">
-        <span className="muted small">Partir de</span>
+        <span className="muted small" data-tip="Des motifs tout faits, à modifier ensuite. Ils remplacent les éléments de la tuile.">Partir de</span>
         {STARTS.map((s) => (
           <button
             key={s.name}
@@ -281,7 +291,7 @@ export function MotifEditor(props: {
       {e && (
         <>
           <div className="chance-head group-head">
-            <h4>Élément choisi</h4>
+            <h4 data-tip="Les réglages de la forme ou de la bande sélectionnée dans la liste.">Élément choisi</h4>
             <DiceButton
               className="ghost dice"
               text="Élément au hasard"
@@ -292,9 +302,9 @@ export function MotifEditor(props: {
               }}
             />
           </div>
-          {choice(SHAPES, 'Forme', 'shape')}
+          {choice(SHAPES, 'Forme', 'shape', 'Une bande traverse toute la feuille ; une forme se répète dans chaque tuile.')}
           <div className="field pen-field">
-            <span>Stylo</span>
+            <span data-tip="Le stylo de cet élément, pris dans votre boîte.">Stylo</span>
             <button
               type="button"
               className="pen-button"
@@ -329,7 +339,7 @@ export function MotifEditor(props: {
           {e.fill !== 'none' && number('Pas', 'pitch', 0.3, 10, 'mm', 0.1)}
           {e.fill !== 'none' && e.fill !== 'nested' && !(isBand(e) && e.fill === 'thread') && number('Angle du remplissage', 'fill_angle', -180, 180, '°')}
           {choice(ON, 'Tuiles', 'on', '« Une sur deux » et « Les autres » se complètent : un damier de deux éléments.')}
-          <Check label="Contour" checked={e.outline} onChange={(outline) => set({ outline })} />
+          <Check label="Contour" checked={e.outline} onChange={(outline) => set({ outline })} help="Trace le bord de l’élément." />
           <Check
             label="Cache ce qui est dessous"
             checked={e.covers}
