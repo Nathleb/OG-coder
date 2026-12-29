@@ -34,7 +34,7 @@ from .generators import ParamSpec, ParamValue, clamp_values
 from .image import ImageParams
 from .lineops import Raster, Region, clip, region_raster, silhouette
 from .model import Drawing, Layer, LayerPen, Line
-from .modifiers import MODIFIERS, ModContext, region_kept
+from .modifiers import FOLLOW, MODIFIERS, ModContext, region_kept
 from .progress import Tick
 from .traces import FIELD_STYLE, Trace, Zone, style_technique
 
@@ -169,6 +169,8 @@ class Drawn:
     pens: dict[int, LayerPen] = field(default_factory=dict)  # servo and feed of its layers
     colors: dict[int, str] = field(default_factory=dict)  # GEN-12: of its layers
     pivot: complex | None = None  # what its size turns about; None: the centre of the sheet
+    # the grey of the couche's image, for a modifier that follows it (NaN out of the image)
+    gray: Callable[[np.ndarray, np.ndarray], np.ndarray] | None = None
 
 
 def couche_rng(seed: int, couche: Couche) -> np.random.Generator:
@@ -231,7 +233,7 @@ def _shape(
 ) -> _Shaped:
     width, height = sheet
     rng = np.random.default_rng([couche.seed, zlib.crc32(couche.uid.encode()), 7])
-    ctx = ModContext(width, height, rng)
+    ctx = ModContext(width, height, rng, drawn.gray)
     mods = [MODIFIERS[m.id] for m in couche.modifiers if m.id in MODIFIERS]
     layers = drawn.layers
     for step in couche.modifiers:
@@ -580,7 +582,9 @@ def _random_couche(k: int, count: int, rng: np.random.Generator) -> Couche:
     pool = [e for e in EFFECTS.values() if e.id not in _NOT_RANDOM]
     effect = pool[int(rng.integers(len(pool)))]
     mods = [
-        m for m in MODIFIERS.values() if not (effect.id in _FIGURES and m.id in _WHOLE_SHEET_MODS)
+        m
+        for m in MODIFIERS.values()
+        if m.id != FOLLOW and not (effect.id in _FIGURES and m.id in _WHOLE_SHEET_MODS)
     ]
     picked = rng.choice(len(mods), size=int(rng.choice([0, 1, 1, 2])), replace=False)
     modifiers = [_random_step(mods[i].id, mods[i].params, rng) for i in picked]  # drawn first

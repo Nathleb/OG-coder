@@ -40,6 +40,8 @@ class ModContext:
     width: float
     height: float
     rng: np.random.Generator
+    # the grey of the couche's image at points in mm (0 black, 1 white, NaN out of it), if any
+    gray: Callable[[np.ndarray, np.ndarray], np.ndarray] | None = None
 
     @property
     def centre(self) -> complex:
@@ -387,9 +389,79 @@ def _frame(lines: list[Line], p: P, ctx: ModContext) -> list[Line]:
     return out
 
 
+FOLLOW = "follow"  # the modifier that reads the couche's image
+FOLLOWS = ["Vagues", "Relief", "Traits effacés", "Tirets"]
+
+
+def _follow(lines: list[Line], p: P, ctx: ModContext) -> list[Line]:
+    """The lines of any effect made to show the couche's image; without one, left alone."""
+    if ctx.gray is None:
+        return lines
+    pts = flatten(lines, 0.4)
+    if pts is None:
+        return []
+    z = pts.z
+    kind, period, size = int(p["kind"]), float(p["period"]), float(p["amplitude"])
+    out = np.isnan(ctx.gray(z.real, z.imag))
+    # a relief rises smoothly: the grey around each point, not the grain of the picture
+    around = [0j]
+    if kind == 2:
+        around += [size * 0.15 * r * np.exp(1j * k * np.pi / 4) for k in range(8) for r in (1, 2)]
+    reads = np.stack([ctx.gray((z + a).real, (z + a).imag) for a in around])
+    gray = np.where(np.isnan(reads), 1.0, reads).mean(axis=0)
+    dark = np.clip(0.5 - (gray - 0.5) * float(p["contrast"]), 0, 1)
+    if bool(p["invert"]):
+        dark = 1 - dark
+    dark[out] = 0  # nothing to show out of the image, inverted or not
+    kept = ~out if bool(p["inside"]) else np.ones(len(z), dtype=bool)
+    if kind == 2:  # a relief seen from the side: the dark rises
+        pts.z = z + size * dark * np.exp(-1j * np.radians(float(p["angle"])))
+        return unflatten(pts, kept)
+    if kind == 3:
+        # each line has its own threshold, spread evenly over a pattern's successive lines
+        rank = (np.arange(len(lines)) * 0.6180339887 + 0.5) % 1
+        return unflatten(pts, kept & (dark > 0.04 + 0.92 * rank[pts.line]))
+    first = np.diff(pts.line, prepend=-1) != 0
+    step = np.abs(np.diff(z, prepend=z[:1]))
+    step[first] = 0
+    along = np.cumsum(step)  # on from line to line: a dash never starts again at each one
+    if kind == 4:
+        return unflatten(pts, kept & (dark > 0.04 + 0.92 * ((along / period) % 1)))
+    ahead = np.diff(z, append=z[-1:])
+    last = np.append(np.flatnonzero(first)[1:], len(z)) - 1
+    ahead[last] = ahead[np.maximum(last - 1, 0)]
+    side = 1j * ahead / np.maximum(np.abs(ahead), 1e-9)
+    pts.z = z + side * size / 2 * dark * np.sin(2 * np.pi * along / period)
+    return unflatten(pts, kept)
+
+
 MODIFIERS: dict[str, Modifier] = {
     m.id: m
     for m in [
+        Modifier(
+            FOLLOW,
+            "Suivre une image",
+            "Image",
+            "N'importe quel effet se met à montrer une image : ses traits ondulent, se soulèvent "
+            "ou s'effacent selon ses gris.",
+            [
+                param(
+                    "kind",
+                    "Comment",
+                    1,
+                    choices=FOLLOWS,
+                    help="Vagues et relief gardent les traits entiers ; les deux autres les "
+                    "coupent, avec plus de levées du stylo.",
+                ),
+                param("amplitude", "Amplitude", 2.0, 0, 40, 0.1, "mm", "Vagues et relief."),
+                param("period", "Période", 2.0, 0.5, 40, 0.1, "mm", "Vagues et tirets."),
+                param("angle", "Direction", 90.0, -180, 180, 1, "°", "Relief : 90, vers le haut."),
+                param("contrast", "Contraste", 1.4, 0.1, 5, 0.1),
+                param("invert", "Inverser", False),
+                param("inside", "Couper hors de l'image", True),
+            ],
+            _follow,
+        ),
         Modifier(
             "warp",
             "Déformation par bruit",

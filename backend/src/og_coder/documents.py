@@ -53,6 +53,7 @@ from .generators import GeneratorChoice, ParamSpec, ParamValue, clamp_values
 from .image import ImageParams
 from .lineops import clip, grid_region
 from .model import Drawing, Layer, LayerPen, Line
+from .modifiers import FOLLOW
 from .picture import Picture
 from .picture import make_key as _key
 from .progress import INTERRUPTIONS, Tick, interruptible, no_tick, time_limit
@@ -656,6 +657,24 @@ class Document:
         )
 
     def _plan(
+        self, couche: Couche, index: int, ctx: _Ctx, tick: Tick
+    ) -> tuple[str, Callable[[], Drawn]]:
+        """The plan of a couche's own drawing, with the grey of its image when one of its
+        modifiers follows it."""
+        key, draw = self._own_plan(couche, index, ctx, tick)
+        shown = ctx.image(couche)
+        if shown is None or not any(m.id == FOLLOW for m in couche.modifiers):
+            return key, draw
+        x0, y0, x1, y1 = shown.rect
+        read = ctx.new_sheet(shown).gray
+
+        def gray(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+            inside = (x >= x0) & (x < x1) & (y >= y0) & (y < y1)
+            return np.where(inside, read(x, y), np.nan)
+
+        return _key("followed", key, shown.key), lambda: replace(draw(), gray=gray)
+
+    def _own_plan(
         self, couche: Couche, index: int, ctx: _Ctx, tick: Tick
     ) -> tuple[str, Callable[[], Drawn]]:
         """The key of everything one couche's drawing comes from, and how to draw it
